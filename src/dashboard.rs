@@ -22,11 +22,19 @@ impl App {
         self.art.background(ui, area);
         let grid_w = (area.width() - 64.).clamp(480., 900.);
         let comp_w = grid_w * 0.763;
-        let comp_h = if self.attachments.is_empty() { 120. } else { 148. };
+        let comp_h = if self.attachments.is_empty() {
+            120.
+        } else {
+            148.
+        };
         let card_h = ((area.height() - comp_h - 96. - GAP - 64.) / 2.).clamp(150., 190.);
         let block_h = 38. + comp_h + 58. + card_h * 2. + GAP;
         let top = area.top() + ((area.height() - block_h) / 2.).max(20.);
-        let composer = rect(pos2(area.center().x - comp_w / 2., top + 38.), comp_w, comp_h);
+        let composer = rect(
+            pos2(area.center().x - comp_w / 2., top + 38.),
+            comp_w,
+            comp_h,
+        );
 
         // The logo and composer rise in first, then the cards follow one after another.
         let t = self.reveal(ui, 0.);
@@ -44,6 +52,31 @@ impl App {
             FG,
         );
         self.composer(&mut top_ui, composer);
+        if self.cloud_mode && !self.aicore_mode && self.cloud.snap.orgs.len() > 1 {
+            let button = rect(
+                pos2(composer.left(), composer.bottom() + 6.),
+                composer.width(),
+                28.,
+            );
+            let org = label_button(
+                &mut top_ui,
+                button,
+                &self.cloud.snap.billing.org_name,
+                "home_org",
+            );
+            let mut pick = None;
+            motion::menu(&org, 250., |ui| {
+                for item in &self.cloud.snap.orgs {
+                    let current = item.org_id == self.cloud.snap.billing.org_id;
+                    if ui.selectable_label(current, &item.name).clicked() && !current {
+                        pick = Some(item.org_id.clone());
+                    }
+                }
+            });
+            if let Some(id) = pick {
+                self.switch_org(id);
+            }
+        }
 
         let left = area.center().x - grid_w / 2.;
         let half = (grid_w - GAP) / 2.;
@@ -52,10 +85,19 @@ impl App {
         let row2 = row1 + card_h + GAP;
         let cards: [(CardFn, Rect); 5] = [
             (Self::activity_card, rect(pos2(left, row1), half, card_h)),
-            (Self::recent_card, rect(pos2(left + half + GAP, row1), half, card_h)),
+            (
+                Self::recent_card,
+                rect(pos2(left + half + GAP, row1), half, card_h),
+            ),
             (Self::usage_card, rect(pos2(left, row2), quarter, card_h)),
-            (Self::prs_card, rect(pos2(left + quarter + GAP, row2), quarter * 2., card_h)),
-            (Self::month_card, rect(pos2(left + quarter * 3. + GAP * 2., row2), quarter, card_h)),
+            (
+                Self::prs_card,
+                rect(pos2(left + quarter + GAP, row2), quarter * 2., card_h),
+            ),
+            (
+                Self::month_card,
+                rect(pos2(left + quarter * 3. + GAP * 2., row2), quarter, card_h),
+            ),
         ];
         for (i, (draw, r)) in cards.into_iter().enumerate() {
             let t = self.reveal(ui, 0.08 + i as f32 * 0.06);
@@ -77,7 +119,11 @@ impl App {
         let p = ui.painter().clone();
         let mut text_top = c.top() + 14.;
         if !self.attachments.is_empty() {
-            let mut chips = child(ui, rect(c.min + vec2(14., 10.), c.width() - 28., 24.), "composer_files");
+            let mut chips = child(
+                ui,
+                rect(c.min + vec2(14., 10.), c.width() - 28., 24.),
+                "composer_files",
+            );
             let mut remove = None;
             chips.horizontal(|ui| {
                 for (i, (name, _)) in self.attachments.iter().enumerate() {
@@ -98,7 +144,10 @@ impl App {
 
         let mut input = child(
             ui,
-            Rect::from_min_max(pos2(c.left() + 18., text_top), pos2(c.right() - 18., c.bottom() - 40.)),
+            Rect::from_min_max(
+                pos2(c.left() + 18., text_top),
+                pos2(c.right() - 18., c.bottom() - 40.),
+            ),
             "prompt",
         );
         ScrollArea::vertical().show(&mut input, |ui| {
@@ -111,8 +160,10 @@ impl App {
                     .font(FontId::proportional(14.5))
                     .text_color(FG)
                     .hint_text(
-                        RichText::new("Ask Devin to build features, fix bugs, or work on your code")
-                            .color(Color32::from_gray(200)),
+                        RichText::new(
+                            "Ask Devin to build features, fix bugs, or work on your code",
+                        )
+                        .color(Color32::from_gray(200)),
                     ),
             );
             if self.focus_prompt {
@@ -123,7 +174,10 @@ impl App {
 
         let y = c.bottom() - 22.;
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
-        if hit(ui, add_r, "composer_add").on_hover_text("Attach a file").clicked() {
+        if hit(ui, add_r, "composer_add")
+            .on_hover_text("Attach a file")
+            .clicked()
+        {
             self.attach_file();
         }
         art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
@@ -153,14 +207,22 @@ impl App {
         }
 
         let folder_r = Rect::from_center_size(pos2(c.left() + 82., y), vec2(26., 26.));
-        let folder = hit(ui, folder_r, "composer_folder").on_hover_text(self.folder.display().to_string());
+        let folder =
+            hit(ui, folder_r, "composer_folder").on_hover_text(self.folder.display().to_string());
         art::branch_icon(&p, folder_r.center(), FG2);
         let mut folder_action = None;
         motion::menu(&folder, 260., |ui| {
-            ui.label(RichText::new(self.folder.display().to_string()).color(SUB).size(12.));
+            ui.label(
+                RichText::new(self.folder.display().to_string())
+                    .color(SUB)
+                    .size(12.),
+            );
             ui.separator();
             if ui.button("Choose folder...").clicked() {
                 folder_action = Some(None);
+            }
+            if ui.button("Worktree, WSL or SSH...").clicked() {
+                self.desktop.workspaces.open = true;
             }
             if ui.button("Open in editor").clicked() {
                 self.goto_view(View::Editor);
@@ -169,7 +231,11 @@ impl App {
                 ui.separator();
             }
             for f in &self.prefs.recent_folders {
-                let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let name = f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
                 if ui
                     .selectable_label(*f == self.folder, name)
                     .on_hover_text(f.display().to_string())
@@ -186,7 +252,11 @@ impl App {
         }
 
         let mode_value = self.active_mode();
-        let mode_list = if self.aicore_mode { byom::AicorePrefs::mode_choices() } else { self.hub.modes.clone() };
+        let mode_list = if self.aicore_mode {
+            byom::AicorePrefs::mode_choices()
+        } else {
+            self.hub.modes.clone()
+        };
         let mode_name = mode_list
             .iter()
             .find(|m| m.value == mode_value)
@@ -194,7 +264,8 @@ impl App {
             .unwrap_or_else(|| "Code".into());
         let mode_w = text_width(ui, &mode_name, FontId::proportional(13.5));
         let mode_r = rect(pos2(c.left() + 98., y - 13.), mode_w + 14., 26.);
-        let mode = label_button(ui, mode_r, &mode_name, "composer_mode").on_hover_text("Session mode");
+        let mode =
+            label_button(ui, mode_r, &mode_name, "composer_mode").on_hover_text("Session mode");
         let mut next_mode = None;
         motion::menu(&mode, 240., |ui| {
             for m in &mode_list {
@@ -224,30 +295,67 @@ impl App {
             "Run locally (Ctrl+Enter)"
         };
         let main_resp = ui
-            .interact(send_main, ui.scope_id().with("composer_send"), Sense::click())
+            .interact(
+                send_main,
+                ui.scope_id().with("composer_send"),
+                Sense::click(),
+            )
             .on_hover_text(run_tip)
             .on_hover_cursor(CursorIcon::PointingHand);
         let more_resp = ui
-            .interact(send_more, ui.scope_id().with("composer_send_more"), Sense::click())
+            .interact(
+                send_more,
+                ui.scope_id().with("composer_send_more"),
+                Sense::click(),
+            )
             .on_hover_text("Where to run")
             .on_hover_cursor(CursorIcon::PointingHand);
-        let shade = |resp: &Response| Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8);
-        p.rect_filled(send_main, CornerRadius { nw: 13, sw: 13, ne: 0, se: 0 }, shade(&main_resp));
-        p.rect_filled(send_more, CornerRadius { nw: 0, sw: 0, ne: 13, se: 13 }, shade(&more_resp));
+        let shade = |resp: &Response| {
+            Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8)
+        };
+        p.rect_filled(
+            send_main,
+            CornerRadius {
+                nw: 13,
+                sw: 13,
+                ne: 0,
+                se: 0,
+            },
+            shade(&main_resp),
+        );
+        p.rect_filled(
+            send_more,
+            CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: 13,
+                se: 13,
+            },
+            shade(&more_resp),
+        );
         let ink = Color32::from_gray(28);
         art::arrow_up(&p, send_main.center() + vec2(1., 0.), ink);
         p.line_segment(
-            [pos2(send.left() + 32., send.top() + 6.), pos2(send.left() + 32., send.bottom() - 6.)],
+            [
+                pos2(send.left() + 32., send.top() + 6.),
+                pos2(send.left() + 32., send.bottom() - 6.),
+            ],
             Stroke::new(1., Color32::from_gray(150)),
         );
         art::chevron(&p, send_more.center() + vec2(-1., 0.), vec2(0., 1.), ink);
         let mut save_draft = false;
         motion::menu(&more_resp, 200., |ui| {
             let mut target = None;
-            if ui.selectable_label(!self.cloud_mode && !self.aicore_mode, "Run locally").clicked() {
+            if ui
+                .selectable_label(!self.cloud_mode && !self.aicore_mode, "Run locally")
+                .clicked()
+            {
                 target = Some((false, false));
             }
-            if ui.selectable_label(self.cloud_mode && !self.aicore_mode, "Run in Devin Cloud").clicked() {
+            if ui
+                .selectable_label(self.cloud_mode && !self.aicore_mode, "Run in Devin Cloud")
+                .clicked()
+            {
                 target = Some((true, false));
             }
             if ui
@@ -271,12 +379,18 @@ impl App {
         });
         if save_draft {
             self.submit(false);
-        } else if main_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter)) {
+        } else if main_resp.clicked()
+            || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter))
+        {
             self.submit(true);
         }
 
         let model_value = self.active_model();
-        let aicore_models = if self.aicore_mode { self.prefs.aicore.model_choices() } else { Vec::new() };
+        let aicore_models = if self.aicore_mode {
+            self.prefs.aicore.model_choices()
+        } else {
+            Vec::new()
+        };
         let model_name = aicore_models
             .iter()
             .chain(&self.hub.acp_models)
@@ -298,7 +412,11 @@ impl App {
             });
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
         let model_w = text_width(ui, &model_name, FontId::proportional(13.5)).min(200.);
-        let model_r = rect(pos2(voice_left - 6. - model_w - 14., y - 13.), model_w + 14., 26.);
+        let model_r = rect(
+            pos2(voice_left - 6. - model_w - 14., y - 13.),
+            model_w + 14.,
+            26.,
+        );
         let model = label_button(ui, model_r, &model_name, "composer_model").on_hover_text("Model");
         if self.aicore_mode {
             art::glyph(&p, pos2(model_r.left() - 12., y), '\u{e99a}', 12.5, PURPLE);
@@ -308,10 +426,21 @@ impl App {
         let mut next_model = None;
         let mut all_models = false;
         let mut aicore_settings = false;
-        motion::menu(&model, 280., |ui| {
+        motion::menu(&model, 390., |ui| {
             if self.aicore_mode {
                 for m in &aicore_models {
-                    if ui.selectable_label(m.value == model_value, &m.name).clicked() {
+                    let provider = self.prefs.aicore.provider.as_str();
+                    if model_picker::row(
+                        ui,
+                        m.value == model_value,
+                        &m.value,
+                        &m.name,
+                        provider,
+                        &m.description,
+                        true,
+                    )
+                    .clicked()
+                    {
                         next_model = Some(m.value.clone());
                     }
                 }
@@ -323,7 +452,17 @@ impl App {
             }
             ScrollArea::vertical().max_height(340.).show(ui, |ui| {
                 for m in &self.hub.acp_models {
-                    if ui.selectable_label(m.value == model_value, &m.name).clicked() {
+                    if model_picker::row(
+                        ui,
+                        m.value == model_value,
+                        &m.value,
+                        &m.name,
+                        "Devin catalog",
+                        &m.description,
+                        false,
+                    )
+                    .clicked()
+                    {
                         next_model = Some(m.value.clone());
                     }
                 }
@@ -331,10 +470,16 @@ impl App {
                     ui.separator();
                 }
                 for m in self.catalog.models.iter().take(30) {
-                    if ui
-                        .selectable_label(m.id == model_value, &m.name)
-                        .on_hover_text(&m.pricing)
-                        .clicked()
+                    if model_picker::row(
+                        ui,
+                        m.id == model_value,
+                        &m.id,
+                        &m.name,
+                        &m.family,
+                        &m.pricing,
+                        false,
+                    )
+                    .clicked()
                     {
                         next_model = Some(m.id.clone());
                     }
@@ -413,15 +558,28 @@ impl App {
         let local_days = self.local_session_days();
         let (opened_days, merged_days) = self.github_pr_days();
         if cloud_range.is_none() && local_days.is_empty() && opened_days.is_empty() {
-            let message = if self.cloud.loading || self.hub.loading { "Loading activity..." } else { "No activity yet" };
-            ui.painter().text(pos2(r.left() + 16., r.top() + 48.), Align2::LEFT_CENTER, message, FontId::proportional(13.), SUB);
+            let message = if self.cloud.loading || self.hub.loading {
+                "Loading activity..."
+            } else {
+                "No activity yet"
+            };
+            ui.painter().text(
+                pos2(r.left() + 16., r.top() + 48.),
+                Align2::LEFT_CENTER,
+                message,
+                FontId::proportional(13.),
+                SUB,
+            );
             return;
         }
         // Without cloud data, cover the same 26 weeks Devin asks for, starting on a Monday.
         let (start, end) = cloud_range.unwrap_or_else(|| {
             let today = Local::now().date_naive();
             let back = today - Days::new(25 * 7);
-            (back - Days::new(back.weekday().num_days_from_monday() as u64), today)
+            (
+                back - Days::new(back.weekday().num_days_from_monday() as u64),
+                today,
+            )
         });
 
         // Each day holds the merged counts and how many of its sessions were local.
@@ -479,14 +637,22 @@ impl App {
             // Columns light up left to right when the screen opens.
             let t = self.reveal(ui, 0.15 + col as f32 * 0.015);
             let cell_r = Rect::from_center_size(
-                pos2(x0 + col as f32 * (cell + gap) + cell / 2., y0 + row_i as f32 * (cell + gap) + cell / 2.),
+                pos2(
+                    x0 + col as f32 * (cell + gap) + cell / 2.,
+                    y0 + row_i as f32 * (cell + gap) + cell / 2.,
+                ),
                 vec2(cell, cell) * (0.6 + 0.4 * t),
             );
-            ui.painter().rect_filled(cell_r, 2, levels[level].gamma_multiply(t));
+            ui.painter()
+                .rect_filled(cell_r, 2, levels[level].gamma_multiply(t));
             let label = date.format("%b %-d");
             let tip = match entry {
                 Some((d, local)) if value > 0 => {
-                    let local_note = if *local > 0 { format!(" ({local} local)") } else { String::new() };
+                    let local_note = if *local > 0 {
+                        format!(" ({local} local)")
+                    } else {
+                        String::new()
+                    };
                     format!(
                         "{label}: {}{local_note}, {}, {}, {}",
                         count_label(d.sessions, "session", "sessions"),
@@ -498,7 +664,8 @@ impl App {
                 _ => format!("{label}: No activity"),
             };
             if ui.rect_contains_pointer(cell_r) {
-                ui.interact(cell_r, ui.scope_id().with(("heat", i)), Sense::hover()).on_hover_text(tip);
+                ui.interact(cell_r, ui.scope_id().with(("heat", i)), Sense::hover())
+                    .on_hover_text(tip);
             }
             if let Some((d, _)) = entry {
                 totals.sessions += d.sessions;
@@ -539,7 +706,10 @@ impl App {
         let shown = fits.min(3);
         let mut list = child(
             ui,
-            Rect::from_min_max(pos2(r.left() + 6., r.top() + 32.), pos2(r.right() - 6., r.bottom() - 24.)),
+            Rect::from_min_max(
+                pos2(r.left() + 6., r.top() + 32.),
+                pos2(r.right() - 6., r.bottom() - 24.),
+            ),
             "recent_card",
         );
         let mut open = None;
@@ -566,7 +736,10 @@ impl App {
                 text_width(ui, &more, FontId::proportional(11.5)) + 12.,
                 20.,
             );
-            if hit(ui, more_r, "recent_more").on_hover_text("Show all sessions").clicked() {
+            if hit(ui, more_r, "recent_more")
+                .on_hover_text("Show all sessions")
+                .clicked()
+            {
                 self.sidebar = true;
             }
             self.footer(ui, r, &more);
@@ -585,7 +758,11 @@ impl App {
         let t = self.reveal(ui, 0.3);
         let amount = |v: f64| {
             let shown = v * t as f64;
-            if b.cycle_in_dollars { format!("${shown:.2}") } else { format!("{shown:.2}") }
+            if b.cycle_in_dollars {
+                format!("${shown:.2}")
+            } else {
+                format!("{shown:.2}")
+            }
         };
         let (value, sub) = match b.cycle_used {
             None if self.cloud.loading => ("Syncing...".to_string(), "Devin Cloud".to_string()),
@@ -597,22 +774,45 @@ impl App {
                     (None, true) => amount(used),
                     (None, false) => format!("{} ACUs", amount(used)),
                 };
-                let sub = if b.cycle_resets.is_empty() { String::new() } else { format!("Resets {}", b.cycle_resets) };
+                let sub = if b.cycle_resets.is_empty() {
+                    String::new()
+                } else {
+                    format!("Resets {}", b.cycle_resets)
+                };
                 (value, sub)
             }
         };
         let center_y = r.center().y + 6.;
-        text_fit_font(ui, pos2(r.left() + 16., center_y - 15.), &value, FontId::proportional(21.), FG, r.width() - 28.);
+        text_fit_font(
+            ui,
+            pos2(r.left() + 16., center_y - 15.),
+            &value,
+            FontId::proportional(21.),
+            FG,
+            r.width() - 28.,
+        );
         if let (Some(used), Some(limit)) = (b.cycle_used, b.cycle_limit.filter(|l| *l > 0.)) {
             let track = rect(pos2(r.left() + 16., center_y + 14.), r.width() - 32., 4.);
-            ui.painter().rect_filled(track, 2, Color32::from_white_alpha(18));
+            ui.painter()
+                .rect_filled(track, 2, Color32::from_white_alpha(18));
             let fill = track.width() * (used / limit).clamp(0., 1.) as f32 * t;
             ui.painter().rect_filled(rect(track.min, fill, 4.), 2, BLUE);
         }
-        text_fit(ui, pos2(r.left() + 16., center_y + 24.), &sub, 12., SUB, r.width() - 28.);
+        text_fit(
+            ui,
+            pos2(r.left() + 16., center_y + 24.),
+            &sub,
+            12.,
+            SUB,
+            r.width() - 28.,
+        );
         let detail = format!(
             "{} · daily quota {} · {} flex credits",
-            if b.plan_name.is_empty() { "Devin" } else { &b.plan_name },
+            if b.plan_name.is_empty() {
+                "Devin"
+            } else {
+                &b.plan_name
+            },
             b.daily_quota_pct
                 .map(|v| format!("{v}% left"))
                 .unwrap_or_else(|| "unknown".into()),
@@ -654,9 +854,19 @@ impl App {
                     sub: format!(
                         "{} • {}",
                         cloud::format_relative_time(&pr.updated_at),
-                        if pr.author.is_empty() { &pr.repo } else { &pr.author }
+                        if pr.author.is_empty() {
+                            &pr.repo
+                        } else {
+                            &pr.author
+                        }
                     ),
-                    hover: format!("{} #{} · {}\n{}", pr.repo, pr.number, pr.state.to_lowercase(), pr.title),
+                    hover: format!(
+                        "{} #{} · {}\n{}",
+                        pr.repo,
+                        pr.number,
+                        pr.state.to_lowercase(),
+                        pr.title
+                    ),
                     color: state_color(&pr.state),
                     status: None,
                     url: Some(pr.url.clone()).filter(|u| !u.is_empty()),
@@ -693,12 +903,17 @@ impl App {
         let mut open_url = None;
         let mut open_diff = None;
         for (i, line) in lines.iter().take(shown).enumerate() {
-            let line_r = rect(pos2(r.left() + 8., r.top() + 32. + i as f32 * 42.), r.width() - 16., 41.);
+            let line_r = rect(
+                pos2(r.left() + 8., r.top() + 32. + i as f32 * 42.),
+                r.width() - 16.,
+                41.,
+            );
             let resp = ui
                 .interact(line_r, ui.scope_id().with(("pr_line", i)), Sense::click())
                 .on_hover_text(&line.hover)
                 .on_hover_cursor(CursorIcon::PointingHand);
-            ui.painter().rect_filled(line_r, 7, motion::hover_fill(ui.ctx(), &resp, 11));
+            ui.painter()
+                .rect_filled(line_r, 7, motion::hover_fill(ui.ctx(), &resp, 11));
             let icon_c = pos2(line_r.left() + 14., line_r.top() + 12.);
             match &line.status {
                 Some(status) => {
@@ -712,8 +927,22 @@ impl App {
                 }
                 None => art::pr_icon(ui.painter(), icon_c, line.color),
             }
-            text_fit(ui, line_r.min + vec2(30., 3.), &line.title, 13.5, FG, line_r.width() - 40.);
-            text_fit(ui, line_r.min + vec2(30., 22.), &line.sub, 12., SUB, line_r.width() - 40.);
+            text_fit(
+                ui,
+                line_r.min + vec2(30., 3.),
+                &line.title,
+                13.5,
+                FG,
+                line_r.width() - 40.,
+            );
+            text_fit(
+                ui,
+                line_r.min + vec2(30., 22.),
+                &line.sub,
+                12.,
+                SUB,
+                line_r.width() - 40.,
+            );
             if resp.clicked() {
                 open_url = line.url.clone();
                 open_diff = line.diff.clone();
@@ -727,7 +956,14 @@ impl App {
             } else {
                 "No pull requests yet"
             };
-            text_fit(ui, pos2(r.left() + 16., r.top() + 40.), message, 13., SUB, r.width() - 28.);
+            text_fit(
+                ui,
+                pos2(r.left() + 16., r.top() + 40.),
+                message,
+                13.,
+                SUB,
+                r.width() - 28.,
+            );
         }
         if lines.len() > shown {
             self.footer(ui, r, &format!("{} more", lines.len() - shown));
@@ -761,15 +997,32 @@ impl App {
                 .map(|(_, n)| *n as i64)
                 .sum()
         };
-        let (local_now, local_before) = (between(&local_days, start, end), between(&local_days, previous_start, start));
-        let (github_now, github_before) = (between(&merged_days, start, end), between(&merged_days, previous_start, start));
+        let (local_now, local_before) = (
+            between(&local_days, start, end),
+            between(&local_days, previous_start, start),
+        );
+        let (github_now, github_before) = (
+            between(&merged_days, start, end),
+            between(&merged_days, previous_start, start),
+        );
 
         let cycles = &self.cloud.snap.pr_cycles;
         let current = cycles.last();
         let previous = cycles.len().checked_sub(2).map(|i| &cycles[i]);
         if current.is_none() && local_now + local_before + github_now + github_before == 0 {
-            let message = if self.cloud.loading { "Loading stats..." } else { "No stats for this month yet" };
-            text_fit(ui, pos2(r.left() + 16., r.top() + 40.), message, 13., SUB, r.width() - 28.);
+            let message = if self.cloud.loading {
+                "Loading stats..."
+            } else {
+                "No stats for this month yet"
+            };
+            text_fit(
+                ui,
+                pos2(r.left() + 16., r.top() + 40.),
+                message,
+                13.,
+                SUB,
+                r.width() - 28.,
+            );
             return;
         }
         let sessions = current.map_or(0, |c| c.sessions_created) + local_now;
@@ -793,14 +1046,23 @@ impl App {
             );
             let value_text = ((value as f32 * t).round() as i64).to_string();
             let value_pos = pos2(r.left() + 16., top + 28.);
-            ui.painter()
-                .text(value_pos, Align2::LEFT_CENTER, &value_text, semi(20.), color);
+            ui.painter().text(
+                value_pos,
+                Align2::LEFT_CENTER,
+                &value_text,
+                semi(20.),
+                color,
+            );
             if let Some(delta) = delta.filter(|d| *d != 0) {
                 let offset = text_width(ui, &value_text, semi(20.)) + 7.;
                 ui.painter().text(
                     value_pos + vec2(offset, 2.),
                     Align2::LEFT_CENTER,
-                    if delta > 0 { format!("+{delta}") } else { delta.to_string() },
+                    if delta > 0 {
+                        format!("+{delta}")
+                    } else {
+                        delta.to_string()
+                    },
                     FontId::monospace(11.),
                     (if delta > 0 { GREEN } else { RED }).gamma_multiply(t),
                 );
@@ -813,7 +1075,9 @@ impl App {
 fn count_days<'a>(timestamps: impl Iterator<Item = &'a str>) -> HashMap<NaiveDate, u64> {
     let mut days = HashMap::new();
     for t in timestamps.filter_map(cloud::parse_time) {
-        *days.entry(t.with_timezone(&Local).date_naive()).or_insert(0) += 1;
+        *days
+            .entry(t.with_timezone(&Local).date_naive())
+            .or_insert(0) += 1;
     }
     days
 }

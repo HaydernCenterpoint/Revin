@@ -5,15 +5,19 @@ It puts rustup first for this process only and uses the local Zig installation
 for DLL import libraries if present. With a working MSVC linker and Windows SDK,
 `cargo run --locked` also targets the same source.
 
+Create an optimized build with `.\build.cmd build --release --locked`, then
+run `.\install.cmd` to install Devin Rust for the current Windows user and add
+it to the Start menu.
+
 1. Click **Sign in with Devin**. Complete the CLI's browser login and wait
    for **Devin connected**. The app does not ask for passwords or store tokens.
 2. Choose your project with **+** in the composer. **Open folder** also opens
    the editor; click Sessions to return. Only use projects you trust.
 3. **Send** starts a real agent turn using your Devin account. Save or
    Ctrl+Enter on the dashboard stores a local prompt without sending it.
-4. Review permission requests in the chat. Send follow-ups with Ctrl+Enter.
-   Stop requests cancellation. A second click disconnects the client; this
-   cannot undo changes already made. Only one agent session runs at a time.
+4. Review permission requests in the chat. Send or queue follow-ups with
+   Ctrl+Enter. Stop requests cancellation. Session tabs can keep local, cloud,
+   aicore, child, SSH and WSL conversations running in the background.
 5. Select a saved conversation to reload it via Devin. Drafts have no agent
    session until sent. Session history lists work started from this app.
 
@@ -42,4 +46,5 @@ when switching folders. Only UTF-8 text up to 2 MB is supported.
   The app stores the session ID with the initial prompt, not a second transcript.
 - `src/editor.rs` uses [TextEdit](https://docs.rs/egui/0.38.1/egui/widgets/struct.TextEdit.html#method.code_editor)
   and checks for conflicting disk changes before writing. Run `.\build.cmd test`.
-  No cloud dashboard, billing, GitHub sync, language server or embedded terminal in v0.1.
+  The native dashboard also exposes Cloud sessions, billing, GitHub pull
+  requests, bots, automations, browser previews, worktrees and remote workspaces.

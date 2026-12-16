@@ -11,6 +11,15 @@ if exist "%ZIG_EXE%" (
   set "PATH=%~dp0target;%PATH%"
   set "RUSTFLAGS=-C dlltool=zig-dlltool.exe -C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes"
 )
+rem GNU links the WebView2 loader dynamically. Use the exact crate Cargo resolved.
+if /i "%~1"=="clean" goto cargo
+if /i "%~1"=="fmt" goto cargo
+rustc -vV | findstr /c:"host: x86_64-pc-windows-gnu" >nul
+if not errorlevel 1 (
+  powershell -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0webview_loader.ps1" || exit /b 1
+  set "PATH=%CARGO_TARGET_DIR%\debug;%CARGO_TARGET_DIR%\release;%PATH%"
+)
+:cargo
 if "%~1"=="" (
   cargo run --locked
 ) else (

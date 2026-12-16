@@ -71,9 +71,13 @@ fn render_assistant_body(ui: &mut Ui, body: &str) {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(if lang.is_empty() { "code" } else { lang.as_str() })
-                                .color(SUB)
-                                .size(11.5),
+                            RichText::new(if lang.is_empty() {
+                                "code"
+                            } else {
+                                lang.as_str()
+                            })
+                            .color(SUB)
+                            .size(11.5),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Copy").clicked() {
@@ -121,7 +125,9 @@ fn render_assistant_body(ui: &mut Ui, body: &str) {
 
 /// Chevron direction that turns smoothly from right (closed) to down (open).
 fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
-    let t = ui.ctx().animate_bool_with_time(resp.id.with("chevron"), open, 0.15);
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("chevron"), open, 0.15);
     let angle = t * std::f32::consts::FRAC_PI_2;
     vec2(angle.cos(), angle.sin())
 }
@@ -174,7 +180,10 @@ impl App {
                 self.renaming = false;
                 self.draft.clear();
             }
-            Err(e) => self.notice = format!("Could not start Devin: {e}"),
+            Err(e) => {
+                self.attachments = attachments;
+                self.notice = format!("Could not start Devin: {e}");
+            }
         }
     }
 
@@ -185,7 +194,10 @@ impl App {
         pending: String,
         attachments: Vec<(String, String)>,
     ) {
-        let org_id = self.cloud.snap.billing.org_id.clone();
+        let mut org_id = self.cloud.snap.billing.org_id.clone();
+        if org_id.is_empty() {
+            org_id.clone_from(&self.cloud.org_pref);
+        }
         self.transport = Some(Transport::connect_cloud(self.ctx.clone(), org_id));
         self.chat = Chat::new(
             session_id,
@@ -211,7 +223,19 @@ impl App {
         attachments: Vec<(String, String)>,
     ) {
         let prefs = self.prefs.aicore.clone();
-        self.transport = Some(Transport::aicore(self.ctx.clone(), prefs.agent_config()));
+        let mut config = prefs.agent_config();
+        let mut system = aicore::engine::default_system_prompt(&self.folder);
+        system.push_str(&format!("\n{}", self.prefs.desktop.instructions));
+        if let Some(bot) = self
+            .prefs
+            .bots
+            .iter()
+            .find(|b| Some(&b.id) == session_id.as_ref())
+        {
+            system.push_str(&format!("\n{}", bot.system()));
+        }
+        config.system = Some(system);
+        self.transport = Some(Transport::aicore(self.ctx.clone(), config));
         self.chat = Chat::new(
             session_id,
             title,
@@ -222,6 +246,7 @@ impl App {
             prefs.effective_model(),
         );
         self.chat.is_aicore = true;
+        self.chat.servers = self.prefs.desktop.mcp_servers();
         self.notice.clear();
         self.chatting = true;
         self.renaming = false;
@@ -229,8 +254,7 @@ impl App {
     }
 
     pub fn open_aicore(&mut self, id: String, cwd: PathBuf, title: String) {
-        if self.chat.waiting {
-            self.notice = "Stop the agent before switching sessions.".into();
+        if self.resume_tab(&Selection::Aicore(id.clone())) {
             return;
         }
         if !cwd.as_os_str().is_empty() && cwd.is_dir() {
@@ -305,12 +329,17 @@ impl App {
             match ev {
                 cloud::CloudEvent::Archived(Ok(id)) => {
                     self.notice = format!("Archived Cloud session {id}");
-                    self.chatting = false;
-                    self.transport = None;
-                    self.selected = None;
+                    self.close_selection(&Selection::Cloud(id));
                 }
                 cloud::CloudEvent::Archived(Err(e)) => {
                     self.notice = format!("Archive failed: {e}");
+                }
+                cloud::CloudEvent::Snapshot(s) if self.notice == "Switching organization..." => {
+                    self.notice = if s.billing.org_id == self.cloud.org_pref {
+                        format!("Connected to {}", s.billing.org_name)
+                    } else {
+                        "Could not switch organization.".into()
+                    };
                 }
                 cloud::CloudEvent::Snapshot(_) => {}
             }
@@ -325,78 +354,7 @@ impl App {
         }
         self.terminal.poll();
 
-        while let Some(event) = self
-            .transport
-            .as_ref()
-            .and_then(|t| t.events.try_recv().ok())
-        {
-            let before = self.chat.connected;
-            let waiting = self.chat.waiting;
-            let replies = match event.and_then(|msg| self.chat.handle(msg, &self.folder)) {
-                Ok(r) => r,
-                Err(e) => {
-                    self.disconnect(e.to_string());
-                    break;
-                }
-            };
-            if !before
-                && self.chat.connected
-                && let Some(sid) = self.chat.id.clone()
-            {
-                if self.chat.is_aicore {
-                    self.selected = Some(Selection::Aicore(sid));
-                } else if self.chat.is_cloud {
-                    self.selected = Some(Selection::Cloud(sid));
-                    self.cloud.refresh(self.ctx.clone());
-                } else {
-                    if let Some(Selection::Draft(i)) = self.selected
-                        && i < self.sessions.len()
-                        && self.sessions[i].agent_id.is_none()
-                    {
-                        let mut items = self.sessions.clone();
-                        items[i].agent_id = Some(sid.clone());
-                        let _ = self.persist(items);
-                    }
-                    self.selected = Some(Selection::Remote(sid));
-                    self.hub.refresh_sessions();
-                }
-            }
-            if let Some(t) = &self.transport {
-                for r in replies {
-                    t.send(r);
-                }
-            }
-            if waiting && !self.chat.waiting {
-                if self
-                    .call
-                    .as_ref()
-                    .is_some_and(|c| c.kind == voice::CallKind::Local && !c.is_deafened())
-                    && let Some(ChatItem::Assistant(body)) = self
-                        .chat
-                        .items
-                        .iter()
-                        .rev()
-                        .find(|item| matches!(item, ChatItem::Assistant(_)))
-                {
-                    let spoken = voice::speakable(body);
-                    self.speaker.speak(&spoken);
-                }
-                if self.chat.is_aicore {
-                    self.editor.refresh();
-                    self.git.refresh(self.ctx.clone(), &self.folder);
-                    self.refresh_aicore_sessions();
-                } else if self.chat.is_cloud {
-                    self.cloud.refresh(self.ctx.clone());
-                } else {
-                    self.editor.refresh();
-                    self.git.refresh(self.ctx.clone(), &self.folder);
-                    self.hub.refresh_sessions();
-                }
-            }
-            if !self.chat.permissions.is_empty() && self.view == View::Editor {
-                self.view = View::Sessions;
-            }
-        }
+        self.poll_tabs();
         self.poll_call();
     }
 
@@ -409,7 +367,9 @@ impl App {
         if self.want_call && self.chat.connected && self.transport.is_some() {
             self.want_call = false;
             self.call = Some(match (self.chat.is_cloud, self.chat.id.clone()) {
-                (true, Some(id)) => voice::Call::cloud(self.ctx.clone(), id, self.cloud.snap.billing.org_id.clone()),
+                (true, Some(id)) => {
+                    voice::Call::cloud(self.ctx.clone(), id, self.cloud.snap.billing.org_id.clone())
+                }
                 _ => voice::Call::local(self.ctx.clone()),
             });
         }
@@ -448,16 +408,12 @@ impl App {
         }
     }
 
-
     fn chat_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = ui.painter().clone();
         let x = area.left() + 24.;
         let title_y = area.top() + 22.;
         let title_text = if self.chat.title.is_empty() {
-            self.chat
-                .id
-                .clone()
-                .unwrap_or_else(|| "New session".into())
+            self.chat.id.clone().unwrap_or_else(|| "New session".into())
         } else {
             self.chat.title.clone()
         };
@@ -472,42 +428,87 @@ impl App {
         if self.chat.is_cloud && !self.chat.web_url.is_empty() {
             actions.push(('\u{e8a7}', "Open in Devin web", 0));
         }
-        if self.chat.id.is_some() && !self.chat.is_aicore {
+        if self.chat.id.is_some() && !self.chat.is_aicore && self.chat.remote.is_none() {
             actions.push(('\u{e70f}', "Rename", 1));
         }
-        let selection = self.selected.clone().filter(|_| !self.chat.waiting);
+        let selection = self.selected.clone().filter(|sel| !self.chat.waiting &&
+            !matches!(sel, Selection::Aicore(id) if self.prefs.bots.iter().any(|b| b.id == *id)));
         if let Some(sel) = &selection {
             actions.push((
-                if self.is_done(sel) { '\u{e7a7}' } else { '\u{e930}' },
-                if self.is_done(sel) { "Reopen" } else { "Mark done" },
+                if self.is_done(sel) {
+                    '\u{e7a7}'
+                } else {
+                    '\u{e930}'
+                },
+                if self.is_done(sel) {
+                    "Reopen"
+                } else {
+                    "Mark done"
+                },
                 2,
             ));
             actions.push((
                 '\u{e74d}',
-                if self.chat.is_cloud { "Archive" } else { "Delete" },
+                if self.chat.is_cloud {
+                    "Archive"
+                } else {
+                    "Delete"
+                },
                 3,
             ));
         }
         actions.push((
             '\u{e8c8}',
-            if self.view == View::Split { "Close editor" } else { "Split editor" },
+            if self.view == View::Split {
+                "Close editor"
+            } else {
+                "Split editor"
+            },
             4,
         ));
+        if self.chat.id.is_some() {
+            actions.push(('\u{e8a7}', "New child session in this workspace", 5));
+        }
+        if self.chat.parent.is_some() {
+            actions.push(('\u{e72b}', "Return to parent", 6));
+            if !self.chat.waiting
+                && self
+                    .chat
+                    .items
+                    .iter()
+                    .any(|x| matches!(x, ChatItem::Assistant(_)))
+            {
+                actions.push(('\u{e723}', "Attach latest reply to parent draft", 7));
+            }
+        }
         let pill_w = actions.len() as f32 * 30. + 4.;
-        let actions_r = rect(pos2(area.right() - 20. - pill_w, area.top() + 14.), pill_w, 30.);
+        let actions_r = rect(
+            pos2(area.right() - 20. - pill_w, area.top() + 14.),
+            pill_w,
+            30.,
+        );
         pill(ui, actions_r);
         let mut clicked = None;
         for (i, (icon, tip, action)) in actions.iter().enumerate() {
             let r = Rect::from_center_size(
-                pos2(actions_r.left() + 17. + i as f32 * 30., actions_r.center().y),
+                pos2(
+                    actions_r.left() + 17. + i as f32 * 30.,
+                    actions_r.center().y,
+                ),
                 vec2(28., 26.),
             );
-            if hit(ui, r, &format!("chat_action_{action}")).on_hover_text(*tip).clicked() {
+            if hit(ui, r, &format!("chat_action_{action}"))
+                .on_hover_text(*tip)
+                .clicked()
+            {
                 clicked = Some(*action);
             }
             art::glyph(&p, r.center(), *icon, 12.5, FG2);
         }
         match clicked {
+            Some(5) => self.start_child(),
+            Some(6) => self.return_to_parent(false),
+            Some(7) => self.return_to_parent(true),
             Some(0) => cloud::open_url(&self.chat.web_url),
             Some(1) => {
                 self.rename_buf = title_text.clone();
@@ -524,7 +525,11 @@ impl App {
                 }
             }
             Some(4) => {
-                let next = if self.view == View::Split { View::Sessions } else { View::Split };
+                let next = if self.view == View::Split {
+                    View::Sessions
+                } else {
+                    View::Split
+                };
                 self.goto_view(next);
             }
             _ => {}
@@ -569,7 +574,14 @@ impl App {
                 self.renaming = false;
             }
         } else {
-            let title_r = text_fit_font(ui, pos2(title_x, title_y - 11.), &title_text, semi(15.), FG, title_max);
+            let title_r = text_fit_font(
+                ui,
+                pos2(title_x, title_y - 11.),
+                &title_text,
+                semi(15.),
+                FG,
+                title_max,
+            );
             ui.interact(title_r, ui.scope_id().with("chat_title"), Sense::hover())
                 .on_hover_text(&title_text);
         }
@@ -581,8 +593,14 @@ impl App {
                 (None, false) => ("Devin Cloud · connecting...".to_string(), BLUE),
             }
         } else {
-            let place = if self.chat.is_aicore {
-                let model = if self.chat.current_model.is_empty() { self.chat.desired_model.clone() } else { self.chat.current_model.clone() };
+            let place = if let Some(remote) = &self.chat.remote {
+                remote.display()
+            } else if self.chat.is_aicore {
+                let model = if self.chat.current_model.is_empty() {
+                    self.chat.desired_model.clone()
+                } else {
+                    self.chat.current_model.clone()
+                };
                 format!("aicore · {model} · {}", self.folder.display())
             } else {
                 self.folder.display().to_string()
@@ -598,7 +616,14 @@ impl App {
         };
         let status_y = title_y + 20.;
         p.circle_filled(pos2(x + 3., status_y), 3., color);
-        text_fit(ui, pos2(x + 13., status_y - 8.), &status, 12., SUB, title_max + title_x - x);
+        text_fit(
+            ui,
+            pos2(x + 13., status_y - 8.),
+            &status,
+            12.,
+            SUB,
+            title_max + title_x - x,
+        );
 
         let rule_y = area.top() + 58.;
         p.line_segment(
@@ -611,8 +636,18 @@ impl App {
     fn plan_card(&self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(r, 10, Color32::from_white_alpha(7));
-        p.rect_stroke(r, 10, Stroke::new(1., Color32::from_white_alpha(16)), StrokeKind::Inside);
-        let done = self.chat.plan.iter().filter(|s| s.status == "completed").count();
+        p.rect_stroke(
+            r,
+            10,
+            Stroke::new(1., Color32::from_white_alpha(16)),
+            StrokeKind::Inside,
+        );
+        let done = self
+            .chat
+            .plan
+            .iter()
+            .filter(|s| s.status == "completed")
+            .count();
         p.text(
             pos2(r.left() + 14., r.top() + 16.),
             Align2::LEFT_CENTER,
@@ -629,13 +664,17 @@ impl App {
         );
         let mut steps = child(
             ui,
-            Rect::from_min_max(pos2(r.left() + 8., r.top() + 30.), pos2(r.right() - 8., r.bottom() - 6.)),
+            Rect::from_min_max(
+                pos2(r.left() + 8., r.top() + 30.),
+                pos2(r.right() - 8., r.bottom() - 6.),
+            ),
             "chat_plan",
         );
         ScrollArea::vertical().show(&mut steps, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             for step in &self.chat.plan {
-                let (row_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover());
+                let (row_r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover());
                 let c = pos2(row_r.left() + 8., row_r.center().y);
                 match step.status.as_str() {
                     "completed" => art::glyph(ui.painter(), c, '\u{e73e}', 10.5, GREEN),
@@ -669,6 +708,10 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.add_space(8.);
                 for (i, item) in self.chat.items.iter_mut().enumerate() {
+                    if self.prefs.desktop.hide_thoughts && matches!(item, ChatItem::Thought { .. })
+                    {
+                        continue;
+                    }
                     // Every message fades and rises in the first time it shows.
                     let t = motion::appear(ui.ctx(), ui.scope_id().with(("item", i)), 0.3);
                     ui.add_space((1. - t) * 10.);
@@ -684,17 +727,26 @@ impl App {
                                     .show(ui, |ui| {
                                         ui.set_max_width(bubble_w);
                                         ui.add(
-                                            Label::new(RichText::new(body.as_str()).size(14.).color(FG))
-                                                .wrap()
-                                                .selectable(true),
+                                            Label::new(
+                                                RichText::new(body.as_str()).size(14.).color(FG),
+                                            )
+                                            .wrap()
+                                            .selectable(true),
                                         );
                                     });
                             });
                             ui.add_space(16.);
                         }
                         ChatItem::Assistant(body) => {
-                            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
-                            art::devin_logo(ui.painter(), pos2(head.left() + 7., head.center().y), FG);
+                            let (head, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 22.),
+                                Sense::hover(),
+                            );
+                            art::devin_logo(
+                                ui.painter(),
+                                pos2(head.left() + 7., head.center().y),
+                                FG,
+                            );
                             ui.painter().text(
                                 pos2(head.left() + 22., head.center().y),
                                 Align2::LEFT_CENTER,
@@ -709,7 +761,12 @@ impl App {
                         ChatItem::Thought { text, expanded } => {
                             let (row_r, resp) = hover_row(ui, 28.);
                             let dir = chevron_dir(ui, &resp, *expanded);
-                            art::chevron(ui.painter(), pos2(row_r.left() + 10., row_r.center().y), dir, SUB);
+                            art::chevron(
+                                ui.painter(),
+                                pos2(row_r.left() + 10., row_r.center().y),
+                                dir,
+                                SUB,
+                            );
                             ui.painter().text(
                                 pos2(row_r.left() + 22., row_r.center().y),
                                 Align2::LEFT_CENTER,
@@ -731,7 +788,11 @@ impl App {
                                 *expanded = !*expanded;
                             }
                             if *expanded {
-                                ui.multiply_opacity(motion::appear(ui.ctx(), resp.id.with("details"), motion::OPEN));
+                                ui.multiply_opacity(motion::appear(
+                                    ui.ctx(),
+                                    resp.id.with("details"),
+                                    motion::OPEN,
+                                ));
                                 Frame::new()
                                     .fill(Color32::from_white_alpha(5))
                                     .corner_radius(8)
@@ -739,9 +800,11 @@ impl App {
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.add(
-                                            Label::new(RichText::new(text.as_str()).size(13.).color(SUB))
-                                                .wrap()
-                                                .selectable(true),
+                                            Label::new(
+                                                RichText::new(text.as_str()).size(13.).color(SUB),
+                                            )
+                                            .wrap()
+                                            .selectable(true),
                                         );
                                     });
                             }
@@ -754,7 +817,11 @@ impl App {
                                 "failed" => RED,
                                 _ => AMBER,
                             };
-                            ui.painter().circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, dot);
+                            ui.painter().circle_filled(
+                                pos2(row_r.left() + 10., row_r.center().y),
+                                3.5,
+                                dot,
+                            );
                             let kind = format!("{} · {}", tc.kind, tc.status.replace('_', " "));
                             let kind_w = text_width(ui, &kind, FontId::proportional(11.5));
                             text_fit(
@@ -773,12 +840,21 @@ impl App {
                                 SUB,
                             );
                             let dir = chevron_dir(ui, &resp, tc.expanded);
-                            art::chevron(ui.painter(), pos2(row_r.right() - 12., row_r.center().y), dir, SUB);
+                            art::chevron(
+                                ui.painter(),
+                                pos2(row_r.right() - 12., row_r.center().y),
+                                dir,
+                                SUB,
+                            );
                             if resp.clicked() {
                                 tc.expanded = !tc.expanded;
                             }
                             if tc.expanded && (!tc.input.is_empty() || !tc.output.is_empty()) {
-                                ui.multiply_opacity(motion::appear(ui.ctx(), resp.id.with("details"), motion::OPEN));
+                                ui.multiply_opacity(motion::appear(
+                                    ui.ctx(),
+                                    resp.id.with("details"),
+                                    motion::OPEN,
+                                ));
                                 Frame::new()
                                     .fill(Color32::from_black_alpha(110))
                                     .stroke(Stroke::new(1., Color32::from_white_alpha(12)))
@@ -789,16 +865,26 @@ impl App {
                                         if !tc.input.is_empty() {
                                             ui.label(RichText::new("Input").size(11.5).color(SUB));
                                             ui.add(
-                                                Label::new(RichText::new(&tc.input).monospace().size(12.).color(FG))
-                                                    .wrap()
-                                                    .selectable(true),
+                                                Label::new(
+                                                    RichText::new(&tc.input)
+                                                        .monospace()
+                                                        .size(12.)
+                                                        .color(FG),
+                                                )
+                                                .wrap()
+                                                .selectable(true),
                                             );
                                         }
                                         if !tc.output.is_empty() {
                                             ui.add_space(4.);
                                             ui.label(RichText::new("Output").size(11.5).color(SUB));
                                             for line in tc.output.lines().take(120) {
-                                                ui.label(RichText::new(line).monospace().size(12.).color(diff_color(line)));
+                                                ui.label(
+                                                    RichText::new(line)
+                                                        .monospace()
+                                                        .size(12.)
+                                                        .color(diff_color(line)),
+                                                );
                                             }
                                         }
                                     });
@@ -808,7 +894,10 @@ impl App {
                         ChatItem::Notice(msg) => {
                             Frame::new()
                                 .fill(Color32::from_rgba_unmultiplied(240, 90, 80, 26))
-                                .stroke(Stroke::new(1., Color32::from_rgba_unmultiplied(240, 90, 80, 60)))
+                                .stroke(Stroke::new(
+                                    1.,
+                                    Color32::from_rgba_unmultiplied(240, 90, 80, 60),
+                                ))
                                 .corner_radius(8)
                                 .inner_margin(Margin::symmetric(12, 8))
                                 .show(ui, |ui| {
@@ -858,30 +947,26 @@ impl App {
                 FontId::proportional(13.5),
                 SUB,
             );
-            let back_r = Rect::from_center_size(pos2(c.center().x - 62., c.top() + 70.), vec2(112., 30.));
-            let again_r = Rect::from_center_size(pos2(c.center().x + 62., c.top() + 70.), vec2(112., 30.));
+            let back_r =
+                Rect::from_center_size(pos2(c.center().x - 62., c.top() + 70.), vec2(112., 30.));
+            let again_r =
+                Rect::from_center_size(pos2(c.center().x + 62., c.top() + 70.), vec2(112., 30.));
             if ui.place(back_r, Button::new("Back to home")).clicked() {
-                self.chatting = false;
-                self.auth = Auth::check(self.ctx.clone(), false);
+                self.park_chat();
             }
-            let entry = self
-                .selected
-                .clone()
-                .and_then(|sel| self.entries().into_iter().find(|e| e.sel == sel));
-            if ui
-                .add_enabled_ui(entry.is_some(), |ui| ui.place(again_r, Button::new("Reconnect")))
-                .inner
-                .clicked()
-                && let Some(e) = entry
-            {
-                self.open_entry(e);
+            if ui.place(again_r, Button::new("Reconnect")).clicked() {
+                self.reconnect();
             }
             return;
         }
 
         let mut text_top = c.top() + 14.;
         if !self.attachments.is_empty() {
-            let mut chips = child(ui, rect(c.min + vec2(14., 10.), c.width() - 28., 24.), "chat_files");
+            let mut chips = child(
+                ui,
+                rect(c.min + vec2(14., 10.), c.width() - 28., 24.),
+                "chat_files",
+            );
             let mut remove = None;
             chips.horizontal(|ui| {
                 for (i, (name, _)) in self.attachments.iter().enumerate() {
@@ -899,21 +984,31 @@ impl App {
             }
             text_top += 28.;
         }
+        let queue_space = if self.chat.waiting && self.prefs.desktop.queue {
+            84.
+        } else {
+            0.
+        };
         let mut input = child(
             ui,
-            Rect::from_min_max(pos2(c.left() + 18., text_top), pos2(c.right() - 18., c.bottom() - 40.)),
+            Rect::from_min_max(
+                pos2(c.left() + 18., text_top),
+                pos2(c.right() - 18. - queue_space, c.bottom() - 40.),
+            ),
             "reply",
         );
         ScrollArea::vertical().show(&mut input, |ui| {
             let prompt = ui.add(
                 TextEdit::multiline(&mut self.draft)
-                    .id(Id::unique("chat_prompt"))
+                    .id(Id::unique(("chat_prompt", self.chat.tab_id)))
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .frame(Frame::NONE)
                     .font(FontId::proportional(14.5))
                     .text_color(FG)
-                    .hint_text(RichText::new("Ask Devin a follow-up").color(Color32::from_gray(200))),
+                    .hint_text(
+                        RichText::new("Ask Devin a follow-up").color(Color32::from_gray(200)),
+                    ),
             );
             if self.focus_prompt {
                 prompt.request_focus();
@@ -921,9 +1016,11 @@ impl App {
             }
         });
 
-        // Slash command suggestions while typing "/".
-        if self.draft.starts_with('/') && !self.chat.commands.is_empty() {
-            let typed = self.draft.trim_start_matches('/').to_lowercase();
+        if let Some(typed) = self.slash_suffix()
+            && !self.chat.commands.is_empty()
+        {
+            let start = self.draft.len() - typed.len() - 1;
+            let typed = typed.to_lowercase();
             let bar = rect(pos2(c.left(), c.top() - 40.), c.width(), 34.);
             self.art.panel(ui, bar, 10);
             let mut suggestions = child(ui, bar.shrink2(vec2(8., 5.)), "slash_cmds");
@@ -941,19 +1038,27 @@ impl App {
                     } else {
                         format!("{} — {}", cmd.hint, cmd.description)
                     };
-                    if ui.small_button(format!("/{}", cmd.name)).on_hover_text(tip).clicked() {
+                    if ui
+                        .small_button(format!("/{}", cmd.name))
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
                         pick = Some(format!("/{} ", cmd.name));
                     }
                 }
             });
             if let Some(cmd) = pick {
-                self.draft = cmd;
+                self.draft.replace_range(start.., &cmd);
+                self.focus_prompt = true;
             }
         }
 
         let y = c.bottom() - 22.;
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
-        if hit(ui, add_r, "chat_add").on_hover_text("Attach a file").clicked() {
+        if hit(ui, add_r, "chat_add")
+            .on_hover_text("Attach a file")
+            .clicked()
+        {
             self.attach_file();
         }
         art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
@@ -998,7 +1103,11 @@ impl App {
             .find(|m| m.value == cur_mode)
             .map(|m| m.name.clone())
             .unwrap_or_else(|| cur_mode.clone());
-        let mode_r = rect(pos2(c.left() + 70., y - 13.), label_w(ui, &mode_name, 140.), 26.);
+        let mode_r = rect(
+            pos2(c.left() + 70., y - 13.),
+            label_w(ui, &mode_name, 140.),
+            26.,
+        );
         let mode = label_button(ui, mode_r, &mode_name, "chat_mode").on_hover_text("Session mode");
         let mut next_mode = None;
         motion::menu(&mode, 240., |ui| {
@@ -1029,14 +1138,30 @@ impl App {
         p.rect_filled(
             send,
             13,
-            Color32::from_gray(204).lerp_to_gamma(Color32::from_gray(228), motion::hover(ui.ctx(), &send_resp)),
+            Color32::from_gray(204)
+                .lerp_to_gamma(Color32::from_gray(228), motion::hover(ui.ctx(), &send_resp)),
         );
         let ink = Color32::from_gray(28);
         if self.chat.waiting {
             art::stop_icon(&p, send.center(), ink);
-            let tip = if self.chat.stopped { "Disconnect" } else { "Stop" };
+            let tip = if self.chat.stopped {
+                "Disconnect"
+            } else {
+                "Stop"
+            };
             if send_resp.on_hover_text(tip).clicked() {
                 self.stop();
+            }
+            if self.prefs.desktop.queue && !self.draft.trim().is_empty() && !self.chat.stopped {
+                let queue = rect(pos2(c.right() - 88., c.top() + 5.), 72., 23.);
+                if ui.place(queue, Button::new("Queue")).clicked()
+                    || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter))
+                {
+                    self.chat.queue.push_back(sessions::FollowUp {
+                        text: std::mem::take(&mut self.draft),
+                        files: std::mem::take(&mut self.attachments),
+                    });
+                }
             }
         } else {
             art::arrow_up(&p, send.center(), ink);
@@ -1076,13 +1201,31 @@ impl App {
                 }
             });
         let model_width = label_w(ui, &model_name, 190.);
-        let model_r = rect(pos2(voice_left - 6. - model_width, y - 13.), model_width, 26.);
+        let model_r = rect(
+            pos2(voice_left - 6. - model_width, y - 13.),
+            model_width,
+            26.,
+        );
         let model = label_button(ui, model_r, &model_name, "chat_model").on_hover_text("Model");
         let mut next_model = None;
         let mut all_models = false;
-        motion::menu(&model, 260., |ui| {
+        motion::menu(&model, 390., |ui| {
             for m in &models {
-                if ui.selectable_label(m.value == cur_model, &m.name).clicked() {
+                if model_picker::row(
+                    ui,
+                    m.value == cur_model,
+                    &m.value,
+                    &m.name,
+                    if self.chat.is_aicore {
+                        self.prefs.aicore.provider.as_str()
+                    } else {
+                        "Devin catalog"
+                    },
+                    &m.description,
+                    self.chat.is_aicore,
+                )
+                .clicked()
+                {
                     next_model = Some(m.value.clone());
                 }
             }
@@ -1114,11 +1257,21 @@ impl App {
             let w = text_width(ui, &label, FontId::proportional(11.5));
             let usage_r = rect(pos2(model_r.left() - 8. - w, y - 8.), w, 16.);
             if usage_r.left() > mode_r.right() + 8. {
-                p.text(usage_r.left_center(), Align2::LEFT_CENTER, &label, FontId::proportional(11.5), SUB);
+                p.text(
+                    usage_r.left_center(),
+                    Align2::LEFT_CENTER,
+                    &label,
+                    FontId::proportional(11.5),
+                    SUB,
+                );
                 ui.interact(usage_r, ui.scope_id().with("chat_usage"), Sense::hover())
                     .on_hover_text(format!(
                         "{} of {} tokens · input {} · output {} · cached {}",
-                        usage.used, usage.size, usage.input_tokens, usage.output_tokens, usage.cached_tokens
+                        usage.used,
+                        usage.size,
+                        usage.input_tokens,
+                        usage.output_tokens,
+                        usage.cached_tokens
                     ));
             }
         }
@@ -1133,7 +1286,11 @@ impl App {
         let mut answer = None;
         Modal::new(Id::unique("permission")).show(ui.ctx(), |ui| {
             ui.set_width(480.);
-            ui.label(RichText::new(format!("{} needs permission", self.chat.agent_name())).font(semi(16.)).color(FG));
+            ui.label(
+                RichText::new(format!("{} needs permission", self.chat.agent_name()))
+                    .font(semi(16.))
+                    .color(FG),
+            );
             ui.label(
                 RichText::new(if self.chat.is_cloud {
                     "Devin Cloud".to_string()
@@ -1144,7 +1301,11 @@ impl App {
                 .color(SUB),
             );
             ui.add_space(8.);
-            ui.label(RichText::new(tool["title"].as_str().unwrap_or("Tool request")).size(13.5).color(FG));
+            ui.label(
+                RichText::new(tool["title"].as_str().unwrap_or("Tool request"))
+                    .size(13.5)
+                    .color(FG),
+            );
             if !tool["rawInput"].is_null() {
                 ui.add_space(6.);
                 Frame::new()
@@ -1167,7 +1328,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if let Some(options) = params["options"].as_array() {
                     for (i, opt) in options.iter().enumerate() {
-                        let (Some(id), Some(name)) = (opt["optionId"].as_str(), opt["name"].as_str()) else {
+                        let (Some(id), Some(name)) =
+                            (opt["optionId"].as_str(), opt["name"].as_str())
+                        else {
                             continue;
                         };
                         let button = if i == 0 {
@@ -1194,7 +1357,15 @@ impl App {
         }
     }
 
+    fn slash_suffix(&self) -> Option<&str> {
+        self.draft
+            .rsplit(char::is_whitespace)
+            .next()?
+            .strip_prefix('/')
+    }
+
     pub fn conversation(&mut self, ui: &mut Ui, area: Rect) {
+        self.mark_read();
         self.backdrop(ui, area);
         let col_w = (area.width() - 56.).clamp(300., 780.);
         let left = area.center().x - col_w / 2.;
@@ -1205,22 +1376,46 @@ impl App {
             let t = motion::appear(ui.ctx(), ui.scope_id().with("plan_card"), motion::OPEN);
             let mut plan_ui = ui.new_child(UiBuilder::new().id_salt("plan_card").max_rect(area));
             plan_ui.multiply_opacity(t);
-            self.plan_card(&mut plan_ui, rect(pos2(left, top - (1. - t) * 10.), col_w, plan_h));
+            self.plan_card(
+                &mut plan_ui,
+                rect(pos2(left, top - (1. - t) * 10.), col_w, plan_h),
+            );
             top += plan_h + 18.;
         }
-        let comp_h = if self.attachments.is_empty() { 112. } else { 140. };
+        let comp_h = if self.attachments.is_empty() {
+            112.
+        } else {
+            140.
+        };
         let composer = rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h);
-        let mut transcript_bottom = composer.top() - if self.draft.starts_with('/') { 48. } else { 10. };
+        let mut transcript_bottom = composer.top()
+            - if self.slash_suffix().is_some() {
+                48.
+            } else {
+                10.
+            };
         if self.call.is_some() || self.want_call {
             // The call bar slides up out of the composer.
             let t = motion::appear(ui.ctx(), ui.scope_id().with("call_bar"), motion::OPEN);
-            let bar = rect(pos2(left, transcript_bottom - 44. + (1. - t) * 24.), col_w, 44.);
+            let bar = rect(
+                pos2(left, transcript_bottom - 44. + (1. - t) * 24.),
+                col_w,
+                44.,
+            );
             let mut bar_ui = ui.new_child(UiBuilder::new().id_salt("call_bar").max_rect(area));
             bar_ui.multiply_opacity(t);
             self.call_bar(&mut bar_ui, bar);
             transcript_bottom = transcript_bottom - (44. + 10.) * t;
         }
-        let history = Rect::from_min_max(pos2(left, top), pos2(left + col_w, transcript_bottom.max(top + 60.)));
+        if !self.chat.queue.is_empty() {
+            transcript_bottom -= 32.;
+            let mut bar = child(ui, rect(pos2(left, transcript_bottom), col_w, 30.), "queue");
+            self.queue_bar(&mut bar);
+        }
+        let history = Rect::from_min_max(
+            pos2(left, top),
+            pos2(left + col_w, transcript_bottom.max(top + 60.)),
+        );
         self.transcript(ui, history);
         if has_plan {
             // Soft edge so messages fade out below the plan card instead of being cut off.
@@ -1241,13 +1436,17 @@ impl App {
     /// Call controls like the Devin app's call pill: mute, Devin's audio, status, live waveform, hang up.
     fn call_bar(&mut self, ui: &mut Ui, r: Rect) {
         self.art.panel(ui, r, 22);
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
         let p = ui.painter().clone();
         let y = r.center().y;
 
         let hang_r = Rect::from_center_size(pos2(r.right() - 24., y), vec2(30., 30.));
         let hang = hit(ui, hang_r, "call_hang_up").on_hover_text("End voice call");
-        let red = Color32::from_rgb(204, 58, 58).lerp_to_gamma(Color32::from_rgb(232, 76, 76), motion::hover(ui.ctx(), &hang));
+        let red = Color32::from_rgb(204, 58, 58).lerp_to_gamma(
+            Color32::from_rgb(232, 76, 76),
+            motion::hover(ui.ctx(), &hang),
+        );
         p.circle_filled(hang_r.center(), 15., red);
         art::glyph(&p, hang_r.center(), '\u{e778}', 13., Color32::WHITE);
         if hang.clicked() {
@@ -1257,7 +1456,13 @@ impl App {
 
         let x = r.left() + 14.;
         let Some(call) = &mut self.call else {
-            p.text(pos2(x + 4., y), Align2::LEFT_CENTER, "Connecting the session for your call...", FontId::proportional(13.), FG2);
+            p.text(
+                pos2(x + 4., y),
+                Align2::LEFT_CENTER,
+                "Connecting the session for your call...",
+                FontId::proportional(13.),
+                FG2,
+            );
             return;
         };
 
@@ -1270,41 +1475,95 @@ impl App {
 
         let muted = call.is_muted();
         let mute_r = Rect::from_center_size(pos2(x + 14., y), vec2(28., 28.));
-        let mute_tip = if muted { "Unmute (or hold Space to talk)" } else { "Mute" };
-        if hit(ui, mute_r, "call_mute").on_hover_text(mute_tip).clicked() {
+        let mute_tip = if muted {
+            "Unmute (or hold Space to talk)"
+        } else {
+            "Mute"
+        };
+        if hit(ui, mute_r, "call_mute")
+            .on_hover_text(mute_tip)
+            .clicked()
+        {
             call.set_muted(!muted);
         }
         if muted {
             p.circle_filled(mute_r.center(), 14., Color32::from_white_alpha(16));
         }
-        art::glyph(&p, mute_r.center(), if muted { '\u{ec54}' } else { '\u{e720}' }, 13., if muted { RED } else { FG });
+        art::glyph(
+            &p,
+            mute_r.center(),
+            if muted { '\u{ec54}' } else { '\u{e720}' },
+            13.,
+            if muted { RED } else { FG },
+        );
 
         let deafened = call.is_deafened();
         let deaf_r = Rect::from_center_size(pos2(x + 46., y), vec2(28., 28.));
-        let deaf_tip = if deafened { "Unmute Devin" } else { "Mute Devin" };
-        if hit(ui, deaf_r, "call_deafen").on_hover_text(deaf_tip).clicked() {
+        let deaf_tip = if deafened {
+            "Unmute Devin"
+        } else {
+            "Mute Devin"
+        };
+        if hit(ui, deaf_r, "call_deafen")
+            .on_hover_text(deaf_tip)
+            .clicked()
+        {
             voice::Call::toggle(&call.deafened);
         }
         if deafened {
             p.circle_filled(deaf_r.center(), 14., Color32::from_white_alpha(16));
         }
-        art::glyph(&p, deaf_r.center(), if deafened { '\u{e74f}' } else { '\u{e767}' }, 13., if deafened { RED } else { FG });
+        art::glyph(
+            &p,
+            deaf_r.center(),
+            if deafened { '\u{e74f}' } else { '\u{e767}' },
+            13.,
+            if deafened { RED } else { FG },
+        );
 
         let listening = call.connected_at.is_some() && !muted;
         let (label, timer) = match call.connected_at {
             None => ("Calling...".to_string(), String::new()),
             Some(t) => {
                 let secs = t.elapsed().as_secs();
-                let label = if muted { "Muted · hold Space to talk" } else { "Listening" };
+                let label = if muted {
+                    "Muted · hold Space to talk"
+                } else {
+                    "Listening"
+                };
                 (label.to_string(), format!("{}:{:02}", secs / 60, secs % 60))
             }
         };
         let status_x = x + 72.;
-        p.circle_filled(pos2(status_x + 3., y - 7.), 3., if listening { BLUE } else { SUB });
-        p.text(pos2(status_x + 12., y - 7.), Align2::LEFT_CENTER, &label, semi(12.5), FG);
-        let where_ = if call.kind == voice::CallKind::Cloud { "Devin Cloud" } else { "Windows speech" };
-        let sub = if timer.is_empty() { where_.to_string() } else { format!("{timer} · {where_}") };
-        p.text(pos2(status_x + 12., y + 8.), Align2::LEFT_CENTER, sub, FontId::proportional(11.5), SUB);
+        p.circle_filled(
+            pos2(status_x + 3., y - 7.),
+            3.,
+            if listening { BLUE } else { SUB },
+        );
+        p.text(
+            pos2(status_x + 12., y - 7.),
+            Align2::LEFT_CENTER,
+            &label,
+            semi(12.5),
+            FG,
+        );
+        let where_ = if call.kind == voice::CallKind::Cloud {
+            "Devin Cloud"
+        } else {
+            "Windows speech"
+        };
+        let sub = if timer.is_empty() {
+            where_.to_string()
+        } else {
+            format!("{timer} · {where_}")
+        };
+        p.text(
+            pos2(status_x + 12., y + 8.),
+            Align2::LEFT_CENTER,
+            sub,
+            FontId::proportional(11.5),
+            SUB,
+        );
 
         // Live waveform from the mic level history, or a ringing pulse while connecting.
         let wave_x = status_x + 190.;
@@ -1316,14 +1575,28 @@ impl App {
                 3. + level * 22.
             };
             let bar = Rect::from_center_size(pos2(wave_x + i as f32 * 5., y), vec2(3., h.min(26.)));
-            p.rect_filled(bar, 1.5, if listening { BLUE } else { Color32::from_gray(110) });
+            p.rect_filled(
+                bar,
+                1.5,
+                if listening {
+                    BLUE
+                } else {
+                    Color32::from_gray(110)
+                },
+            );
         }
 
         let caption_x = wave_x + call.levels.len() as f32 * 5. + 12.;
         let caption_w = hang_r.left() - 12. - caption_x;
         if caption_w > 40. && !call.caption.is_empty() {
-            text_fit(ui, pos2(caption_x, y - 8.), &call.caption, 12.5, FG2, caption_w);
+            text_fit(
+                ui,
+                pos2(caption_x, y - 8.),
+                &call.caption,
+                12.5,
+                FG2,
+                caption_w,
+            );
         }
     }
 }
-

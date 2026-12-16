@@ -1,0 +1,214 @@
+//! Native WebView2 child window. Page content is only added to a draft on request.
+use super::*;
+use std::sync::mpsc;
+use wry::{
+    WebView, WebViewBuilder,
+    dpi::{PhysicalPosition, PhysicalSize},
+};
+
+#[derive(Default)]
+pub struct Browser {
+    view: Option<WebView>,
+    address: String,
+    navigate: bool,
+    visible: bool,
+    bounds: Option<wry::Rect>,
+    error: String,
+    location: Option<mpsc::Receiver<String>>,
+    selection: Option<mpsc::Receiver<String>>,
+    pub split: bool,
+}
+
+fn web_url(address: &str) -> bool {
+    address.parse::<wry::http::Uri>().is_ok_and(|uri| {
+        matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.host().is_some_and(|host| !host.is_empty())
+            && !uri.authority().is_some_and(|a| a.as_str().contains('@'))
+    })
+}
+
+// A one-shot picker. Read only visible text and the element's position, never input values.
+const PICK: &str = r#"
+(() => {
+    window.__devinPickController?.abort();
+    const controller = new AbortController();
+    window.__devinPickController = controller;
+    window.__devinPicked = null;
+    const previous = document.documentElement.style.cursor;
+    document.documentElement.style.cursor = 'crosshair';
+    controller.signal.onabort = () => document.documentElement.style.cursor = previous;
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') controller.abort();
+    }, {capture: true, signal: controller.signal});
+    document.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        controller.abort();
+        const element = event.target;
+        const box = element.getBoundingClientRect();
+        window.__devinPicked = [location.origin + location.pathname,
+            element.localName + (element.id ? '#' + element.id : ''),
+            'x ' + Math.round(box.x) + ', y ' + Math.round(box.y) +
+            ', width ' + Math.round(box.width) + ', height ' + Math.round(box.height),
+            (element.innerText || '').slice(0, 3000)].join('\n');
+    }, {capture: true, signal: controller.signal});
+})()
+"#;
+
+impl App {
+    pub fn browse(&mut self, url: &str) {
+        let browser = &mut self.desktop.browser;
+        if !url.is_empty() {
+            browser.address = url.to_owned();
+            browser.navigate = true;
+            browser.split = false;
+        } else {
+            browser.split = self.chatting;
+        }
+        self.goto_view(View::Browser);
+    }
+}
+
+impl Browser {
+    pub fn visibility(&mut self, visible: bool) {
+        if visible != self.visible
+            && let Some(view) = &self.view
+        {
+            let _ = view.set_visible(visible);
+            self.visible = visible;
+        }
+    }
+
+    fn open(
+        &mut self,
+        frame: &eframe::Frame,
+        ctx: &Context,
+        bounds: wry::Rect,
+    ) -> Result<(), String> {
+        self.address = self.address.trim().to_owned();
+        if !web_url(&self.address) {
+            return Err("Enter a full http:// or https:// address.".into());
+        }
+        if let Some(view) = &self.view {
+            return view.load_url(&self.address).map_err(|e| e.to_string());
+        }
+        let (tx, rx) = mpsc::channel();
+        let repaint = ctx.clone();
+        let mut profile = wry::WebContext::new(Some(local().join("DevinRust").join("Browser")));
+        let view = WebViewBuilder::new_with_web_context(&mut profile)
+            .with_url(&self.address)
+            .with_bounds(bounds)
+            .with_navigation_handler(|url| web_url(&url))
+            .with_on_page_load_handler(move |_, url| {
+                let _ = tx.send(url);
+                repaint.request_repaint();
+            })
+            .build_as_child(frame)
+            .map_err(|e| {
+                format!("WebView2 could not open. Check the Microsoft Edge WebView2 Runtime. {e}")
+            })?;
+        self.view = Some(view);
+        self.visible = true;
+        self.location = Some(rx);
+        Ok(())
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        area: Rect,
+        chatting: bool,
+    ) -> Option<String> {
+        let mut panel = child(ui, area.shrink(6.), "browser");
+        let ui = &mut panel;
+        if let Some(rx) = &self.location
+            && let Some(address) = rx.try_iter().last()
+        {
+            self.address = address;
+        }
+        let mut selected = None;
+        if let Some(rx) = &self.selection
+            && let Ok(result) = rx.try_recv()
+        {
+            self.selection = None;
+            selected = serde_json::from_str::<String>(&result)
+                .ok()
+                .filter(|s| !s.is_empty());
+            if selected.is_none() {
+                self.error = "Pick an element or select text on this page first.".into();
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(view) = &self.view {
+                if ui.button("Back").clicked() {
+                    let _ = view.go_back();
+                }
+                if ui.button("Forward").clicked() {
+                    let _ = view.go_forward();
+                }
+                if ui.button("Reload").clicked() {
+                    let _ = view.reload();
+                }
+            }
+            let address = ui.add(
+                TextEdit::singleline(&mut self.address)
+                    .desired_width((ui.available_width() - 52.).max(120.))
+                    .hint_text("https:// or http://localhost:port"),
+            );
+            self.navigate |= ui.button("Go").clicked()
+                || (address.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if chatting { ui.toggle_value(&mut self.split,"Side by side"); }
+            if let Some(view) = &self.view {
+                if ui.button("Pick element").on_hover_text("Click an element on the page, then attach it. Esc cancels.").clicked() {
+                    self.error.clear();
+                    if let Err(e) = view.evaluate_script(PICK) { self.error = e.to_string(); }
+                }
+                if ui.button("Attach to draft").clicked() {
+                    let (tx,rx) = mpsc::channel();
+                    self.selection = Some(rx);
+                    let ctx = ui.ctx().clone();
+                    if let Err(e) = view.evaluate_script_with_callback(
+                        "String(window.__devinPicked || window.getSelection().toString()).slice(0, 4000)",
+                        move |data| { let _ = tx.send(data); ctx.request_repaint(); }
+                    ) { self.error = e.to_string(); }
+                }
+            }
+            if web_url(&self.address) {
+                ui.hyperlink_to("Open externally", &self.address);
+            }
+            if self.view.is_some() && ui.button("Close page").clicked() { *self = Self::default(); }
+        });
+        if !self.error.is_empty() {
+            ui.colored_label(AMBER, &self.error);
+        }
+        let r = ui.available_rect_before_wrap();
+        let scale = ui.ctx().pixels_per_point();
+        let bounds = wry::Rect {
+            position: PhysicalPosition::new((r.left() * scale) as i32, (r.top() * scale) as i32)
+                .into(),
+            size: PhysicalSize::new((r.width() * scale) as u32, (r.height() * scale) as u32).into(),
+        };
+        if std::mem::take(&mut self.navigate) {
+            self.error = self.open(frame, ui.ctx(), bounds).err().unwrap_or_default();
+            ui.ctx().request_repaint();
+        }
+        if let Some(view) = &self.view
+            && self.bounds != Some(bounds)
+        {
+            let _ = view.set_bounds(bounds);
+            self.bounds = Some(bounds);
+        }
+        selected
+    }
+}
+
+#[test]
+fn only_web_pages_are_navigable() {
+    assert!(web_url("http://localhost:3000/test"));
+    assert!(web_url("https://app.devin.ai/bots"));
+    assert!(!web_url("file:///C:/Windows"));
+    assert!(!web_url("javascript:alert(1)"));
+}

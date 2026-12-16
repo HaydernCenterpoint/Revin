@@ -1,0 +1,258 @@
+//! Create a local Git worktree or launch Devin ACP on a configured SSH/WSL host.
+use super::*;
+use std::io;
+use std::sync::mpsc;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Host {
+    #[default]
+    Local,
+    Wsl,
+    Ssh,
+}
+
+#[derive(Clone, Default)]
+pub struct Remote {
+    host: Host,
+    name: String,
+    pub cwd: String,
+}
+
+fn valid_host(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c))
+}
+
+fn quote(path: &str) -> String {
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+impl Remote {
+    pub fn display(&self) -> String {
+        format!("{} · {}", self.name, self.cwd)
+    }
+
+    fn command(&self, script: &str) -> io::Result<Command> {
+        if !valid_host(&self.name)
+            || !self.cwd.starts_with('/')
+            || self.cwd.contains(['\n', '\r', '\0'])
+        {
+            return Err(io::Error::other(
+                "Enter a host alias and an absolute Linux path.",
+            ));
+        }
+        let mut cmd = match self.host {
+            Host::Wsl => {
+                let mut cmd = Command::new("wsl.exe");
+                cmd.args(["--distribution", &self.name, "--exec", "sh", "-lc", script]);
+                cmd
+            }
+            Host::Ssh => {
+                let mut cmd = Command::new("ssh.exe");
+                cmd.args([
+                    "-T",
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=12",
+                    "--",
+                    &self.name,
+                    script,
+                ]);
+                cmd
+            }
+            Host::Local => return Err(io::Error::other("Choose a remote host.")),
+        };
+        cmd.creation_flags(0x08000000);
+        Ok(cmd)
+    }
+
+    pub fn agent(&self) -> io::Result<Command> {
+        self.command(&format!("cd {} && exec devin acp", quote(&self.cwd)))
+    }
+}
+
+#[derive(Default)]
+pub struct Workspaces {
+    pub open: bool,
+    remote: Remote,
+    branch: String,
+    worktree: bool,
+    error: String,
+    task: Option<mpsc::Receiver<Result<Destination, String>>>,
+}
+
+enum Destination {
+    Local(PathBuf),
+    Remote(Remote),
+}
+
+fn create_worktree(repo: PathBuf, remote: Remote, branch: String) -> Result<Destination, String> {
+    if !valid_host(&branch) || branch.contains('@') {
+        return Err("Use letters, numbers, dashes, dots or underscores for the new branch.".into());
+    }
+    let (mut cmd, destination) = if remote.host == Host::Local {
+        let root = local().join("DevinRust").join("worktrees");
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let target = root.join(&branch);
+        let mut cmd = Command::new("git");
+        cmd.current_dir(repo)
+            .args(["worktree", "add", "-b", &branch, "--"])
+            .arg(&target)
+            .arg("HEAD")
+            .creation_flags(0x08000000);
+        (cmd, Destination::Local(target))
+    } else {
+        let target = format!("{}-{}", remote.cwd.trim_end_matches('/'), branch);
+        let script = format!(
+            "git -C {} worktree add -b {} -- {} HEAD",
+            quote(&remote.cwd),
+            quote(&branch),
+            quote(&target)
+        );
+        let cmd = remote.command(&script).map_err(|e| e.to_string())?;
+        (
+            cmd,
+            Destination::Remote(Remote {
+                cwd: target,
+                ..remote
+            }),
+        )
+    };
+    let output = cmd.output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(destination)
+}
+
+impl App {
+    pub fn remote_session(&mut self, remote: Remote, id: Option<String>) -> io::Result<()> {
+        let transport = agent::Transport::remote(self.ctx.clone(), remote.agent()?)?;
+        let mut chat = agent::Chat::new(
+            id,
+            remote.display(),
+            false,
+            String::new(),
+            vec![],
+            self.prefs.mode.clone(),
+            self.prefs.model.clone(),
+        );
+        chat.remote = Some(remote);
+        if self.chatting {
+            self.park_chat();
+        }
+        self.selected = None;
+        self.chat = chat;
+        self.chatting = true;
+        self.transport = Some(transport);
+        self.focus_prompt = true;
+        self.goto_view(View::Sessions);
+        Ok(())
+    }
+
+    pub fn workspace_dialog(&mut self, ctx: &Context) {
+        let state = &mut self.desktop.workspaces;
+        let mut destination = None;
+        if let Some(rx) = &state.task {
+            match rx.try_recv() {
+                Ok(result) => {
+                    state.task = None;
+                    match result {
+                        Ok(target) => destination = Some(target),
+                        Err(e) => state.error = e,
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    state.task = None;
+                    state.error = "Worktree worker stopped unexpectedly.".into();
+                }
+                Err(_) => {}
+            }
+        }
+        let panel = Modal::new(Id::unique("workspaces")).show(ctx, |ui| {
+            ui.set_width(420.);
+            ui.heading("Session workspace");
+            if state.task.is_some() { ui.spinner(); return; }
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut state.remote.host,Host::Local,"Local Git");
+                ui.selectable_value(&mut state.remote.host,Host::Wsl,"WSL");
+                ui.selectable_value(&mut state.remote.host,Host::Ssh,"SSH");
+            });
+            let local = state.remote.host == Host::Local;
+            if local {
+                ui.label(self.folder.display().to_string());
+            } else {
+                ui.label("Use a Linux host with Devin CLI installed and signed in. Editor and terminal use the local folder.");
+                let name = if state.remote.host == Host::Wsl { "Distribution" } else { "SSH config alias or user@host" };
+                ui.add(TextEdit::singleline(&mut state.remote.name).hint_text(name));
+                ui.add(TextEdit::singleline(&mut state.remote.cwd).hint_text("/path/to/project"));
+                ui.checkbox(&mut state.worktree,"Create a Git worktree");
+            }
+            let create = local || state.worktree;
+            if create {
+                ui.label("New branch from HEAD");
+                ui.text_edit_singleline(&mut state.branch);
+                ui.small(if local { "Stored under %LOCALAPPDATA%\\DevinRust\\worktrees" } else { "Created beside the remote project directory." });
+            }
+            if !state.error.is_empty() { ui.colored_label(AMBER,&state.error); }
+            ui.horizontal(|ui| {
+                if ui.button(if create { "Create and open" } else { "Connect" }).clicked() {
+                    state.error.clear();
+                    if create {
+                        let repo = self.folder.clone();
+                        let remote = state.remote.clone();
+                        let branch = state.branch.clone();
+                        let (tx,rx) = mpsc::channel();
+                        state.task = Some(rx);
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(create_worktree(repo,remote,branch));
+                            ctx.request_repaint();
+                        });
+                    } else { destination = Some(Destination::Remote(state.remote.clone())); }
+                }
+                if ui.button("Cancel").clicked() { state.open = false; }
+            });
+        });
+        if panel.should_close() && state.task.is_none() {
+            state.open = false;
+        }
+        if let Some(destination) = destination {
+            state.open = false;
+            state.branch.clear();
+            match destination {
+                Destination::Local(path) => {
+                    if self.chatting {
+                        self.park_chat();
+                    }
+                    self.cloud_mode = false;
+                    self.set_folder(path);
+                    self.goto_view(View::Sessions);
+                }
+                Destination::Remote(remote) => {
+                    state.remote = remote.clone();
+                    state.worktree = false;
+                    if let Err(e) = self.remote_session(remote, None) {
+                        self.desktop.workspaces.error = e.to_string();
+                        self.desktop.workspaces.open = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn validates_remote_and_preserves_quoted_paths() {
+    assert!(!valid_host("-options"));
+    assert!(!valid_host("alias with spaces"));
+    assert!(valid_host("user@host-01"));
+    assert_eq!(
+        quote("/home/me/it's a project"),
+        "'/home/me/it'\\''s a project'"
+    );
+}

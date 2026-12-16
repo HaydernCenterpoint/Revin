@@ -3,18 +3,26 @@ mod account;
 mod agent;
 mod art;
 mod audio;
+mod automations;
+mod bots;
+mod browser;
 mod byom;
 mod chat;
 mod cloud;
 mod dashboard;
+mod desktop;
+mod directory;
 mod editor;
 mod git;
 mod github;
+mod model_picker;
 mod motion;
 mod rail;
+mod sessions;
 mod store;
 mod tools_view;
 mod voice;
+mod workspaces;
 mod ws;
 
 use chrono::Local;
@@ -40,6 +48,7 @@ pub enum View {
     Sessions,
     Editor,
     Split,
+    Browser,
     Tools,
     Settings,
 }
@@ -88,15 +97,13 @@ fn text_fit_font(ui: &Ui, pos: Pos2, s: &str, font: FontId, color: Color32, max_
     painted
 }
 fn text_width(ui: &Ui, s: &str, font: FontId) -> f32 {
-    ui.painter()
-        .layout_no_wrap(s.to_owned(), font, FG)
-        .size()
-        .x
+    ui.painter().layout_no_wrap(s.to_owned(), font, FG).size().x
 }
 /// Invisible click target with the fading hover highlight used by every icon button.
 fn hit(ui: &mut Ui, r: Rect, salt: &str) -> Response {
     let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
-    ui.painter().rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 16));
+    ui.painter()
+        .rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 16));
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 fn pill(ui: &Ui, r: Rect) {
@@ -111,7 +118,8 @@ fn pill(ui: &Ui, r: Rect) {
 /// List row with the shared fading hover highlight.
 fn hover_row(ui: &mut Ui, height: f32) -> (Rect, Response) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    ui.painter().rect_filled(r, 7, motion::hover_fill(ui.ctx(), &resp, 11));
+    ui.painter()
+        .rect_filled(r, 7, motion::hover_fill(ui.ctx(), &resp, 11));
     (r, resp.on_hover_cursor(CursorIcon::PointingHand))
 }
 /// Translucent card with a hairline border, used on the chat and tools screens.
@@ -125,9 +133,18 @@ fn card_frame() -> Frame {
 /// Search box in a pill with a magnifier icon.
 fn search_field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Response {
     pill(ui, r);
-    art::glyph(ui.painter(), pos2(r.left() + 15., r.center().y), '\u{e721}', 11.5, SUB);
+    art::glyph(
+        ui.painter(),
+        pos2(r.left() + 15., r.center().y),
+        '\u{e721}',
+        11.5,
+        SUB,
+    );
     ui.place(
-        Rect::from_min_max(pos2(r.left() + 28., r.center().y - 10.), pos2(r.right() - 10., r.center().y + 10.)),
+        Rect::from_min_max(
+            pos2(r.left() + 28., r.center().y - 10.),
+            pos2(r.right() - 10., r.center().y + 10.),
+        ),
         TextEdit::singleline(value)
             .frame(Frame::NONE)
             .font(FontId::proportional(13.))
@@ -135,7 +152,13 @@ fn search_field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Respons
     )
 }
 /// Pill-shaped segmented control whose highlight slides to the active tab; returns the index that was clicked.
-fn segmented(ui: &mut Ui, origin: Pos2, labels: &[String], active: usize, salt: &str) -> Option<usize> {
+fn segmented(
+    ui: &mut Ui,
+    origin: Pos2,
+    labels: &[String],
+    active: usize,
+    salt: &str,
+) -> Option<usize> {
     let font = FontId::proportional(13.);
     let widths: Vec<f32> = labels
         .iter()
@@ -144,9 +167,19 @@ fn segmented(ui: &mut Ui, origin: Pos2, labels: &[String], active: usize, salt: 
     pill(ui, rect(origin, widths.iter().sum::<f32>() + 6., 30.));
     let active_x: f32 = widths.iter().take(active).sum();
     let slide = ui.scope_id().with((salt, "slide"));
-    let x = ui.ctx().animate_value_with_time(slide.with("x"), active_x, 0.2);
-    let w = ui.ctx().animate_value_with_time(slide.with("w"), widths.get(active).copied().unwrap_or(0.), 0.2);
-    ui.painter().rect_filled(rect(pos2(origin.x + 3. + x, origin.y + 3.), w, 24.), 6, Color32::from_gray(60));
+    let x = ui
+        .ctx()
+        .animate_value_with_time(slide.with("x"), active_x, 0.2);
+    let w = ui.ctx().animate_value_with_time(
+        slide.with("w"),
+        widths.get(active).copied().unwrap_or(0.),
+        0.2,
+    );
+    ui.painter().rect_filled(
+        rect(pos2(origin.x + 3. + x, origin.y + 3.), w, 24.),
+        6,
+        Color32::from_gray(60),
+    );
     let mut x = origin.x + 3.;
     let mut clicked = None;
     for (i, (label, width)) in labels.iter().zip(&widths).enumerate() {
@@ -155,7 +188,8 @@ fn segmented(ui: &mut Ui, origin: Pos2, labels: &[String], active: usize, salt: 
             .interact(r, ui.scope_id().with((salt, i)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if i != active {
-            ui.painter().rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 10));
+            ui.painter()
+                .rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 10));
         }
         ui.painter().text(
             r.center(),
@@ -223,9 +257,12 @@ fn stamp(s: &str) -> i64 {
 fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let pad = (height - 38.) / 2.;
-    let selected = ui.ctx().animate_bool_with_time(res.id.with("active"), active, 0.15);
+    let selected = ui
+        .ctx()
+        .animate_bool_with_time(res.id.with("active"), active, 0.15);
     let alpha = (selected * 18.).max(motion::hover(ui.ctx(), &res) * 11.);
-    ui.painter().rect_filled(r, 7, Color32::from_white_alpha(alpha as u8));
+    ui.painter()
+        .rect_filled(r, 7, Color32::from_white_alpha(alpha as u8));
     ui.painter().circle_filled(
         r.min + vec2(14., pad + 9.5),
         2.,
@@ -238,7 +275,14 @@ fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
     } else {
         e.when.clone()
     };
-    let sub_r = text_fit(ui, r.min + vec2(26., pad + 19.), &sub, 12., SUB, max_w - 18.);
+    let sub_r = text_fit(
+        ui,
+        r.min + vec2(26., pad + 19.),
+        &sub,
+        12.,
+        SUB,
+        max_w - 18.,
+    );
     if e.cloud {
         art::glyph(
             ui.painter(),
@@ -254,6 +298,8 @@ fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
 }
 
 struct App {
+    desktop: desktop::Desktop,
+    background: Vec<sessions::Tab>,
     ctx: Context,
     auth: agent::Auth,
     hub: agent::Hub,
@@ -347,8 +393,15 @@ impl App {
         if in_call {
             p.rect_filled(wave_r, 6, Color32::from_rgb(38, 60, 104));
         }
-        let wave_tip = if in_call { "End voice call" } else { "Start a voice call with Devin" };
-        if hit(ui, wave_r, "voice_wave").on_hover_text(wave_tip).clicked() {
+        let wave_tip = if in_call {
+            "End voice call"
+        } else {
+            "Start a voice call with Devin"
+        };
+        if hit(ui, wave_r, "voice_wave")
+            .on_hover_text(wave_tip)
+            .clicked()
+        {
             if in_call {
                 self.end_call();
             } else {
@@ -436,9 +489,7 @@ impl App {
     }
 
     pub fn pick_folder(&mut self) {
-        if self.chat.waiting {
-            self.notice = "Stop Devin before switching projects.".into();
-        } else if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
             if self.chatting {
                 self.open_new();
             }
@@ -505,6 +556,9 @@ impl App {
             });
         }
         for a in &self.aicore_sessions {
+            if self.prefs.bots.iter().any(|bot| bot.id == a.id) {
+                continue;
+            }
             let iso = byom::iso(a.updated);
             out.push(Entry {
                 sel: Selection::Aicore(a.id.clone()),
@@ -547,7 +601,9 @@ impl App {
 
     pub fn is_done(&self, sel: &Selection) -> bool {
         match sel {
-            Selection::Remote(id) | Selection::Cloud(id) | Selection::Aicore(id) => self.prefs.done_ids.contains(id),
+            Selection::Remote(id) | Selection::Cloud(id) | Selection::Aicore(id) => {
+                self.prefs.done_ids.contains(id)
+            }
             Selection::Draft(i) => self.sessions.get(*i).is_some_and(|s| s.done),
         }
     }
@@ -570,7 +626,7 @@ impl App {
     }
 
     pub fn delete_session(&mut self, sel: Selection) {
-        if self.chat.waiting {
+        if self.tab_busy(&sel) {
             self.notice = "Stop Devin before deleting the active session.".into();
             return;
         }
@@ -579,9 +635,7 @@ impl App {
                 self.prefs.done_ids.remove(&id);
                 self.save_prefs();
                 self.hub.delete_session(&id);
-                if self.chat.id.as_deref() == Some(id.as_str()) {
-                    self.open_new();
-                }
+                self.close_selection(&Selection::Remote(id.clone()));
                 self.notice = format!("Deleted session {id}");
             }
             Selection::Cloud(id) => {
@@ -594,43 +648,31 @@ impl App {
                     Ok(()) => format!("Deleted aicore session {id}"),
                     Err(e) => format!("Could not delete session: {e}"),
                 };
-                if self.chat.is_aicore && self.chat.id.as_deref() == Some(id.as_str()) {
-                    self.open_new();
-                }
+                self.close_selection(&Selection::Aicore(id));
                 self.refresh_aicore_sessions();
             }
             Selection::Draft(i) if i < self.sessions.len() => {
                 let mut items = self.sessions.clone();
                 items.remove(i);
-                self.persist(items);
-                self.open_new();
-                self.notice = "Deleted draft".into();
+                if self.persist(items) {
+                    self.close_selection(&Selection::Draft(i));
+                    self.draft_indices(Some(i));
+                    self.notice = "Deleted draft".into();
+                }
             }
             _ => {}
         }
     }
 
     pub fn open_new(&mut self) {
-        if self.chat.waiting {
-            self.notice = "Stop Devin before switching sessions.".into();
-            return;
-        }
-        self.transport = None;
-        self.chat = Default::default();
-        self.chatting = false;
-        self.selected = None;
-        self.renaming = false;
-        self.notice.clear();
-        self.draft.clear();
-        self.attachments.clear();
+        self.park_chat();
         if self.view == View::Tools {
             self.goto_view(View::Sessions);
         }
     }
 
     pub fn open_remote(&mut self, id: String, cwd: PathBuf, title: String) {
-        if self.chat.waiting {
-            self.notice = "Stop Devin before switching sessions.".into();
+        if self.resume_tab(&Selection::Remote(id.clone())) {
             return;
         }
         if !cwd.as_os_str().is_empty() && cwd.is_dir() {
@@ -644,8 +686,7 @@ impl App {
     }
 
     pub fn open_cloud(&mut self, id: String) {
-        if self.chat.waiting {
-            self.notice = "Stop Devin before switching sessions.".into();
+        if self.resume_tab(&Selection::Cloud(id.clone())) {
             return;
         }
         let title = self
@@ -664,8 +705,7 @@ impl App {
     }
 
     pub fn open_draft(&mut self, i: usize) {
-        if self.chat.waiting {
-            self.notice = "Stop Devin before switching sessions.".into();
+        if self.resume_tab(&Selection::Draft(i)) {
             return;
         }
         if i >= self.sessions.len() {
@@ -687,7 +727,7 @@ impl App {
         self.goto_view(View::Sessions);
     }
 
-    fn persist(&mut self, items: Vec<Session>) -> bool {
+    pub fn persist(&mut self, items: Vec<Session>) -> bool {
         match store::save(&self.path, &items) {
             Ok(()) => {
                 self.sessions = items;
@@ -723,7 +763,8 @@ impl App {
                 },
             );
             if self.persist(items) {
-                self.selected = Some(Selection::Draft(0));
+                self.draft_indices(None);
+                self.selected = None;
                 self.notice = "Draft saved locally".into();
                 self.draft.clear();
             }
@@ -766,6 +807,7 @@ impl App {
                 (View::Sessions, "Sessions"),
                 (View::Editor, "Editor"),
                 (View::Split, "Split view"),
+                (View::Browser, "Browser"),
                 (View::Tools, "Tools & billing"),
             ] {
                 if ui.selectable_label(self.view == view, label).clicked() {
@@ -810,7 +852,11 @@ impl App {
         let bar = rect(screen.min, screen.width(), TOP_BAR);
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let drag = ui.interact(bar, ui.scope_id().with("title_drag"), Sense::click_and_drag());
+        let drag = ui.interact(
+            bar,
+            ui.scope_id().with("title_drag"),
+            Sense::click_and_drag(),
+        );
         if drag.double_clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
         } else if drag.drag_started_by(PointerButton::Primary) {
@@ -824,17 +870,33 @@ impl App {
         const CAPTION_W: f32 = 46.;
         let captions = [
             ('\u{e921}', "Minimize"),
-            if maximized { ('\u{e923}', "Restore down") } else { ('\u{e922}', "Maximize") },
+            if maximized {
+                ('\u{e923}', "Restore down")
+            } else {
+                ('\u{e922}', "Maximize")
+            },
             ('\u{e8bb}', "Close"),
         ];
         for (i, (glyph, tip)) in captions.into_iter().enumerate() {
-            let r = rect(pos2(bar.right() - CAPTION_W * (3 - i) as f32, bar.top()), CAPTION_W, TOP_BAR);
-            let resp = ui.interact(r, ui.scope_id().with(("caption", i)), Sense::click()).on_hover_text(tip);
+            let r = rect(
+                pos2(bar.right() - CAPTION_W * (3 - i) as f32, bar.top()),
+                CAPTION_W,
+                TOP_BAR,
+            );
+            let resp = ui
+                .interact(r, ui.scope_id().with(("caption", i)), Sense::click())
+                .on_hover_text(tip);
             let t = motion::hover(&ctx, &resp);
             let (fill, ink) = if i == 2 {
-                (Color32::from_rgb(196, 43, 28).gamma_multiply(t), FG2.lerp_to_gamma(Color32::WHITE, t))
+                (
+                    Color32::from_rgb(196, 43, 28).gamma_multiply(t),
+                    FG2.lerp_to_gamma(Color32::WHITE, t),
+                )
             } else {
-                (Color32::from_white_alpha((t * 18.) as u8), FG2.lerp_to_gamma(FG, t))
+                (
+                    Color32::from_white_alpha((t * 18.) as u8),
+                    FG2.lerp_to_gamma(FG, t),
+                )
             };
             p.rect_filled(r, 0, fill);
             art::glyph(&p, r.center(), glyph, 10., ink);
@@ -873,7 +935,12 @@ impl App {
             self.nav_pos -= 1;
             self.view = self.nav_history[self.nav_pos];
         }
-        art::chevron(&p, back_r.center(), vec2(-1., 0.), if back_ok { FG2 } else { SUB });
+        art::chevron(
+            &p,
+            back_r.center(),
+            vec2(-1., 0.),
+            if back_ok { FG2 } else { SUB },
+        );
         let fwd_r = rect(nav.min + vec2(28., 0.), 28., 28.);
         if hit(ui, fwd_r, "tb_fwd").clicked() && fwd_ok {
             self.nav_pos += 1;
@@ -892,7 +959,10 @@ impl App {
         pill(ui, search);
         art::glyph(&p, pos2(search.left() + 16., y), '\u{e721}', 12., SUB);
         let search_resp = ui.place(
-            Rect::from_min_max(pos2(search.left() + 30., y - 10.), pos2(search.right() - 34., y + 10.)),
+            Rect::from_min_max(
+                pos2(search.left() + 30., y - 10.),
+                pos2(search.right() - 34., y + 10.),
+            ),
             TextEdit::singleline(&mut self.search)
                 .frame(Frame::NONE)
                 .font(FontId::proportional(13.))
@@ -903,6 +973,7 @@ impl App {
         }
         if search_resp.changed() {
             self.sidebar = true;
+            self.side_panel = rail::SidePanel::Sessions;
             if self.view != View::Sessions {
                 self.goto_view(View::Sessions);
             }
@@ -927,18 +998,27 @@ impl App {
         let actions = rect(pos2(bar.right() - CAPTION_W * 3. - 100., y - 14.), 92., 28.);
         pill(ui, actions);
         let share_r = Rect::from_center_size(pos2(actions.left() + 16., y), vec2(26., 24.));
-        if hit(ui, share_r, "tb_share").on_hover_text("Share session").clicked() {
+        if hit(ui, share_r, "tb_share")
+            .on_hover_text("Share session")
+            .clicked()
+        {
             self.share_session();
         }
         art::glyph(&p, share_r.center(), '\u{e72d}', 12.5, FG2);
         let new_r = Rect::from_center_size(pos2(actions.left() + 46., y), vec2(26., 24.));
-        if hit(ui, new_r, "tb_new").on_hover_text("New session").clicked() {
+        if hit(ui, new_r, "tb_new")
+            .on_hover_text("New session")
+            .clicked()
+        {
             self.open_new();
             self.goto_view(View::Sessions);
         }
         art::glyph(&p, new_r.center(), '\u{e710}', 12., FG2);
         let split_r = Rect::from_center_size(pos2(actions.left() + 76., y), vec2(26., 24.));
-        if hit(ui, split_r, "tb_split").on_hover_text("Split editor").clicked() {
+        if hit(ui, split_r, "tb_split")
+            .on_hover_text("Split editor")
+            .clicked()
+        {
             let next = if self.view == View::Split {
                 View::Sessions
             } else {
@@ -987,7 +1067,10 @@ impl App {
         }
 
         let hide_r = Rect::from_center_size(pos2(r.right() - 16., head_y), vec2(24., 22.));
-        if hit(ui, hide_r, "nav_hide").on_hover_text("Hide sidebar").clicked() {
+        if hit(ui, hide_r, "nav_hide")
+            .on_hover_text("Hide sidebar")
+            .clicked()
+        {
             self.sidebar = false;
         }
         art::panel_icon(&p, hide_r.center(), FG2);
@@ -998,7 +1081,13 @@ impl App {
             .interact(new, ui.scope_id().with("nav_new"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         p.rect_filled(new, 7, motion::hover_fill(ui.ctx(), &new_resp, 10));
-        art::glyph(&p, pos2(new.left() + 16., new.center().y), '\u{e710}', 11.5, FG);
+        art::glyph(
+            &p,
+            pos2(new.left() + 16., new.center().y),
+            '\u{e710}',
+            11.5,
+            FG,
+        );
         p.text(
             pos2(new.left() + 32., new.center().y),
             Align2::LEFT_CENTER,
@@ -1019,18 +1108,30 @@ impl App {
                 query.is_empty()
                     || e.title.to_lowercase().contains(&query)
                     || e.hint.to_lowercase().contains(&query)
+                    || (self.selected.as_ref() == Some(&e.sel) && self.chat.matches_text(&query))
             })
             .collect();
         let mut list = child(
             ui,
-            Rect::from_min_max(pos2(r.left() + 6., new.bottom() + 12.), pos2(r.right() - 6., r.bottom() - 40.)),
+            Rect::from_min_max(
+                pos2(r.left() + 6., new.bottom() + 12.),
+                pos2(r.right() - 6., r.bottom() - 40.),
+            ),
             "sessions",
         );
         let mut open = None;
         ScrollArea::vertical().show(&mut list, |ui| {
+            self.tab_list(ui);
             for (done, icon, label) in [(false, '\u{e823}', "Recent"), (true, '\u{e930}', "Done")] {
-                let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-                art::glyph(ui.painter(), pos2(head.left() + 14., head.center().y), icon, 12., SUB);
+                let (head, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+                art::glyph(
+                    ui.painter(),
+                    pos2(head.left() + 14., head.center().y),
+                    icon,
+                    12.,
+                    SUB,
+                );
                 ui.painter().text(
                     pos2(head.left() + 30., head.center().y),
                     Align2::LEFT_CENTER,
@@ -1042,7 +1143,12 @@ impl App {
                     let active = self.selected.as_ref() == Some(&e.sel);
                     // Rows cascade in when the sidebar opens or a new session appears.
                     let delay = n.min(14) as f32 * 0.025;
-                    let t = motion::appear_after(ui.ctx(), ui.scope_id().with(("row", done, n)), delay, 0.3);
+                    let t = motion::appear_after(
+                        ui.ctx(),
+                        ui.scope_id().with(("row", done, n)),
+                        delay,
+                        0.3,
+                    );
                     let opacity = ui.opacity();
                     ui.multiply_opacity(t);
                     let clicked = row(ui, e, active, 45.);
@@ -1060,7 +1166,15 @@ impl App {
 
         let online = self.cloud.snap.connected || self.hub.ready;
         let base = pos2(r.left() + 24., r.bottom() - 14.);
-        art::status_mark(&p, base, if online { Color32::from_rgb(80, 225, 95) } else { SUB });
+        art::status_mark(
+            &p,
+            base,
+            if online {
+                Color32::from_rgb(80, 225, 95)
+            } else {
+                SUB
+            },
+        );
         let status = if self.cloud.snap.connected && !self.cloud.snap.billing.org_name.is_empty() {
             format!(
                 "{} · {} local sessions",
@@ -1072,9 +1186,13 @@ impl App {
         } else {
             "Connecting to Devin...".into()
         };
-        if hit(ui, Rect::from_center_size(base + vec2(0., -8.), vec2(22., 26.)), "nav_status")
-            .on_hover_text(status)
-            .clicked()
+        if hit(
+            ui,
+            Rect::from_center_size(base + vec2(0., -8.), vec2(22., 26.)),
+            "nav_status",
+        )
+        .on_hover_text(status)
+        .clicked()
         {
             self.open_tools(tools_view::ToolsTab::Account);
         }
@@ -1113,7 +1231,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.poll_background();
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
@@ -1125,13 +1243,22 @@ impl eframe::App for App {
         let ease = emath::easing::cubic_out;
 
         // Terminal drawer slides up from the bottom edge.
-        let term_t = ctx.animate_bool_with_time_and_easing(Id::unique("terminal_open"), self.terminal.open, motion::OPEN, ease);
+        let term_t = ctx.animate_bool_with_time_and_easing(
+            Id::unique("terminal_open"),
+            self.terminal.open,
+            motion::OPEN,
+            ease,
+        );
         if term_t > 0. {
             let th = (area.height() * 0.28).clamp(150., 300.);
             let shown = th * term_t;
             let term_rect = rect(pos2(area.min.x, area.max.y - shown), area.width(), th);
             area.max.y -= shown;
-            let mut drawer = ui.new_child(UiBuilder::new().id_salt("terminal_drawer").max_rect(term_rect));
+            let mut drawer = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("terminal_drawer")
+                    .max_rect(term_rect),
+            );
             drawer.set_clip_rect(term_rect.intersect(screen));
             self.terminal_drawer(&mut drawer, term_rect);
         }
@@ -1139,16 +1266,27 @@ impl eframe::App for App {
         // Until someone is signed in only the sign-in screen shows; afterwards the icon rail is always there.
         let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
         if signed_in {
+            self.desktop_shortcuts(&ctx);
             self.rail(ui, rect(area.min, rail::RAIL_W, area.height()));
             area.min.x += rail::RAIL_W;
         }
 
         // Sidebar slides in from the left and pushes the screen over.
-        let side_open = signed_in && self.sidebar && matches!(self.view, View::Sessions | View::Tools);
-        let side_t = ctx.animate_bool_with_time_and_easing(Id::unique("sidebar_open"), side_open, motion::OPEN, ease);
+        let side_open =
+            signed_in && self.sidebar && matches!(self.view, View::Sessions | View::Tools);
+        let side_t = ctx.animate_bool_with_time_and_easing(
+            Id::unique("sidebar_open"),
+            side_open,
+            motion::OPEN,
+            ease,
+        );
         if side_t > 0. {
             let shown = SIDEBAR_W * side_t;
-            let full = rect(pos2(area.min.x + shown - SIDEBAR_W, area.min.y), SIDEBAR_W, area.height());
+            let full = rect(
+                pos2(area.min.x + shown - SIDEBAR_W, area.min.y),
+                SIDEBAR_W,
+                area.height(),
+            );
             let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(full));
             side.set_clip_rect(rect(area.min, shown, area.height()));
             self.side_panel_ui(&mut side, full);
@@ -1180,6 +1318,21 @@ impl eframe::App for App {
                     }
                 }
                 View::Editor => self.workspace(ui, area),
+                View::Browser => {
+                    let mut page = area;
+                    if self.desktop.browser.split && self.chatting {
+                        page.min.x = area.center().x;
+                        self.conversation(
+                            ui,
+                            Rect::from_min_max(area.min, pos2(page.left(), area.bottom())),
+                        );
+                    }
+                    if let Some(text) = self.desktop.browser.show(ui, frame, page, self.chatting) {
+                        self.attachments.push(("page-selection.txt".into(), text));
+                        self.goto_view(View::Sessions);
+                        self.focus_prompt = true;
+                    }
+                }
                 View::Split => {
                     let mid = area.min.x + area.width() * 0.48;
                     let left_r = Rect::from_min_max(area.min, pos2(mid - 1., area.max.y));
@@ -1209,7 +1362,8 @@ impl eframe::App for App {
                 ui.painter().circle_filled(
                     c,
                     16.,
-                    Color32::from_gray(32).lerp_to_gamma(Color32::from_gray(48), motion::hover(ui.ctx(), &resp)),
+                    Color32::from_gray(32)
+                        .lerp_to_gamma(Color32::from_gray(48), motion::hover(ui.ctx(), &resp)),
                 );
                 ui.painter()
                     .circle_stroke(c, 16., Stroke::new(1., Color32::from_white_alpha(16)));
@@ -1220,6 +1374,18 @@ impl eframe::App for App {
             }
         }
 
+        if signed_in {
+            self.desktop_dialogs(&ctx);
+        }
+        self.desktop.browser.visibility(
+            signed_in
+                && self.view == View::Browser
+                && !self.desktop.palette
+                && !self.desktop.inbox
+                && !self.desktop.workspaces.open
+                && self.chat.permissions.is_empty()
+                && !ctx.memory(|m| m.top_modal_layer().is_some()),
+        );
         self.editor.guard_exit(ui.ctx());
         if !self.notice.is_empty() {
             // Toasts rise and fade in each time the message changes.
@@ -1228,8 +1394,12 @@ impl eframe::App for App {
             toast.multiply_opacity(t);
             let ui = &mut toast;
             let message = short(&self.notice, 120);
-            let w = (text_width(ui, &message, FontId::proportional(13.)) + 56.).min(area.width() - 40.);
-            let bar = Rect::from_center_size(pos2(area.center().x, area.bottom() - 34. + (1. - t) * 18.), vec2(w, 32.));
+            let w =
+                (text_width(ui, &message, FontId::proportional(13.)) + 56.).min(area.width() - 40.);
+            let bar = Rect::from_center_size(
+                pos2(area.center().x, area.bottom() - 34. + (1. - t) * 18.),
+                vec2(w, 32.),
+            );
             ui.painter().rect_filled(bar, 9, Color32::from_gray(34));
             ui.painter().rect_stroke(
                 bar,
@@ -1238,7 +1408,8 @@ impl eframe::App for App {
                 StrokeKind::Inside,
             );
             text_fit(ui, bar.min + vec2(14., 8.), &message, 13., FG, w - 48.);
-            let close = Rect::from_center_size(pos2(bar.right() - 18., bar.center().y), vec2(22., 22.));
+            let close =
+                Rect::from_center_size(pos2(bar.right() - 18., bar.center().y), vec2(22., 22.));
             if hit(ui, close, "notice_close").clicked() {
                 self.notice.clear();
             }
@@ -1348,6 +1519,7 @@ fn main() -> eframe::Result {
             let prefs_path = dir.join("prefs.json");
             let sessions = store::load(&path)?;
             let prefs = store::load_prefs(&prefs_path);
+            ctx.set_zoom_factor(prefs.desktop.zoom);
             let folder = env::current_dir()?;
 
             let mut hub = agent::Hub::default();
@@ -1361,6 +1533,8 @@ fn main() -> eframe::Result {
             git.refresh(ctx.clone(), &folder);
 
             Ok(Box::new(App {
+                desktop: Default::default(),
+                background: Vec::new(),
                 ctx: ctx.clone(),
                 auth: agent::Auth::check(ctx.clone(), false),
                 hub,
@@ -1411,4 +1585,3 @@ fn main() -> eframe::Result {
         }),
     )
 }
-

@@ -57,17 +57,17 @@ pub fn parse_credentials_toml(raw: &str) -> Option<Credentials> {
         let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
         match k.trim() {
             "windsurf_api_key" => c.api_key = val,
-            "api_server_url" if !val.is_empty() => c.api_server_url = val.trim_end_matches('/').into(),
-            "devin_api_url" if !val.is_empty() => c.devin_api_url = val.trim_end_matches('/').into(),
+            "api_server_url" if !val.is_empty() => {
+                c.api_server_url = val.trim_end_matches('/').into()
+            }
+            "devin_api_url" if !val.is_empty() => {
+                c.devin_api_url = val.trim_end_matches('/').into()
+            }
             "devin_webapp_host" if !val.is_empty() => c.devin_webapp_host = val,
             _ => {}
         }
     }
-    if c.api_key.is_empty() {
-        None
-    } else {
-        Some(c)
-    }
+    if c.api_key.is_empty() { None } else { Some(c) }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -325,7 +325,8 @@ pub fn parse_activity(v: &Value) -> Option<Activity> {
 /// Reads /personal-analytics/usage-limit the way the Devin Usage widget does:
 /// orgs billed in dollars report cents, everyone else reports ACUs.
 pub fn parse_usage_limit(v: &Value, billing: &mut CloudBilling) {
-    billing.cycle_in_dollars = v["limit_unit"].as_str() == Some("dollars") && v["cycle_usage_cents"].is_number();
+    billing.cycle_in_dollars =
+        v["limit_unit"].as_str() == Some("dollars") && v["cycle_usage_cents"].is_number();
     if billing.cycle_in_dollars {
         billing.cycle_used = v["cycle_usage_cents"].as_f64().map(|c| c / 100.);
         billing.cycle_limit = v["cycle_limit_cents"].as_f64().map(|c| c / 100.);
@@ -338,7 +339,12 @@ pub fn parse_usage_limit(v: &Value, billing: &mut CloudBilling) {
         .and_then(parse_time)
         .map(|t| t.with_timezone(&Local).format("%b %-d").to_string())
         .unwrap_or_default();
-    let local_day = |key: &str| v[key].as_str().and_then(parse_time).map(|t| t.with_timezone(&Local).date_naive());
+    let local_day = |key: &str| {
+        v[key]
+            .as_str()
+            .and_then(parse_time)
+            .map(|t| t.with_timezone(&Local).date_naive())
+    };
     billing.cycle_window = local_day("cycle_start").zip(local_day("cycle_end"));
 }
 
@@ -549,7 +555,11 @@ pub fn parse_orgs(v: &Value) -> Vec<OrgInfo> {
         .filter_map(|o| {
             Some(OrgInfo {
                 org_id: o["org_id"].as_str()?.to_string(),
-                name: o["display_name"].as_str().or_else(|| o["name"].as_str()).unwrap_or_default().to_string(),
+                name: o["display_name"]
+                    .as_str()
+                    .or_else(|| o["name"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
                 member_count: o["member_count"].as_u64().unwrap_or(0),
                 is_primary: o["is_primary_org"].as_bool().unwrap_or(false),
             })
@@ -563,7 +573,10 @@ pub fn parse_members(v: &Value) -> Vec<OrgMember> {
         .into_iter()
         .flatten()
         .map(|m| OrgMember {
-            name: m["preferred_name"].as_str().map(str::to_owned).unwrap_or_else(|| text(m, "name")),
+            name: m["preferred_name"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| text(m, "name")),
             email: text(m, "email"),
             roles: m["roles"]
                 .as_array()
@@ -582,8 +595,15 @@ pub fn parse_bots(v: &Value) -> Vec<Bot> {
         .flatten()
         .filter_map(|b| {
             Some(Bot {
-                id: b["bot_id"].as_str().or_else(|| b["id"].as_str())?.to_string(),
-                name: b["name"].as_str().or_else(|| b["display_name"].as_str()).unwrap_or("Bot").to_string(),
+                id: b["bot_id"]
+                    .as_str()
+                    .or_else(|| b["id"].as_str())?
+                    .to_string(),
+                name: b["name"]
+                    .as_str()
+                    .or_else(|| b["display_name"].as_str())
+                    .unwrap_or("Bot")
+                    .to_string(),
                 description: b["description"].as_str().unwrap_or_default().to_string(),
             })
         })
@@ -648,7 +668,10 @@ pub fn fetch_snapshot(org_pref: &str) -> CloudSnapshot {
         let chosen = list
             .iter()
             .find(|o| !org_pref.is_empty() && o["org_id"].as_str() == Some(org_pref))
-            .or_else(|| list.iter().find(|o| o["is_primary_org"].as_bool() == Some(true)))
+            .or_else(|| {
+                list.iter()
+                    .find(|o| o["is_primary_org"].as_bool() == Some(true))
+            })
             .or_else(|| list.first());
         if let Some(org) = chosen {
             if let Some(oid) = org["org_id"].as_str() {
@@ -703,12 +726,21 @@ pub fn fetch_snapshot(org_pref: &str) -> CloudSnapshot {
             snap.billing.total_acus = sm["total_acus"].as_f64().unwrap_or(0.0);
             snap.billing.total_dollars = sm["total_dollars"].as_f64().unwrap_or(0.0);
         }
-
     }
 
     // The same personal analytics the Devin home widgets read.
-    let personal = |path: &str| curl_json("GET", &format!("{}/personal-analytics/{path}", creds.devin_api_url), hdrs, None);
-    let weeks = format!("activity?weeks=26&timezone={}", crate::ws::percent_encode(&local_timezone()));
+    let personal = |path: &str| {
+        curl_json(
+            "GET",
+            &format!("{}/personal-analytics/{path}", creds.devin_api_url),
+            hdrs,
+            None,
+        )
+    };
+    let weeks = format!(
+        "activity?weeks=26&timezone={}",
+        crate::ws::percent_encode(&local_timezone())
+    );
     snap.activity = personal(&weeks).ok().as_ref().and_then(parse_activity);
     if let Ok(usage) = personal("usage-limit?include_unlimited_usage=true") {
         parse_usage_limit(&usage, &mut snap.billing);
@@ -717,7 +749,8 @@ pub fn fetch_snapshot(org_pref: &str) -> CloudSnapshot {
         snap.pr_cycles = parse_pr_cycles(&stats);
     }
     if !org_id.is_empty() {
-        let org_get = |path: String| curl_json("GET", &format!("{}{path}", creds.devin_api_url), hdrs, None);
+        let org_get =
+            |path: String| curl_json("GET", &format!("{}{path}", creds.devin_api_url), hdrs, None);
         if let Ok(members) = org_get(format!("/organizations/{org_id}/members")) {
             snap.members = parse_members(&members);
         }
@@ -762,31 +795,42 @@ pub struct CloudState {
     /// Organization picked in Settings; empty means the primary one.
     pub org_pref: String,
     rx: Option<Receiver<CloudEvent>>,
+    archives: Vec<Receiver<CloudEvent>>,
+    refresh_after_archive: Option<Context>,
 }
 
 impl CloudState {
-    fn send_bg<F>(&mut self, ctx: Context, f: F)
+    fn send_bg<F>(ctx: Context, f: F) -> Receiver<CloudEvent>
     where
         F: FnOnce() -> CloudEvent + Send + 'static,
     {
         let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
         thread::spawn(move || {
             let ev = f();
             let _ = tx.send(ev);
             ctx.request_repaint();
         });
+        rx
     }
 
     pub fn refresh(&mut self, ctx: Context) {
+        if !self.archives.is_empty() {
+            self.refresh_after_archive = Some(ctx);
+            return;
+        }
         self.loading = true;
         let org_pref = self.org_pref.clone();
-        self.send_bg(ctx, move || CloudEvent::Snapshot(fetch_snapshot(&org_pref)));
+        self.rx = Some(Self::send_bg(ctx, move || {
+            CloudEvent::Snapshot(fetch_snapshot(&org_pref))
+        }));
     }
 
     pub fn archive_session(&mut self, ctx: Context, id: String) {
         let org_hint = self.snap.billing.org_id.clone();
-        self.send_bg(ctx, move || {
+        self.rx = None;
+        self.loading = false;
+        self.refresh_after_archive = Some(ctx.clone());
+        self.archives.push(Self::send_bg(ctx, move || {
             let res = (|| -> Result<String, String> {
                 let creds = Credentials::load().ok_or("No Devin credentials found")?;
                 let tok = exchange_devin_token(&creds)?;
@@ -815,15 +859,35 @@ impl CloudState {
                 Ok(id)
             })();
             CloudEvent::Archived(res)
-        });
+        }));
     }
 
     pub fn poll(&mut self) -> Option<CloudEvent> {
-        let rx = self.rx.as_ref()?;
-        let ev = rx.try_recv().ok()?;
-        self.rx = None;
+        let ev = if self.archives.is_empty() {
+            self.rx.as_ref()?.try_recv().ok()?
+        } else {
+            let (i, event) =
+                self.archives
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, rx)| match rx.try_recv() {
+                        Ok(event) => Some((i, event)),
+                        Err(mpsc::TryRecvError::Disconnected) => Some((
+                            i,
+                            CloudEvent::Archived(Err("Archive request interrupted".into())),
+                        )),
+                        Err(mpsc::TryRecvError::Empty) => None,
+                    })?;
+            self.archives.swap_remove(i);
+            if let Some(ctx) = self.refresh_after_archive.take() {
+                ctx.request_repaint();
+                self.refresh(ctx);
+            }
+            event
+        };
         match &ev {
             CloudEvent::Snapshot(s) => {
+                self.rx = None;
                 self.snap = s.clone();
                 self.loading = false;
             }
@@ -919,15 +983,40 @@ mod tests {
     #[test]
     fn parses_personal_analytics() {
         let activity = parse_activity(&json!({"start": "2026-06-22", "end": "2026-12-16", "days": [{"date": "2026-12-01", "sessions": 3, "prs_opened": 1, "prs_merged": 2, "lines_changed": 120}]})).unwrap();
-        assert_eq!((activity.days.len(), activity.days[0].lines, activity.end.as_str()), (1, 120, "2026-12-16"));
+        assert_eq!(
+            (
+                activity.days.len(),
+                activity.days[0].lines,
+                activity.end.as_str()
+            ),
+            (1, 120, "2026-12-16")
+        );
         let mut billing = CloudBilling::default();
-        parse_usage_limit(&json!({"limit_unit": "dollars", "cycle_usage_cents": 1250.0, "cycle_usage": 3.0, "cycle_end": "2026-12-17T00:00:00-08:00"}), &mut billing);
+        parse_usage_limit(
+            &json!({"limit_unit": "dollars", "cycle_usage_cents": 1250.0, "cycle_usage": 3.0, "cycle_end": "2026-12-17T00:00:00-08:00"}),
+            &mut billing,
+        );
         assert!(billing.cycle_in_dollars);
         assert_eq!(billing.cycle_used, Some(12.5));
         assert!(billing.cycle_resets.starts_with("Dec 1"));
-        parse_usage_limit(&json!({"cycle_usage": 880.29, "cycle_usage_limit": 1000.0}), &mut billing);
-        assert_eq!((billing.cycle_in_dollars, billing.cycle_used, billing.cycle_limit), (false, Some(880.29), Some(1000.0)));
-        let cycles = parse_pr_cycles(&json!({"cycles": [{"sessions_created": 213, "merged": 57}, {"sessions_created": 36, "merged": 7}]}));
-        assert_eq!(cycles[1].sessions_created - cycles[0].sessions_created, -177);
+        parse_usage_limit(
+            &json!({"cycle_usage": 880.29, "cycle_usage_limit": 1000.0}),
+            &mut billing,
+        );
+        assert_eq!(
+            (
+                billing.cycle_in_dollars,
+                billing.cycle_used,
+                billing.cycle_limit
+            ),
+            (false, Some(880.29), Some(1000.0))
+        );
+        let cycles = parse_pr_cycles(
+            &json!({"cycles": [{"sessions_created": 213, "merged": 57}, {"sessions_created": 36, "merged": 7}]}),
+        );
+        assert_eq!(
+            cycles[1].sessions_created - cycles[0].sessions_created,
+            -177
+        );
     }
 }

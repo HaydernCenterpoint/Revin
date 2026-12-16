@@ -163,6 +163,7 @@ impl TerminalPane {
 
 #[derive(Default)]
 pub struct Editor {
+    find: FindBar,
     tabs: Vec<Tab>,
     active: usize,
     tree: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
@@ -172,6 +173,112 @@ pub struct Editor {
     search_query: String,
     search_hits: Vec<SearchHit>,
     pub diff_view: Option<(String, String)>,
+}
+
+#[derive(Default)]
+struct FindBar {
+    open: bool,
+    replace: bool,
+    needle: String,
+    replacement: String,
+    index: usize,
+}
+
+impl FindBar {
+    fn show(&mut self, ui: &mut Ui, content: &mut String) -> Option<text::CCursorRange> {
+        let find = ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F));
+        let replace = ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::H));
+        if find || replace {
+            self.open = true;
+            self.replace = replace;
+            self.index = 0;
+        }
+        if !self.open {
+            return None;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.open = false;
+            return None;
+        }
+        let mut jump = find || replace;
+        let mut change = false;
+        let mut all = false;
+        ui.horizontal_wrapped(|ui| {
+            let field = ui.add(
+                TextEdit::singleline(&mut self.needle)
+                    .desired_width(150.)
+                    .hint_text("Find"),
+            );
+            if find || replace {
+                field.request_focus();
+            }
+            if field.changed() {
+                self.index = 0;
+                jump = true;
+            }
+            let count = if self.needle.is_empty() {
+                0
+            } else {
+                content.matches(&self.needle).count()
+            };
+            self.index = self.index.min(count.saturating_sub(1));
+            ui.label(format!(
+                "{} / {count}",
+                if count == 0 { 0 } else { self.index + 1 }
+            ));
+            if count > 0 {
+                if ui.small_button("Prev").clicked() {
+                    self.index = (self.index + count - 1) % count;
+                    jump = true;
+                }
+                if ui.small_button("Next").clicked()
+                    || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+                {
+                    self.index = (self.index + 1) % count;
+                    jump = true;
+                    field.request_focus();
+                }
+            }
+            ui.toggle_value(&mut self.replace, "Replace");
+            if ui.small_button("Close").clicked() {
+                self.open = false;
+            }
+        });
+        if self.replace {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.replacement)
+                        .desired_width(150.)
+                        .hint_text("Replace with"),
+                );
+                change = ui.button("Replace one").clicked();
+                all = ui.button("Replace all").clicked();
+            });
+        }
+        if self.needle.is_empty() {
+            return None;
+        }
+        if all {
+            *content = content.replace(&self.needle, &self.replacement);
+            self.index = 0;
+            return None;
+        }
+        if !change && !jump {
+            return None;
+        }
+        let (start, _) = content.match_indices(&self.needle).nth(self.index)?;
+        let first = content[..start].chars().count();
+        let len = if change {
+            content.replace_range(start..start + self.needle.len(), &self.replacement);
+            self.replacement.chars().count()
+        } else {
+            self.needle.chars().count()
+        };
+        Some(text::CCursorRange::two(
+            text::CCursor::new(first),
+            text::CCursor::new(first + len),
+        ))
+    }
 }
 
 fn search_dir(root: &Path, query_lc: &str, hits: &mut Vec<SearchHit>, budget: &mut usize) {
@@ -341,11 +448,24 @@ impl App {
         let labels = [
             "Files".to_string(),
             "Search".to_string(),
-            if changed == 0 { "Git".to_string() } else { format!("Git  {changed}") },
+            if changed == 0 {
+                "Git".to_string()
+            } else {
+                format!("Git  {changed}")
+            },
         ];
         let modes = [SidebarMode::Files, SidebarMode::Search, SidebarMode::Git];
-        let active = modes.iter().position(|m| *m == self.editor.mode).unwrap_or(0);
-        if let Some(i) = segmented(ui, pane.min + vec2(10., 10.), &labels, active, "explorer_tabs") {
+        let active = modes
+            .iter()
+            .position(|m| *m == self.editor.mode)
+            .unwrap_or(0);
+        if let Some(i) = segmented(
+            ui,
+            pane.min + vec2(10., 10.),
+            &labels,
+            active,
+            "explorer_tabs",
+        ) {
             self.editor.mode = modes[i];
             if self.editor.mode == SidebarMode::Git {
                 self.git.refresh(self.ctx.clone(), &self.folder);
@@ -353,9 +473,20 @@ impl App {
         }
         let body = Rect::from_min_max(pane.min + vec2(8., 50.), pane.max - vec2(8., 8.));
         // The newly picked explorer tab fades in.
-        let mode_index = modes.iter().position(|m| *m == self.editor.mode).unwrap_or(0);
-        let t = motion::appear(ui.ctx(), ui.scope_id().with(("explorer_mode", mode_index)), motion::OPEN);
-        let mut body_ui = ui.new_child(UiBuilder::new().id_salt(("explorer_body", mode_index)).max_rect(pane));
+        let mode_index = modes
+            .iter()
+            .position(|m| *m == self.editor.mode)
+            .unwrap_or(0);
+        let t = motion::appear(
+            ui.ctx(),
+            ui.scope_id().with(("explorer_mode", mode_index)),
+            motion::OPEN,
+        );
+        let mut body_ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("explorer_body", mode_index))
+                .max_rect(pane),
+        );
         body_ui.multiply_opacity(t);
         let ui = &mut body_ui;
         match self.editor.mode {
@@ -373,12 +504,28 @@ impl App {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let name_r = text_fit_font(ui, body.min + vec2(4., 4.), &name, semi(13.), FG, body.width() - 70.);
-        ui.interact(name_r, ui.scope_id().with("explorer_folder"), Sense::hover())
-            .on_hover_text(self.folder.display().to_string());
-        let new_r = Rect::from_center_size(pos2(body.right() - 40., body.top() + 13.), vec2(24., 22.));
-        if hit(ui, new_r, "explorer_new").on_hover_text("New file").clicked()
-            && let Some(path) = rfd::FileDialog::new().set_directory(&self.folder).save_file()
+        let name_r = text_fit_font(
+            ui,
+            body.min + vec2(4., 4.),
+            &name,
+            semi(13.),
+            FG,
+            body.width() - 70.,
+        );
+        ui.interact(
+            name_r,
+            ui.scope_id().with("explorer_folder"),
+            Sense::hover(),
+        )
+        .on_hover_text(self.folder.display().to_string());
+        let new_r =
+            Rect::from_center_size(pos2(body.right() - 40., body.top() + 13.), vec2(24., 22.));
+        if hit(ui, new_r, "explorer_new")
+            .on_hover_text("New file")
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .set_directory(&self.folder)
+                .save_file()
         {
             match fs::File::create_new(&path).and_then(|_| self.editor.open(path)) {
                 Ok(()) => self.editor.tree.clear(),
@@ -386,8 +533,12 @@ impl App {
             }
         }
         art::glyph(&p, new_r.center(), '\u{e710}', 11.5, FG2);
-        let refresh_r = Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
-        if hit(ui, refresh_r, "explorer_refresh").on_hover_text("Refresh").clicked() {
+        let refresh_r =
+            Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
+        if hit(ui, refresh_r, "explorer_refresh")
+            .on_hover_text("Refresh")
+            .clicked()
+        {
             self.editor.tree.clear();
             self.git.refresh(self.ctx.clone(), &self.folder);
         }
@@ -401,16 +552,23 @@ impl App {
             Rect::from_min_max(pos2(body.left(), filter_r.bottom() + 8.), body.max),
             "explorer_tree",
         );
-        ScrollArea::both().id_salt(&self.folder).show(&mut tree, |ui| {
-            if let Err(e) = self.editor.files(ui, &self.folder, &filter) {
-                self.notice = e.to_string();
-            }
-        });
+        ScrollArea::both()
+            .id_salt(&self.folder)
+            .show(&mut tree, |ui| {
+                if let Err(e) = self.editor.files(ui, &self.folder, &filter) {
+                    self.notice = e.to_string();
+                }
+            });
     }
 
     fn explorer_search(&mut self, ui: &mut Ui, body: Rect) {
         let field_r = rect(body.min, body.width(), 28.);
-        let resp = search_field(ui, field_r, &mut self.editor.search_query, "Search in folder");
+        let resp = search_field(
+            ui,
+            field_r,
+            &mut self.editor.search_query,
+            "Search in folder",
+        );
         let submitted = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if submitted && !self.editor.search_query.trim().is_empty() {
             self.editor.search_hits.clear();
@@ -425,7 +583,10 @@ impl App {
         ui.painter().text(
             pos2(body.left() + 4., field_r.bottom() + 14.),
             Align2::LEFT_CENTER,
-            format!("{} matches · press Enter to search", self.editor.search_hits.len()),
+            format!(
+                "{} matches · press Enter to search",
+                self.editor.search_hits.len()
+            ),
             FontId::proportional(11.5),
             SUB,
         );
@@ -444,7 +605,14 @@ impl App {
                     .display()
                     .to_string();
                 let (r, resp) = hover_row(ui, 38.);
-                text_fit(ui, r.min + vec2(8., 3.), &format!("{rel}:{}", found.line), 12.5, FG, r.width() - 14.);
+                text_fit(
+                    ui,
+                    r.min + vec2(8., 3.),
+                    &format!("{rel}:{}", found.line),
+                    12.5,
+                    FG,
+                    r.width() - 14.,
+                );
                 text_fit_font(
                     ui,
                     r.min + vec2(8., 21.),
@@ -473,14 +641,29 @@ impl App {
         } else {
             "Not a Git repository".into()
         };
-        text_fit_font(ui, body.min + vec2(24., 4.), &branch, semi(13.), FG, body.width() - 56.);
-        let refresh_r = Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
-        if hit(ui, refresh_r, "git_refresh").on_hover_text("Refresh").clicked() {
+        text_fit_font(
+            ui,
+            body.min + vec2(24., 4.),
+            &branch,
+            semi(13.),
+            FG,
+            body.width() - 56.,
+        );
+        let refresh_r =
+            Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
+        if hit(ui, refresh_r, "git_refresh")
+            .on_hover_text("Refresh")
+            .clicked()
+        {
             self.git.refresh(self.ctx.clone(), &self.folder);
         }
         art::glyph(&p, refresh_r.center(), '\u{e72c}', 11.5, FG2);
 
-        let mut list = child(ui, Rect::from_min_max(body.min + vec2(0., 34.), body.max), "git_list");
+        let mut list = child(
+            ui,
+            Rect::from_min_max(body.min + vec2(0., 34.), body.max),
+            "git_list",
+        );
         let mut pick_diff = None;
         ScrollArea::vertical().show(&mut list, |ui| {
             ui.label(RichText::new("Changes").font(semi(12.)).color(SUB));
@@ -489,9 +672,14 @@ impl App {
             }
             for f in &self.git.info.changed {
                 let (r, resp) = hover_row(ui, 28.);
-                let selected = self.editor.diff_view.as_ref().is_some_and(|(path, _)| path == &f.path);
+                let selected = self
+                    .editor
+                    .diff_view
+                    .as_ref()
+                    .is_some_and(|(path, _)| path == &f.path);
                 if selected {
-                    ui.painter().rect_filled(r, 7, Color32::from_white_alpha(16));
+                    ui.painter()
+                        .rect_filled(r, 7, Color32::from_white_alpha(16));
                 }
                 let color = match f.status.as_str() {
                     "M" => AMBER,
@@ -506,7 +694,14 @@ impl App {
                     FontId::monospace(11.5),
                     color,
                 );
-                text_fit(ui, r.min + vec2(30., 6.), &f.path, 12.5, FG, r.width() - 36.);
+                text_fit(
+                    ui,
+                    r.min + vec2(30., 6.),
+                    &f.path,
+                    12.5,
+                    FG,
+                    r.width() - 36.,
+                );
                 if resp.on_hover_text(&f.path).clicked() {
                     pick_diff = Some(f.path.clone());
                 }
@@ -516,7 +711,14 @@ impl App {
                 ui.label(RichText::new("Recent commits").font(semi(12.)).color(SUB));
                 for commit in &self.git.info.commits {
                     let (r, resp) = hover_row(ui, 38.);
-                    text_fit(ui, r.min + vec2(8., 3.), &commit.subject, 12.5, FG, r.width() - 14.);
+                    text_fit(
+                        ui,
+                        r.min + vec2(8., 3.),
+                        &commit.subject,
+                        12.5,
+                        FG,
+                        r.width() - 14.,
+                    );
                     text_fit(
                         ui,
                         r.min + vec2(8., 21.),
@@ -546,10 +748,20 @@ impl App {
         let rule = Stroke::new(1., Color32::from_white_alpha(10));
         p.line_segment([bar.left_bottom(), bar.right_bottom()], rule);
         p.line_segment([status.left_top(), status.right_top()], rule);
-        let body_r = Rect::from_min_max(pos2(area.left() + 8., bar.bottom() + 6.), pos2(area.right() - 8., status.top() - 4.));
+        let body_r = Rect::from_min_max(
+            pos2(area.left() + 8., bar.bottom() + 6.),
+            pos2(area.right() - 8., status.top() - 4.),
+        );
 
         if let Some((rel, diff_text)) = self.editor.diff_view.clone() {
-            text_fit_font(ui, pos2(bar.left() + 16., bar.center().y - 9.), &rel, semi(13.5), FG, bar.width() - 260.);
+            text_fit_font(
+                ui,
+                pos2(bar.left() + 16., bar.center().y - 9.),
+                &rel,
+                semi(13.5),
+                FG,
+                bar.width() - 260.,
+            );
             let close_r = rect(pos2(bar.right() - 76., bar.top() + 8.), 66., 28.);
             let open_r = rect(pos2(close_r.left() - 118., bar.top() + 8.), 112., 28.);
             if ui.place(open_r, Button::new("Open in editor")).clicked() {
@@ -576,7 +788,14 @@ impl App {
                     ui.label(RichText::new(line).monospace().color(color));
                 }
             });
-            text_fit(ui, pos2(status.left() + 14., status.center().y - 8.), "Git diff", 12., SUB, 200.);
+            text_fit(
+                ui,
+                pos2(status.left() + 14., status.center().y - 8.),
+                "Git diff",
+                12.,
+                SUB,
+                200.,
+            );
             return;
         }
 
@@ -601,7 +820,10 @@ impl App {
         let save_r = rect(pos2(bar.right() - 94., bar.top() + 8.), 84., 28.);
         let mut strip = child(
             ui,
-            Rect::from_min_max(pos2(bar.left() + 8., bar.top() + 7.), pos2(save_r.left() - 8., bar.bottom() - 6.)),
+            Rect::from_min_max(
+                pos2(bar.left() + 8., bar.top() + 7.),
+                pos2(save_r.left() - 8., bar.bottom() - 6.),
+            ),
             "tabs",
         );
         let mut activate = None;
@@ -609,13 +831,21 @@ impl App {
         ScrollArea::horizontal().show(&mut strip, |ui| {
             ui.horizontal(|ui| {
                 for (i, tab) in self.editor.tabs.iter().enumerate() {
-                    let name = tab.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let name = tab
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
                     let w = text_width(ui, &name, FontId::proportional(13.)) + 46.;
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 30.), Sense::click());
                     let active = i == self.editor.active;
-                    let selected = ui.ctx().animate_bool_with_time(resp.id.with("active"), active, 0.15);
+                    let selected =
+                        ui.ctx()
+                            .animate_bool_with_time(resp.id.with("active"), active, 0.15);
                     let alpha = (selected * 30.).max(motion::hover(ui.ctx(), &resp) * 10.);
-                    ui.painter().rect_filled(r, 8, Color32::from_white_alpha(alpha as u8));
+                    ui.painter()
+                        .rect_filled(r, 8, Color32::from_white_alpha(alpha as u8));
                     ui.painter().text(
                         pos2(r.left() + 12., r.center().y),
                         Align2::LEFT_CENTER,
@@ -623,12 +853,18 @@ impl App {
                         FontId::proportional(13.),
                         if active { FG } else { FG2 },
                     );
-                    let close_r = Rect::from_center_size(pos2(r.right() - 15., r.center().y), vec2(20., 20.));
+                    let close_r =
+                        Rect::from_center_size(pos2(r.right() - 15., r.center().y), vec2(20., 20.));
                     let close_resp = ui
-                        .interact(close_r, ui.scope_id().with(("tab_close", i)), Sense::click())
+                        .interact(
+                            close_r,
+                            ui.scope_id().with(("tab_close", i)),
+                            Sense::click(),
+                        )
                         .on_hover_text("Close");
                     if close_resp.hovered() {
-                        ui.painter().rect_filled(close_r, 5, Color32::from_white_alpha(18));
+                        ui.painter()
+                            .rect_filled(close_r, 5, Color32::from_white_alpha(18));
                     }
                     if tab.dirty() && !close_resp.hovered() {
                         ui.painter().circle_filled(close_r.center(), 3.5, FG2);
@@ -662,45 +898,107 @@ impl App {
             .on_hover_text("Save (Ctrl+S)")
             .on_hover_cursor(CursorIcon::PointingHand);
         p.rect_filled(save_r, 8, motion::hover_fill(ui.ctx(), &save_resp, 10));
-        p.text(pos2(save_r.left() + 12., save_r.center().y), Align2::LEFT_CENTER, "Save", FontId::proportional(13.), FG);
-        p.text(pos2(save_r.right() - 10., save_r.center().y), Align2::RIGHT_CENTER, "Ctrl+S", FontId::proportional(11.), SUB);
+        p.text(
+            pos2(save_r.left() + 12., save_r.center().y),
+            Align2::LEFT_CENTER,
+            "Save",
+            FontId::proportional(13.),
+            FG,
+        );
+        p.text(
+            pos2(save_r.right() - 10., save_r.center().y),
+            Align2::RIGHT_CENTER,
+            "Ctrl+S",
+            FontId::proportional(11.),
+            SUB,
+        );
         let save = save_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S));
 
         let tab = &mut self.editor.tabs[self.editor.active];
         let mut body = child(ui, body_r, "code");
-        body.multiply_opacity(motion::appear(ui.ctx(), Id::unique(("code_tab", &tab.path)), motion::OPEN));
-        ScrollArea::both().id_salt(&tab.path).show(&mut body, |ui| {
+        body.multiply_opacity(motion::appear(
+            ui.ctx(),
+            Id::unique(("code_tab", &tab.path)),
+            motion::OPEN,
+        ));
+        let range = self.editor.find.show(&mut body, &mut tab.content);
+        let wrap = self.prefs.desktop.word_wrap;
+        let font = FontId::monospace(self.prefs.desktop.editor_size);
+        let scroll = if wrap {
+            ScrollArea::vertical()
+        } else {
+            ScrollArea::both()
+        };
+        scroll.id_salt(&tab.path).show(&mut body, |ui| {
             ui.horizontal_top(|ui| {
-                let lines = (1..=tab.content.matches('\n').count() + 1)
-                    .map(|n| format!("{n:>4}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                ui.label(RichText::new(lines).monospace().color(Color32::from_gray(88)));
-                ui.add_space(6.);
-                ui.add(
-                    TextEdit::multiline(&mut tab.content)
-                        .id_salt(&tab.path)
-                        .code_editor()
-                        .frame(Frame::NONE)
-                        .text_color(FG)
-                        .desired_rows(28)
-                        .desired_width(f32::INFINITY),
-                );
+                if !wrap {
+                    let lines = (1..=tab.content.matches('\n').count() + 1)
+                        .map(|n| format!("{n:>4}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.label(
+                        RichText::new(lines)
+                            .font(font.clone())
+                            .color(Color32::from_gray(88)),
+                    );
+                    ui.add_space(6.);
+                }
+                let mut output = TextEdit::multiline(&mut tab.content)
+                    .id_salt(&tab.path)
+                    .code_editor()
+                    .font(font)
+                    .frame(Frame::NONE)
+                    .text_color(FG)
+                    .desired_rows(28)
+                    .desired_width(f32::INFINITY)
+                    .show(ui);
+                if let Some(range) = range {
+                    let start = output.galley.pos_from_cursor(range.secondary);
+                    let end = output.galley.pos_from_cursor(range.primary);
+                    let rect = start.union(end).translate(output.galley_pos.to_vec2());
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                    ui.painter().rect_filled(
+                        rect,
+                        2,
+                        Color32::from_rgba_unmultiplied(100, 150, 240, 70),
+                    );
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.store(ui.ctx(), output.response.id);
+                }
             });
         });
 
         let path_text = tab.path.display().to_string();
         let dirty = tab.dirty();
-        text_fit(ui, pos2(status.left() + 14., status.center().y - 8.), &path_text, 12., SUB, status.width() - 260.);
+        text_fit(
+            ui,
+            pos2(status.left() + 14., status.center().y - 8.),
+            &path_text,
+            12.,
+            SUB,
+            status.width() - 260.,
+        );
         let mut x = status.right() - 14.;
         if self.git.info.is_repo {
             let branch_w = text_width(ui, &self.git.info.branch, FontId::proportional(12.));
-            p.text(pos2(x, status.center().y), Align2::RIGHT_CENTER, &self.git.info.branch, FontId::proportional(12.), SUB);
+            p.text(
+                pos2(x, status.center().y),
+                Align2::RIGHT_CENTER,
+                &self.git.info.branch,
+                FontId::proportional(12.),
+                SUB,
+            );
             art::branch_icon(&p, pos2(x - branch_w - 12., status.center().y), SUB);
             x -= branch_w + 30.;
         }
         if dirty {
-            p.text(pos2(x, status.center().y), Align2::RIGHT_CENTER, "Unsaved changes", FontId::proportional(12.), AMBER);
+            p.text(
+                pos2(x, status.center().y),
+                Align2::RIGHT_CENTER,
+                "Unsaved changes",
+                FontId::proportional(12.),
+                AMBER,
+            );
         }
 
         if save {
@@ -723,7 +1021,13 @@ impl App {
             Stroke::new(1., Color32::from_white_alpha(14)),
         );
         let head_y = area.top() + 18.;
-        p.text(pos2(area.left() + 16., head_y), Align2::LEFT_CENTER, "Terminal", semi(13.), FG);
+        p.text(
+            pos2(area.left() + 16., head_y),
+            Align2::LEFT_CENTER,
+            "Terminal",
+            semi(13.),
+            FG,
+        );
         let terminal_label_w = text_width(ui, "Terminal", semi(13.));
         text_fit(
             ui,
@@ -742,10 +1046,19 @@ impl App {
             ('\u{e8a7}', "Open Command Prompt in this folder", 2),
         ] {
             let r = Rect::from_center_size(pos2(x, head_y), vec2(26., 24.));
-            if hit(ui, r, &format!("term_action_{action}")).on_hover_text(tip).clicked() {
+            if hit(ui, r, &format!("term_action_{action}"))
+                .on_hover_text(tip)
+                .clicked()
+            {
                 clicked = Some(action);
             }
-            art::glyph(&p, r.center(), icon, if action == 0 { 10. } else { 12. }, FG2);
+            art::glyph(
+                &p,
+                r.center(),
+                icon,
+                if action == 0 { 10. } else { 12. },
+                FG2,
+            );
             x -= 30.;
         }
         if self.terminal.running {
@@ -761,10 +1074,16 @@ impl App {
             _ => {}
         }
 
-        let input_r = Rect::from_min_max(pos2(area.left() + 12., area.bottom() - 42.), pos2(area.right() - 12., area.bottom() - 10.));
+        let input_r = Rect::from_min_max(
+            pos2(area.left() + 12., area.bottom() - 42.),
+            pos2(area.right() - 12., area.bottom() - 10.),
+        );
         let mut output = child(
             ui,
-            Rect::from_min_max(pos2(area.left() + 16., area.top() + 36.), pos2(area.right() - 12., input_r.top() - 6.)),
+            Rect::from_min_max(
+                pos2(area.left() + 16., area.top() + 36.),
+                pos2(area.right() - 12., input_r.top() - 6.),
+            ),
             "term_out",
         );
         ScrollArea::vertical()
@@ -797,7 +1116,10 @@ impl App {
             BLUE,
         );
         let resp = ui.place(
-            Rect::from_min_max(pos2(input_r.left() + 30., input_r.top() + 5.), pos2(input_r.right() - 12., input_r.bottom() - 5.)),
+            Rect::from_min_max(
+                pos2(input_r.left() + 30., input_r.top() + 5.),
+                pos2(input_r.right() - 12., input_r.bottom() - 5.),
+            ),
             TextEdit::singleline(&mut self.terminal.input)
                 .frame(Frame::NONE)
                 .font(FontId::monospace(13.))
@@ -826,6 +1148,3 @@ fn another_edit_is_not_overwritten() -> io::Result<()> {
     assert_eq!(fs::read_to_string(&file)?, "external");
     Ok(())
 }
-
-
-

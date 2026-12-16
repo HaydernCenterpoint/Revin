@@ -19,6 +19,10 @@ pub struct Session {
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
     #[serde(default)]
+    pub desktop: crate::desktop::Preferences,
+    #[serde(default)]
+    pub bots: Vec<crate::bots::LocalBot>,
+    #[serde(default)]
     pub done_ids: HashSet<String>,
     #[serde(default)]
     pub mode: String,
@@ -94,6 +98,34 @@ fn persists_completion_and_rejects_corrupt_history() -> io::Result<()> {
     assert_eq!(saved[0].prompt, "one\n'quoted'");
     fs::write(&path, "[")?;
     assert!(load(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn upgrades_preferences_and_persists_bot_and_mcp_choices() -> io::Result<()> {
+    let mut p: Prefs = serde_json::from_str(r#"{"model":"old"}"#)?;
+    assert_eq!(p.desktop.zoom, 1.);
+    assert!(p.bots.is_empty());
+    p.bots = serde_json::from_str(
+        r#"[{"name":"Scout","memory":"remember","goals":[{"done":true,"description":"finished"},{"done":false,"description":"active"}]}]"#,
+    )?;
+    p.desktop.servers = serde_json::from_str(
+        r#"[
+        {"name":"docs","command":"example","args":"one\r\ntwo","disabled":false},
+        {"name":"off","command":"other","args":"","disabled":true}
+    ]"#,
+    )?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("settings.json");
+    save_prefs(&path, &p)?;
+    let saved = load_prefs(&path);
+    assert_eq!(saved.model, "old");
+    let servers = saved.desktop.mcp_servers();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0]["args"], serde_json::json!(["one", "two"]));
+    let system = saved.bots[0].system();
+    assert!(system.contains("remember") && system.contains("active"));
+    assert!(!system.contains("finished"));
     Ok(())
 }
 

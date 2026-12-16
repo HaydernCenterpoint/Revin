@@ -15,20 +15,30 @@ pub enum SidePanel {
 
 impl App {
     /// One rail button with a fading highlight while hovered or active; returns its response.
-    fn rail_button(&self, ui: &mut Ui, center: Pos2, icon: char, tip: &str, active: bool) -> Response {
+    fn rail_button(
+        &self,
+        ui: &mut Ui,
+        center: Pos2,
+        icon: char,
+        tip: &str,
+        active: bool,
+    ) -> Response {
         let r = Rect::from_center_size(center, vec2(36., 36.));
         let resp = ui
             .interact(r, ui.scope_id().with(("rail", tip)), Sense::click())
             .on_hover_text(tip)
             .on_hover_cursor(CursorIcon::PointingHand);
-        let on = ui.ctx().animate_bool_with_time(resp.id.with("active"), active, 0.15);
+        let on = ui
+            .ctx()
+            .animate_bool_with_time(resp.id.with("active"), active, 0.15);
         let alpha = (on * 22.).max(motion::hover(ui.ctx(), &resp) * 14.);
-        ui.painter().rect_filled(r, 9, Color32::from_white_alpha(alpha as u8));
+        ui.painter()
+            .rect_filled(r, 9, Color32::from_white_alpha(alpha as u8));
         art::glyph(ui.painter(), center, icon, 14.5, FG2.lerp_to_gamma(FG, on));
         resp
     }
 
-    fn show_panel(&mut self, panel: SidePanel) {
+    pub fn show_panel(&mut self, panel: SidePanel) {
         self.side_panel = panel;
         self.sidebar = true;
         if !matches!(self.view, View::Sessions | View::Tools) {
@@ -44,27 +54,103 @@ impl App {
         );
         let x = r.center().x;
         let home_view = self.view == View::Sessions && self.side_panel == SidePanel::Sessions;
-        if self.rail_button(ui, pos2(x, r.top() + 26.), '\u{e80f}', "Home", home_view && !self.chatting).clicked() {
+        if self
+            .rail_button(
+                ui,
+                pos2(x, r.top() + 26.),
+                '\u{e80f}',
+                "Home",
+                home_view && !self.chatting,
+            )
+            .clicked()
+        {
             self.open_new();
             self.show_panel(SidePanel::Sessions);
         }
-        if self.rail_button(ui, pos2(x, r.top() + 66.), '\u{e99a}', "Bots", self.side_panel == SidePanel::Bots).clicked() {
+        if self
+            .rail_button(
+                ui,
+                pos2(x, r.top() + 66.),
+                '\u{e99a}',
+                "Bots",
+                self.side_panel == SidePanel::Bots,
+            )
+            .clicked()
+        {
             self.show_panel(SidePanel::Bots);
         }
-        if self.rail_button(ui, pos2(x, r.top() + 106.), '\u{e721}', "Search sessions", false).clicked() {
+        if self
+            .rail_button(
+                ui,
+                pos2(x, r.top() + 106.),
+                '\u{e721}',
+                "Search sessions",
+                false,
+            )
+            .clicked()
+        {
             self.show_panel(SidePanel::Sessions);
             self.focus_search = true;
         }
-        if self.rail_button(ui, pos2(x, r.top() + 146.), '\u{ea18}', "Review", self.side_panel == SidePanel::Review).clicked() {
+        if self
+            .rail_button(
+                ui,
+                pos2(x, r.top() + 146.),
+                '\u{ea18}',
+                "Review",
+                self.side_panel == SidePanel::Review,
+            )
+            .clicked()
+        {
             self.show_panel(SidePanel::Review);
         }
-        let more = self.rail_button(ui, pos2(x, r.top() + 186.), '\u{e712}', "More", false);
+        let bell = pos2(x, r.top() + 186.);
+        if self
+            .rail_button(ui, bell, '\u{ea8f}', "Inbox", self.desktop.inbox)
+            .clicked()
+        {
+            self.desktop.inbox = true;
+        }
+        if self.desktop.alerts.iter().any(|a| !a.read) {
+            ui.painter().circle_filled(bell + vec2(7., -7.), 3., BLUE);
+        }
+        if self
+            .rail_button(
+                ui,
+                pos2(x, r.top() + 226.),
+                '\u{e756}',
+                "Command palette (Ctrl+K)",
+                false,
+            )
+            .clicked()
+        {
+            self.desktop.query.clear();
+            self.desktop.palette = true;
+        }
+        let more = self.rail_button(ui, pos2(x, r.top() + 266.), '\u{e712}', "More", false);
         let mut pick = None;
         motion::menu(&more, 220., |ui| {
-            for (icon, label) in [('\u{e8a1}', "Review"), ('\u{e895}', "Automations"), ('\u{e8f1}', "Wiki"), ('\u{e774}', "Apps")] {
+            for (icon, label) in [
+                ('\u{e8a1}', "Review"),
+                ('\u{e895}', "Automations"),
+                ('\u{e8f1}', "Wiki"),
+                ('\u{e774}', "Apps"),
+            ] {
                 let (row_r, resp) = hover_row(ui, 30.);
-                art::glyph(ui.painter(), pos2(row_r.left() + 14., row_r.center().y), icon, 12.5, FG2);
-                ui.painter().text(pos2(row_r.left() + 32., row_r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), FG);
+                art::glyph(
+                    ui.painter(),
+                    pos2(row_r.left() + 14., row_r.center().y),
+                    icon,
+                    12.5,
+                    FG2,
+                );
+                ui.painter().text(
+                    pos2(row_r.left() + 32., row_r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.5),
+                    FG,
+                );
                 if resp.clicked() {
                     pick = Some(label);
                 }
@@ -72,21 +158,44 @@ impl App {
         });
         match pick {
             Some("Review") => self.show_panel(SidePanel::Review),
-            Some(page) => cloud::open_url(&format!("{DEVIN_WEB}/{}", page.to_lowercase())),
+            Some("Automations") => self.open_settings(SettingsTab::Automations),
+            Some(page) => self.browse(&format!("{DEVIN_WEB}/{}", page.to_lowercase())),
             None => {}
         }
 
-        if self.rail_button(ui, pos2(x, r.bottom() - 108.), '\u{e897}', "Devin docs", false).clicked() {
+        if self
+            .rail_button(
+                ui,
+                pos2(x, r.bottom() - 108.),
+                '\u{e897}',
+                "Devin docs",
+                false,
+            )
+            .clicked()
+        {
             cloud::open_url("https://docs.devin.ai");
         }
         let in_settings = self.view == View::Settings;
-        if self.rail_button(ui, pos2(x, r.bottom() - 68.), '\u{e713}', "Settings", in_settings).clicked() {
+        if self
+            .rail_button(
+                ui,
+                pos2(x, r.bottom() - 68.),
+                '\u{e713}',
+                "Settings",
+                in_settings,
+            )
+            .clicked()
+        {
             self.open_settings(SettingsTab::Account);
         }
         let (name, _) = self.user_identity();
         let avatar_c = pos2(x, r.bottom() - 26.);
         let resp = ui
-            .interact(Rect::from_center_size(avatar_c, vec2(34., 34.)), ui.scope_id().with("rail_avatar"), Sense::click())
+            .interact(
+                Rect::from_center_size(avatar_c, vec2(34., 34.)),
+                ui.scope_id().with("rail_avatar"),
+                Sense::click(),
+            )
             .on_hover_text(&name)
             .on_hover_cursor(CursorIcon::PointingHand);
         let grow = motion::hover(ui.ctx(), &resp);
@@ -94,16 +203,26 @@ impl App {
         let online = self.cloud.snap.connected || self.hub.ready;
         let dot = avatar_c + vec2(10., 10.);
         ui.painter().circle_filled(dot, 4.5, Color32::from_gray(21));
-        ui.painter().circle_filled(dot, 3., if online { GREEN } else { SUB });
+        ui.painter()
+            .circle_filled(dot, 3., if online { GREEN } else { SUB });
         self.account_menu(&resp);
     }
 
     /// Header shared by the side panels: title on the left and a hide button on the right.
     fn panel_header(&mut self, ui: &mut Ui, r: Rect, title: &str) -> f32 {
         let head_y = r.top() + 20.;
-        ui.painter().text(pos2(r.left() + 16., head_y), Align2::LEFT_CENTER, title, semi(15.), FG);
+        ui.painter().text(
+            pos2(r.left() + 16., head_y),
+            Align2::LEFT_CENTER,
+            title,
+            semi(15.),
+            FG,
+        );
         let hide_r = Rect::from_center_size(pos2(r.right() - 16., head_y), vec2(24., 22.));
-        if hit(ui, hide_r, "panel_hide").on_hover_text("Hide sidebar").clicked() {
+        if hit(ui, hide_r, "panel_hide")
+            .on_hover_text("Hide sidebar")
+            .clicked()
+        {
             self.sidebar = false;
         }
         art::panel_icon(ui.painter(), hide_r.center(), FG2);
@@ -129,31 +248,97 @@ impl App {
         ui.painter().rect_filled(r, 0, CHROME);
         let head_y = self.panel_header(ui, r, "Bots");
         let new_r = Rect::from_center_size(pos2(r.right() - 42., head_y), vec2(24., 22.));
-        if hit(ui, new_r, "bots_new").on_hover_text("Create a bot on devin.ai").clicked() {
-            cloud::open_url(&format!("{DEVIN_WEB}/bots"));
+        if hit(ui, new_r, "bots_new")
+            .on_hover_text("Create a bot on devin.ai")
+            .clicked()
+        {
+            self.browse(&format!("{DEVIN_WEB}/bots"));
         }
         art::glyph(ui.painter(), new_r.center(), '\u{e710}', 12., FG2);
 
         let bots = self.cloud.snap.bots.clone();
         let needs_you = !self.chat.permissions.is_empty();
-        let cloud_sessions: Vec<_> = self.cloud.snap.sessions.iter().filter(|s| !s.done).take(12).cloned().collect();
-        let mut list = child(ui, Rect::from_min_max(pos2(r.left() + 10., r.top() + 40.), pos2(r.right() - 10., r.bottom() - 10.)), "bots_list");
+        let cloud_sessions: Vec<_> = self
+            .cloud
+            .snap
+            .sessions
+            .iter()
+            .filter(|s| !s.done)
+            .take(12)
+            .cloned()
+            .collect();
+        let mut list = child(
+            ui,
+            Rect::from_min_max(
+                pos2(r.left() + 10., r.top() + 40.),
+                pos2(r.right() - 10., r.bottom() - 10.),
+            ),
+            "bots_list",
+        );
         let mut open = None;
         ScrollArea::vertical().show(&mut list, |ui| {
             ui.set_width(ui.available_width());
+            Self::panel_section(ui, "Local bots");
+            if ui.button("Create or manage bots").clicked() {
+                self.open_settings(SettingsTab::Bots);
+            }
+            for bot in self.prefs.bots.clone().into_iter().filter(|b| !b.archived) {
+                if ui
+                    .button(&bot.name)
+                    .on_hover_text(&bot.instructions)
+                    .clicked()
+                {
+                    self.open_bot(bot);
+                }
+            }
+            Self::panel_section(ui, "Cloud bots");
+            if ui.link("Bots and Outcomes").clicked() {
+                self.browse(&format!("{DEVIN_WEB}/bots"));
+            }
             if bots.is_empty() {
-                ui.label(RichText::new(if self.cloud.loading { "Loading bots..." } else { "No bots in this organization yet." }).color(SUB));
+                ui.label(
+                    RichText::new(if self.cloud.loading {
+                        "Loading bots..."
+                    } else {
+                        "No bots in this organization yet."
+                    })
+                    .color(SUB),
+                );
             }
             for (i, bot) in bots.iter().enumerate() {
-                let t = motion::appear_after(ui.ctx(), ui.scope_id().with(("bot", i)), i as f32 * 0.04, 0.3);
+                let t = motion::appear_after(
+                    ui.ctx(),
+                    ui.scope_id().with(("bot", i)),
+                    i as f32 * 0.04,
+                    0.3,
+                );
                 let opacity = ui.opacity();
                 ui.multiply_opacity(t);
                 let (row_r, resp) = hover_row(ui, 48.);
-                account::avatar(ui.painter(), pos2(row_r.left() + 18., row_r.center().y), 13., &bot.name);
-                text_fit(ui, pos2(row_r.left() + 40., row_r.top() + 6.), &bot.name, 13.5, FG, row_r.width() - 48.);
-                text_fit(ui, pos2(row_r.left() + 40., row_r.top() + 25.), &bot.description, 12., SUB, row_r.width() - 48.);
+                account::avatar(
+                    ui.painter(),
+                    pos2(row_r.left() + 18., row_r.center().y),
+                    13.,
+                    &bot.name,
+                );
+                text_fit(
+                    ui,
+                    pos2(row_r.left() + 40., row_r.top() + 6.),
+                    &bot.name,
+                    13.5,
+                    FG,
+                    row_r.width() - 48.,
+                );
+                text_fit(
+                    ui,
+                    pos2(row_r.left() + 40., row_r.top() + 25.),
+                    &bot.description,
+                    12.,
+                    SUB,
+                    row_r.width() - 48.,
+                );
                 if resp.clicked() {
-                    cloud::open_url(&format!("{DEVIN_WEB}/bots/{}", bot.id));
+                    self.browse(&format!("{DEVIN_WEB}/bots/{}", bot.id));
                 }
                 ui.set_opacity(opacity);
             }
@@ -161,8 +346,16 @@ impl App {
             Self::panel_section(ui, "Needs you");
             if needs_you {
                 let (row_r, resp) = hover_row(ui, 30.);
-                ui.painter().circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, AMBER);
-                text_fit(ui, pos2(row_r.left() + 22., row_r.top() + 7.), &format!("{} needs permission", self.chat.title), 13., FG, row_r.width() - 30.);
+                ui.painter()
+                    .circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, AMBER);
+                text_fit(
+                    ui,
+                    pos2(row_r.left() + 22., row_r.top() + 7.),
+                    &format!("{} needs permission", self.chat.title),
+                    13.,
+                    FG,
+                    row_r.width() - 30.,
+                );
                 if resp.clicked() {
                     self.goto_view(View::Sessions);
                 }
@@ -176,16 +369,36 @@ impl App {
             }
             for session in &cloud_sessions {
                 let (row_r, resp) = hover_row(ui, 40.);
-                art::glyph(ui.painter(), pos2(row_r.left() + 12., row_r.top() + 12.), '\u{e753}', 11., SUB);
-                text_fit(ui, pos2(row_r.left() + 26., row_r.top() + 4.), &session.title, 13., FG, row_r.width() - 34.);
-                text_fit(ui, pos2(row_r.left() + 26., row_r.top() + 22.), &cloud::format_relative_time(&session.updated_at), 11.5, SUB, row_r.width() - 34.);
+                art::glyph(
+                    ui.painter(),
+                    pos2(row_r.left() + 12., row_r.top() + 12.),
+                    '\u{e753}',
+                    11.,
+                    SUB,
+                );
+                text_fit(
+                    ui,
+                    pos2(row_r.left() + 26., row_r.top() + 4.),
+                    &session.title,
+                    13.,
+                    FG,
+                    row_r.width() - 34.,
+                );
+                text_fit(
+                    ui,
+                    pos2(row_r.left() + 26., row_r.top() + 22.),
+                    &cloud::format_relative_time(&session.updated_at),
+                    11.5,
+                    SUB,
+                    row_r.width() - 34.,
+                );
                 if resp.clicked() {
                     open = Some(session.clone());
                 }
             }
         });
         if let Some(session) = open {
-            self.connect_cloud_session(Some(session.id), session.title, String::new(), Vec::new());
+            self.open_cloud(session.id);
         }
     }
 
@@ -202,9 +415,24 @@ impl App {
             .filter(|pr| login.is_empty() || pr.author.eq_ignore_ascii_case(&login))
             .cloned()
             .collect();
-        let open_prs: Vec<_> = mine.iter().filter(|pr| matches!(pr.state.as_str(), "OPEN" | "DRAFT")).take(20).collect();
-        let merged: Vec<_> = mine.iter().filter(|pr| pr.state == "MERGED").take(10).collect();
-        let mut list = child(ui, Rect::from_min_max(pos2(r.left() + 10., r.top() + 40.), pos2(r.right() - 10., r.bottom() - 10.)), "review_list");
+        let open_prs: Vec<_> = mine
+            .iter()
+            .filter(|pr| matches!(pr.state.as_str(), "OPEN" | "DRAFT"))
+            .take(20)
+            .collect();
+        let merged: Vec<_> = mine
+            .iter()
+            .filter(|pr| pr.state == "MERGED")
+            .take(10)
+            .collect();
+        let mut list = child(
+            ui,
+            Rect::from_min_max(
+                pos2(r.left() + 10., r.top() + 40.),
+                pos2(r.right() - 10., r.bottom() - 10.),
+            ),
+            "review_list",
+        );
         ScrollArea::vertical().show(&mut list, |ui| {
             ui.set_width(ui.available_width());
             if !self.github.error.is_empty() && mine.is_empty() {
@@ -213,10 +441,22 @@ impl App {
             for (title, prs) in [("Your open PRs", &open_prs), ("Recently merged", &merged)] {
                 Self::panel_section(ui, &format!("{title} ({})", prs.len()));
                 if prs.is_empty() {
-                    ui.label(RichText::new(if self.github.loading { "Loading..." } else { "None" }).color(SUB));
+                    ui.label(
+                        RichText::new(if self.github.loading {
+                            "Loading..."
+                        } else {
+                            "None"
+                        })
+                        .color(SUB),
+                    );
                 }
                 for (i, pr) in prs.iter().enumerate() {
-                    let t = motion::appear_after(ui.ctx(), ui.scope_id().with((title, i)), i.min(12) as f32 * 0.03, 0.3);
+                    let t = motion::appear_after(
+                        ui.ctx(),
+                        ui.scope_id().with((title, i)),
+                        i.min(12) as f32 * 0.03,
+                        0.3,
+                    );
                     let opacity = ui.opacity();
                     ui.multiply_opacity(t);
                     let (row_r, resp) = hover_row(ui, 42.);
@@ -225,10 +465,33 @@ impl App {
                         "DRAFT" => Color32::from_gray(140),
                         _ => GREEN,
                     };
-                    art::pr_icon(ui.painter(), pos2(row_r.left() + 12., row_r.top() + 13.), color);
-                    text_fit(ui, pos2(row_r.left() + 26., row_r.top() + 4.), &pr.title, 13., FG, row_r.width() - 34.);
-                    let sub = format!("{} #{} • {}", pr.repo, pr.number, cloud::format_relative_time(&pr.updated_at));
-                    text_fit(ui, pos2(row_r.left() + 26., row_r.top() + 22.), &sub, 11.5, SUB, row_r.width() - 34.);
+                    art::pr_icon(
+                        ui.painter(),
+                        pos2(row_r.left() + 12., row_r.top() + 13.),
+                        color,
+                    );
+                    text_fit(
+                        ui,
+                        pos2(row_r.left() + 26., row_r.top() + 4.),
+                        &pr.title,
+                        13.,
+                        FG,
+                        row_r.width() - 34.,
+                    );
+                    let sub = format!(
+                        "{} #{} • {}",
+                        pr.repo,
+                        pr.number,
+                        cloud::format_relative_time(&pr.updated_at)
+                    );
+                    text_fit(
+                        ui,
+                        pos2(row_r.left() + 26., row_r.top() + 22.),
+                        &sub,
+                        11.5,
+                        SUB,
+                        row_r.width() - 34.,
+                    );
                     if resp.on_hover_text(&pr.title).clicked() {
                         cloud::open_url(&pr.url);
                     }

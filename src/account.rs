@@ -9,6 +9,12 @@ pub const DEVIN_WEB: &str = "https://app.devin.ai";
 pub enum SettingsTab {
     #[default]
     Account,
+    Desktop,
+    Connections,
+    Notifications,
+    Directory,
+    Bots,
+    Automations,
     Organization,
     Harness,
     About,
@@ -30,10 +36,27 @@ pub fn avatar(p: &Painter, center: Pos2, radius: f32, name: &str) {
         .take(2)
         .collect::<String>()
         .to_uppercase();
-    let hue = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
-    p.circle_filled(center, radius, Color32::from(ecolor::Hsva::new(hue as f32 / 360., 0.45, 0.6, 1.)));
-    let label = if initials.is_empty() { "?" } else { initials.as_str() };
-    p.text(center, Align2::CENTER_CENTER, label, semi(radius * 0.8), Color32::WHITE);
+    let hue = name
+        .bytes()
+        .fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32))
+        % 360;
+    p.circle_filled(
+        center,
+        radius,
+        Color32::from(ecolor::Hsva::new(hue as f32 / 360., 0.45, 0.6, 1.)),
+    );
+    let label = if initials.is_empty() {
+        "?"
+    } else {
+        initials.as_str()
+    };
+    p.text(
+        center,
+        Align2::CENTER_CENTER,
+        label,
+        semi(radius * 0.8),
+        Color32::WHITE,
+    );
 }
 
 /// "$1,493.02".
@@ -65,19 +88,37 @@ fn resets_in(b: &cloud::CloudBilling) -> String {
 /// Menu line with a fading hover highlight; returns true when clicked.
 fn menu_row(ui: &mut Ui, label: &str) -> bool {
     let (r, resp) = hover_row(ui, 30.);
-    ui.painter().text(pos2(r.left() + 10., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), FG);
+    ui.painter().text(
+        pos2(r.left() + 10., r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.5),
+        FG,
+    );
     resp.clicked()
 }
 
 /// Line with a label on the left and a value on the right.
 fn value_row(ui: &mut Ui, label: &str, value: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-    ui.painter().text(pos2(r.left() + 10., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), FG);
-    ui.painter().text(pos2(r.right() - 10., r.center().y), Align2::RIGHT_CENTER, value, semi(13.5), FG);
+    ui.painter().text(
+        pos2(r.left() + 10., r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.5),
+        FG,
+    );
+    ui.painter().text(
+        pos2(r.right() - 10., r.center().y),
+        Align2::RIGHT_CENTER,
+        value,
+        semi(13.5),
+        FG,
+    );
 }
 
 /// Titled card used by every Settings tab.
-fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.label(RichText::new(title).font(semi(14.)).color(FG));
     ui.add_space(4.);
     card_frame().show(ui, |ui| {
@@ -102,22 +143,34 @@ impl App {
             _ => None,
         };
         let pick = |cloud: &str, local: Option<&String>| {
-            if cloud.is_empty() { local.cloned().unwrap_or_default() } else { cloud.to_string() }
+            if cloud.is_empty() {
+                local.cloned().unwrap_or_default()
+            } else {
+                cloud.to_string()
+            }
         };
         let name = pick(&b.user_name, cli.map(|i| &i.name));
         let email = pick(&b.user_email, cli.map(|i| &i.email));
-        (if name.is_empty() { "Devin user".into() } else { name }, email)
+        (
+            if name.is_empty() {
+                "Devin user".into()
+            } else {
+                name
+            },
+            email,
+        )
     }
 
     /// Forgets everything tied to the current account before signing out or switching.
     fn reset_account_state(&mut self) -> bool {
-        if self.chat.waiting {
+        if self.chat.waiting || self.background.iter().any(|t| t.chat.waiting) {
             self.notice = "Stop Devin before signing out.".into();
             return false;
         }
-        self.end_call();
-        self.open_new();
-        self.cloud.snap = Default::default();
+        self.clear_chat();
+        self.background.clear();
+        self.desktop = Default::default();
+        self.cloud = Default::default();
         self.hub = Default::default();
         self.signing_in = false;
         true
@@ -149,21 +202,61 @@ impl App {
         motion::menu(anchor, 300., |ui| {
             ui.set_min_width(300.);
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
-            avatar(ui.painter(), pos2(head.left() + 22., head.center().y), 15., &name);
-            text_fit(ui, pos2(head.left() + 46., head.top() + 5.), &name, 13.5, FG, head.width() - 52.);
-            text_fit(ui, pos2(head.left() + 46., head.top() + 23.), &email, 12., SUB, head.width() - 52.);
+            avatar(
+                ui.painter(),
+                pos2(head.left() + 22., head.center().y),
+                15.,
+                &name,
+            );
+            text_fit(
+                ui,
+                pos2(head.left() + 46., head.top() + 5.),
+                &name,
+                13.5,
+                FG,
+                head.width() - 52.,
+            );
+            text_fit(
+                ui,
+                pos2(head.left() + 46., head.top() + 23.),
+                &email,
+                12.,
+                SUB,
+                head.width() - 52.,
+            );
             ui.separator();
 
             if let Some((label, used)) = quota_used(&b) {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
                 let p = ui.painter();
-                p.text(pos2(r.left() + 10., r.top() + 10.), Align2::LEFT_CENTER, label, FontId::proportional(13.5), FG);
-                p.text(pos2(r.right() - 10., r.top() + 10.), Align2::RIGHT_CENTER, format!("{used}% used"), semi(13.5), FG);
+                p.text(
+                    pos2(r.left() + 10., r.top() + 10.),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.5),
+                    FG,
+                );
+                p.text(
+                    pos2(r.right() - 10., r.top() + 10.),
+                    Align2::RIGHT_CENTER,
+                    format!("{used}% used"),
+                    semi(13.5),
+                    FG,
+                );
                 let track = rect(pos2(r.left() + 10., r.top() + 22.), r.width() - 20., 5.);
                 p.rect_filled(track, 3, Color32::from_white_alpha(22));
-                let fill = track.width() * (used.clamp(0, 100) as f32 / 100.) * motion::appear(ui.ctx(), Id::unique("quota_bar"), 0.5);
+                let fill = track.width()
+                    * (used.clamp(0, 100) as f32 / 100.)
+                    * motion::appear(ui.ctx(), Id::unique("quota_bar"), 0.5);
                 p.rect_filled(rect(track.min, fill, 5.), 3, BLUE);
-                p.text(pos2(r.left() + 10., r.top() + 40.), Align2::LEFT_CENTER, resets_in(&b), FontId::proportional(12.), SUB);
+                p.text(
+                    pos2(r.left() + 10., r.top() + 40.),
+                    Align2::LEFT_CENTER,
+                    resets_in(&b),
+                    FontId::proportional(12.),
+                    SUB,
+                );
             }
             value_row(ui, "Extra usage balance", &dollars(b.overage_dollars));
             ui.separator();
@@ -197,9 +290,11 @@ impl App {
     /// Shown whenever no Devin account is signed in.
     pub fn login_screen(&mut self, ui: &mut Ui, area: Rect) {
         self.art.background(ui, area);
-        ui.painter().rect_filled(area, 0, Color32::from_black_alpha(80));
+        ui.painter()
+            .rect_filled(area, 0, Color32::from_black_alpha(80));
         let t = motion::appear(ui.ctx(), Id::unique("login_card"), 0.4);
-        let card = Rect::from_center_size(area.center() + vec2(0., (1. - t) * 18.), vec2(400., 348.));
+        let card =
+            Rect::from_center_size(area.center() + vec2(0., (1. - t) * 18.), vec2(400., 348.));
         let mut card_ui = ui.new_child(UiBuilder::new().id_salt("login_card").max_rect(area));
         card_ui.multiply_opacity(t);
         let ui = &mut card_ui;
@@ -207,8 +302,20 @@ impl App {
         let p = ui.painter().clone();
         let cx = card.center().x;
         art::devin_logo(&p, pos2(cx - 34., card.top() + 46.), FG);
-        p.text(pos2(cx - 18., card.top() + 46.), Align2::LEFT_CENTER, "Devin", semi(23.), FG);
-        p.text(pos2(cx, card.top() + 94.), Align2::CENTER_CENTER, "Sign in to Devin", semi(18.), FG);
+        p.text(
+            pos2(cx - 18., card.top() + 46.),
+            Align2::LEFT_CENTER,
+            "Devin",
+            semi(23.),
+            FG,
+        );
+        p.text(
+            pos2(cx, card.top() + 94.),
+            Align2::CENTER_CENTER,
+            "Sign in to Devin",
+            semi(18.),
+            FG,
+        );
         let mut blurb = text::LayoutJob::simple(
             "Use your Devin account to run local and cloud sessions, see usage and manage your organization.".into(),
             FontId::proportional(13.),
@@ -222,10 +329,29 @@ impl App {
         let button = Rect::from_center_size(pos2(cx, card.top() + 196.), vec2(280., 38.));
         let resp = ui
             .interact(button, ui.scope_id().with("login_button"), Sense::click())
-            .on_hover_cursor(if checking { CursorIcon::Wait } else { CursorIcon::PointingHand });
-        let fill = Color32::from_gray(204).lerp_to_gamma(Color32::from_gray(232), motion::hover(ui.ctx(), &resp));
-        p.rect_filled(button, 19, if checking { Color32::from_gray(120) } else { fill });
-        p.text(button.center(), Align2::CENTER_CENTER, "Continue with Devin", semi(14.), Color32::from_gray(25));
+            .on_hover_cursor(if checking {
+                CursorIcon::Wait
+            } else {
+                CursorIcon::PointingHand
+            });
+        let fill = Color32::from_gray(204)
+            .lerp_to_gamma(Color32::from_gray(232), motion::hover(ui.ctx(), &resp));
+        p.rect_filled(
+            button,
+            19,
+            if checking {
+                Color32::from_gray(120)
+            } else {
+                fill
+            },
+        );
+        p.text(
+            button.center(),
+            Align2::CENTER_CENTER,
+            "Continue with Devin",
+            semi(14.),
+            Color32::from_gray(25),
+        );
         if resp.clicked() && !checking {
             self.login();
         }
@@ -244,7 +370,13 @@ impl App {
             self.save_prefs();
             self.open_settings(SettingsTab::Harness);
         }
-        p.text(own_r.center(), Align2::CENTER_CENTER, own, FontId::proportional(13.), PURPLE);
+        p.text(
+            own_r.center(),
+            Align2::CENTER_CENTER,
+            own,
+            FontId::proportional(13.),
+            PURPLE,
+        );
 
         let status_y = card.top() + 276.;
         match &self.auth {
@@ -257,20 +389,40 @@ impl App {
                 let w = text_width(ui, message, FontId::proportional(12.5)) + 22.;
                 let spin = Rect::from_center_size(pos2(cx - w / 2. + 7., status_y), vec2(14., 14.));
                 ui.put(spin, Spinner::new().size(14.).color(SUB));
-                p.text(pos2(cx - w / 2. + 22., status_y), Align2::LEFT_CENTER, message, FontId::proportional(12.5), SUB);
+                p.text(
+                    pos2(cx - w / 2. + 22., status_y),
+                    Align2::LEFT_CENTER,
+                    message,
+                    FontId::proportional(12.5),
+                    SUB,
+                );
             }
             Auth::Failed(e) => {
-                text_fit(ui, pos2(card.left() + 32., status_y - 8.), e, 12.5, RED, card.width() - 64.);
+                text_fit(
+                    ui,
+                    pos2(card.left() + 32., status_y - 8.),
+                    e,
+                    12.5,
+                    RED,
+                    card.width() - 64.,
+                );
             }
             _ => {}
         }
         let signup = "Create a Devin account";
         let signup_w = text_width(ui, signup, FontId::proportional(12.5));
-        let signup_r = Rect::from_center_size(pos2(cx, card.bottom() - 30.), vec2(signup_w + 16., 24.));
+        let signup_r =
+            Rect::from_center_size(pos2(cx, card.bottom() - 30.), vec2(signup_w + 16., 24.));
         if hit(ui, signup_r, "login_signup").clicked() {
             cloud::open_url(&format!("{DEVIN_WEB}/signup"));
         }
-        p.text(signup_r.center(), Align2::CENTER_CENTER, signup, FontId::proportional(12.5), BLUE);
+        p.text(
+            signup_r.center(),
+            Align2::CENTER_CENTER,
+            signup,
+            FontId::proportional(12.5),
+            BLUE,
+        );
     }
 
     pub fn settings_screen(&mut self, ui: &mut Ui, area: Rect) {
@@ -278,49 +430,109 @@ impl App {
         let col_w = (area.width() - 64.).clamp(560., 980.);
         let left = area.center().x - col_w / 2.;
         let top = area.top() + 22.;
-        ui.painter().text(pos2(left, top + 14.), Align2::LEFT_CENTER, "Settings", semi(20.), FG);
+        ui.painter().text(
+            pos2(left, top + 14.),
+            Align2::LEFT_CENTER,
+            "Settings",
+            semi(20.),
+            FG,
+        );
 
         // Tab list with a highlight that slides to the active tab.
         let tabs = [
             (SettingsTab::Account, '\u{e77b}', "Account"),
+            (SettingsTab::Desktop, '\u{e7f4}', "Desktop"),
+            (SettingsTab::Connections, '\u{e71b}', "Connections"),
+            (SettingsTab::Notifications, '\u{ea8f}', "Notifications"),
+            (SettingsTab::Bots, '\u{e99a}', "Local bots"),
+            (SettingsTab::Automations, '\u{e895}', "Automations"),
             (SettingsTab::Organization, '\u{e902}', "Organization"),
             (SettingsTab::Harness, '\u{e943}', "Harness"),
+            (SettingsTab::Directory, '\u{e774}', "Cloud settings"),
             (SettingsTab::About, '\u{e897}', "About"),
         ];
         let nav_w = 190.;
-        let row_y = |i: usize| top + 50. + i as f32 * 36.;
-        let active = tabs.iter().position(|(tab, _, _)| *tab == self.settings_tab).unwrap_or(0);
-        let y = ui.ctx().animate_value_with_time(Id::unique("settings_tab_slide"), row_y(active), 0.2);
-        ui.painter().rect_filled(rect(pos2(left, y), nav_w, 32.), 8, Color32::from_white_alpha(18));
+        let step = ((area.height() - 82.) / tabs.len() as f32).clamp(20., 36.);
+        let row_y = |i: usize| top + 50. + i as f32 * step;
+        let active = tabs
+            .iter()
+            .position(|(tab, _, _)| *tab == self.settings_tab)
+            .unwrap_or(0);
+        let y =
+            ui.ctx()
+                .animate_value_with_time(Id::unique("settings_tab_slide"), row_y(active), 0.2);
+        ui.painter().rect_filled(
+            rect(pos2(left, y), nav_w, step - 2.),
+            8,
+            Color32::from_white_alpha(18),
+        );
         for (i, (tab, icon, label)) in tabs.into_iter().enumerate() {
-            let r = rect(pos2(left, row_y(i)), nav_w, 32.);
+            let r = rect(pos2(left, row_y(i)), nav_w, step - 2.);
             if hit(ui, r, label).clicked() {
                 self.settings_tab = tab;
             }
             let color = if tab == self.settings_tab { FG } else { FG2 };
-            art::glyph(ui.painter(), pos2(r.left() + 18., r.center().y), icon, 13., color);
-            ui.painter().text(pos2(r.left() + 36., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
+            art::glyph(
+                ui.painter(),
+                pos2(r.left() + 18., r.center().y),
+                icon,
+                13.,
+                color,
+            );
+            ui.painter().text(
+                pos2(r.left() + 36., r.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(13.5),
+                color,
+            );
         }
 
-        let t = motion::appear(ui.ctx(), Id::unique(("settings_tab", self.settings_tab)), motion::OPEN);
-        let body_r = Rect::from_min_max(pos2(left + nav_w + 24., top + 50.), pos2(left + col_w, area.bottom() - 16.));
-        let mut body = child(ui, body_r.translate(vec2(0., (1. - t) * 10.)), "settings_body");
+        let t = motion::appear(
+            ui.ctx(),
+            Id::unique(("settings_tab", self.settings_tab)),
+            motion::OPEN,
+        );
+        let body_r = Rect::from_min_max(
+            pos2(left + nav_w + 24., top + 50.),
+            pos2(left + col_w, area.bottom() - 16.),
+        );
+        let mut body = child(
+            ui,
+            body_r.translate(vec2(0., (1. - t) * 10.)),
+            "settings_body",
+        );
         body.multiply_opacity(t);
-        ScrollArea::vertical().id_salt(self.settings_tab).show(&mut body, |ui| {
-            ui.set_width(ui.available_width());
-            match self.settings_tab {
-                SettingsTab::Account => self.settings_account(ui),
-                SettingsTab::Organization => self.settings_organization(ui),
-                SettingsTab::Harness => self.settings_harness(ui),
-                SettingsTab::About => self.settings_about(ui),
-            }
-        });
+        ScrollArea::vertical()
+            .id_salt(self.settings_tab)
+            .show(&mut body, |ui| {
+                ui.set_width(ui.available_width());
+                match self.settings_tab {
+                    SettingsTab::Account => self.settings_account(ui),
+                    SettingsTab::Desktop => self.desktop_settings(ui),
+                    SettingsTab::Connections => self.connections(ui),
+                    SettingsTab::Notifications => self.notifications(ui),
+                    SettingsTab::Directory => self.cloud_directory(ui, false),
+                    SettingsTab::Bots => self.local_bots(ui),
+                    SettingsTab::Automations => self
+                        .desktop
+                        .automations
+                        .show(ui, &self.cloud.snap.billing.org_id),
+                    SettingsTab::Organization => self.settings_organization(ui),
+                    SettingsTab::Harness => self.settings_harness(ui),
+                    SettingsTab::About => self.settings_about(ui),
+                }
+            });
     }
 
     fn settings_account(&mut self, ui: &mut Ui) {
         let (name, email) = self.user_identity();
         let b = self.cloud.snap.billing.clone();
-        let plan = if b.plan_name.is_empty() { "Devin".to_string() } else { format!("{} plan", b.plan_name) };
+        let plan = if b.plan_name.is_empty() {
+            "Devin".to_string()
+        } else {
+            format!("{} plan", b.plan_name)
+        };
         section(ui, "Profile", |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(60., 60.), Sense::hover());
@@ -337,17 +549,28 @@ impl App {
 
         let mut manage_usage = false;
         section(ui, "Plan and usage", |ui| {
-            Grid::new("account_usage").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
-                kv(ui, "Plan", &plan);
-                if let Some((label, used)) = quota_used(&b) {
-                    kv(ui, label, &format!("{used}% used · {}", resets_in(&b)));
-                }
-                kv(ui, "Extra usage balance", &dollars(b.overage_dollars));
-                if let Some(used) = b.cycle_used {
-                    let spent = if b.cycle_in_dollars { dollars(used) } else { format!("{used:.2} ACUs") };
-                    kv(ui, "This billing cycle", &format!("{spent} · Resets {}", b.cycle_resets));
-                }
-            });
+            Grid::new("account_usage")
+                .num_columns(2)
+                .spacing([28., 8.])
+                .show(ui, |ui| {
+                    kv(ui, "Plan", &plan);
+                    if let Some((label, used)) = quota_used(&b) {
+                        kv(ui, label, &format!("{used}% used · {}", resets_in(&b)));
+                    }
+                    kv(ui, "Extra usage balance", &dollars(b.overage_dollars));
+                    if let Some(used) = b.cycle_used {
+                        let spent = if b.cycle_in_dollars {
+                            dollars(used)
+                        } else {
+                            format!("{used:.2} ACUs")
+                        };
+                        kv(
+                            ui,
+                            "This billing cycle",
+                            &format!("{spent} · Resets {}", b.cycle_resets),
+                        );
+                    }
+                });
             ui.add_space(8.);
             manage_usage = ui.button("Manage usage").clicked();
         });
@@ -356,7 +579,15 @@ impl App {
         }
 
         let cli = match &self.auth {
-            Auth::Ready(info) => format!("{} · {}", info.email, if info.tier.is_empty() { &info.plan } else { &info.tier }),
+            Auth::Ready(info) => format!(
+                "{} · {}",
+                info.email,
+                if info.tier.is_empty() {
+                    &info.plan
+                } else {
+                    &info.tier
+                }
+            ),
             _ => "Not signed in".into(),
         };
         let github = if self.github.login.is_empty() {
@@ -364,18 +595,28 @@ impl App {
         } else {
             format!("{} (from Git Credential Manager)", self.github.login)
         };
-        let org = if b.org_name.is_empty() { "Not connected".to_string() } else { b.org_name.clone() };
+        let org = if b.org_name.is_empty() {
+            "Not connected".to_string()
+        } else {
+            b.org_name.clone()
+        };
         section(ui, "Connected accounts", |ui| {
-            Grid::new("account_links").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
-                kv(ui, "Devin agent", &cli);
-                kv(ui, "Devin Cloud", &org);
-                kv(ui, "GitHub", &github);
-            });
+            Grid::new("account_links")
+                .num_columns(2)
+                .spacing([28., 8.])
+                .show(ui, |ui| {
+                    kv(ui, "Devin agent", &cli);
+                    kv(ui, "Devin Cloud", &org);
+                    kv(ui, "GitHub", &github);
+                });
         });
 
         let (mut switch, mut log_out) = (false, false);
         section(ui, "Sign-in", |ui| {
-            ui.label(RichText::new("Switch to another Devin account or sign out of this one.").color(SUB));
+            ui.label(
+                RichText::new("Switch to another Devin account or sign out of this one.")
+                    .color(SUB),
+            );
             ui.add_space(6.);
             ui.horizontal(|ui| {
                 switch = ui.button("Switch account").clicked();
@@ -392,6 +633,31 @@ impl App {
         }
     }
 
+    pub fn switch_org(&mut self, org_id: String) {
+        if self.chat.is_cloud
+            && (self.chat.waiting
+                || !self.draft.is_empty()
+                || !self.attachments.is_empty()
+                || !self.chat.queue.is_empty())
+            || self.background.iter().any(|t| t.cloud_in_use())
+        {
+            self.notice =
+                "Finish cloud turns and clear unsent cloud messages before switching.".into();
+            return;
+        }
+        if self.chat.is_cloud {
+            self.clear_chat();
+        }
+        self.background.retain(|t| !t.chat.is_cloud);
+        self.desktop.automations = Default::default();
+        self.prefs.org_id = org_id.clone();
+        self.save_prefs();
+        self.cloud.org_pref = org_id;
+        self.cloud.snap = Default::default();
+        self.cloud.refresh(self.ctx.clone());
+        self.notice = "Switching organization...".into();
+    }
+
     fn settings_organization(&mut self, ui: &mut Ui) {
         let snap = &self.cloud.snap;
         let current = snap.billing.org_id.clone();
@@ -406,28 +672,43 @@ impl App {
                 let (r, resp) = hover_row(ui, 42.);
                 let selected = org.org_id == current;
                 let dot = pos2(r.left() + 16., r.center().y);
-                ui.painter().circle_stroke(dot, 6., Stroke::new(1.4, if selected { BLUE } else { SUB }));
+                ui.painter().circle_stroke(
+                    dot,
+                    6.,
+                    Stroke::new(1.4, if selected { BLUE } else { SUB }),
+                );
                 if selected {
                     ui.painter().circle_filled(dot, 3.5, BLUE);
                 }
-                text_fit(ui, pos2(r.left() + 34., r.top() + 5.), &org.name, 13.5, FG, r.width() - 44.);
+                text_fit(
+                    ui,
+                    pos2(r.left() + 34., r.top() + 5.),
+                    &org.name,
+                    13.5,
+                    FG,
+                    r.width() - 44.,
+                );
                 let detail = format!(
                     "{}{}",
                     count_label(org.member_count, "member", "members"),
                     if org.is_primary { " · primary" } else { "" }
                 );
-                text_fit(ui, pos2(r.left() + 34., r.top() + 23.), &detail, 12., SUB, r.width() - 44.);
+                text_fit(
+                    ui,
+                    pos2(r.left() + 34., r.top() + 23.),
+                    &detail,
+                    12.,
+                    SUB,
+                    r.width() - 44.,
+                );
                 if resp.clicked() && !selected {
                     pick = Some(org.org_id.clone());
                 }
             }
         });
         if let Some(org_id) = pick {
-            self.prefs.org_id = org_id.clone();
-            self.save_prefs();
-            self.cloud.org_pref = org_id;
-            self.cloud.refresh(self.ctx.clone());
-            self.notice = "Switching organization...".into();
+            self.switch_org(org_id);
+            return;
         }
 
         section(ui, &format!("Members ({})", members.len()), |ui| {
@@ -435,17 +716,44 @@ impl App {
                 ui.label(RichText::new("No members loaded yet.").color(SUB));
             }
             for member in &members {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
-                avatar(ui.painter(), pos2(r.left() + 16., r.center().y), 13., &member.name);
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+                avatar(
+                    ui.painter(),
+                    pos2(r.left() + 16., r.center().y),
+                    13.,
+                    &member.name,
+                );
                 let role = [member.roles.join(", "), member.seat_type.replace('_', " ")]
                     .into_iter()
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
                     .join(" · ");
                 let role_w = text_width(ui, &role, FontId::proportional(12.)).min(220.);
-                text_fit(ui, pos2(r.left() + 38., r.top() + 5.), &member.name, 13.5, FG, r.width() - role_w - 60.);
-                text_fit(ui, pos2(r.left() + 38., r.top() + 23.), &member.email, 12., SUB, r.width() - role_w - 60.);
-                text_fit(ui, pos2(r.right() - role_w - 4., r.center().y - 8.), &role, 12., FG2, role_w + 2.);
+                text_fit(
+                    ui,
+                    pos2(r.left() + 38., r.top() + 5.),
+                    &member.name,
+                    13.5,
+                    FG,
+                    r.width() - role_w - 60.,
+                );
+                text_fit(
+                    ui,
+                    pos2(r.left() + 38., r.top() + 23.),
+                    &member.email,
+                    12.,
+                    SUB,
+                    r.width() - role_w - 60.,
+                );
+                text_fit(
+                    ui,
+                    pos2(r.right() - role_w - 4., r.center().y - 8.),
+                    &role,
+                    12.,
+                    FG2,
+                    role_w + 2.,
+                );
             }
             ui.add_space(8.);
             ui.horizontal(|ui| {
@@ -467,16 +775,23 @@ impl App {
         } else {
             "Starting...".to_string()
         };
-        let version = if self.hub.agent_version.is_empty() { "unknown".to_string() } else { self.hub.agent_version.clone() };
+        let version = if self.hub.agent_version.is_empty() {
+            "unknown".to_string()
+        } else {
+            self.hub.agent_version.clone()
+        };
         let mut restart = false;
         section(ui, "Devin agent", |ui| {
-            Grid::new("harness_agent").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
-                kv(ui, "Agent", "Devin (Agent Client Protocol)");
-                kv(ui, "Version", &version);
-                kv(ui, "Status", &status);
-                kv(ui, "Binary", &agent::devin_binary().display().to_string());
-                kv(ui, "MCP servers", &self.hub.mcp_servers.len().to_string());
-            });
+            Grid::new("harness_agent")
+                .num_columns(2)
+                .spacing([28., 8.])
+                .show(ui, |ui| {
+                    kv(ui, "Agent", "Devin (Agent Client Protocol)");
+                    kv(ui, "Version", &version);
+                    kv(ui, "Status", &status);
+                    kv(ui, "Binary", &agent::devin_binary().display().to_string());
+                    kv(ui, "MCP servers", &self.hub.mcp_servers.len().to_string());
+                });
             ui.add_space(8.);
             restart = ui.button("Restart agent").clicked();
         });
@@ -491,7 +806,13 @@ impl App {
         self.settings_aicore(ui);
 
         let folder = self.folder.display().to_string();
-        let recent: Vec<PathBuf> = self.prefs.recent_folders.iter().filter(|f| **f != self.folder).cloned().collect();
+        let recent: Vec<PathBuf> = self
+            .prefs
+            .recent_folders
+            .iter()
+            .filter(|f| **f != self.folder)
+            .cloned()
+            .collect();
         let (mut change, mut open_recent) = (false, None);
         section(ui, "Workspace", |ui| {
             ui.label(RichText::new(&folder).color(FG));
@@ -502,8 +823,21 @@ impl App {
                 ui.label(RichText::new("Recent folders").color(SUB));
                 for dir in &recent {
                     let (r, resp) = hover_row(ui, 28.);
-                    art::glyph(ui.painter(), pos2(r.left() + 14., r.center().y), '\u{e8b7}', 12., FG2);
-                    text_fit(ui, pos2(r.left() + 30., r.top() + 6.), &dir.display().to_string(), 13., FG2, r.width() - 40.);
+                    art::glyph(
+                        ui.painter(),
+                        pos2(r.left() + 14., r.center().y),
+                        '\u{e8b7}',
+                        12.,
+                        FG2,
+                    );
+                    text_fit(
+                        ui,
+                        pos2(r.left() + 30., r.top() + 6.),
+                        &dir.display().to_string(),
+                        13.,
+                        FG2,
+                        r.width() - 40.,
+                    );
                     if resp.clicked() {
                         open_recent = Some(dir.clone());
                     }
@@ -527,51 +861,77 @@ impl App {
         let models = self.hub.acp_models.clone();
         let mut changed = false;
         section(ui, "Defaults for new sessions", |ui| {
-            Grid::new("harness_defaults").num_columns(2).spacing([28., 10.]).show(ui, |ui| {
-                ui.label(RichText::new("Run new sessions").color(SUB));
-                ui.horizontal(|ui| {
-                    let current = (self.cloud_mode && !self.aicore_mode, self.aicore_mode);
-                    let mut pick = current;
-                    for (label, value) in [("Locally", (false, false)), ("In Devin Cloud", (true, false)), ("With aicore", (false, true))] {
-                        if ui.selectable_label(current == value, label).clicked() {
-                            pick = value;
+            Grid::new("harness_defaults")
+                .num_columns(2)
+                .spacing([28., 10.])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Run new sessions").color(SUB));
+                    ui.horizontal(|ui| {
+                        let current = (self.cloud_mode && !self.aicore_mode, self.aicore_mode);
+                        let mut pick = current;
+                        for (label, value) in [
+                            ("Locally", (false, false)),
+                            ("In Devin Cloud", (true, false)),
+                            ("With aicore", (false, true)),
+                        ] {
+                            if ui.selectable_label(current == value, label).clicked() {
+                                pick = value;
+                            }
                         }
-                    }
-                    if pick != current {
-                        (self.cloud_mode, self.aicore_mode) = pick;
-                        self.prefs.run_with_aicore = self.aicore_mode;
-                        changed = true;
-                    }
-                });
-                ui.end_row();
-                let name_of = |list: &[agent::ConfigChoice], value: &str| {
-                    list.iter().find(|c| c.value == value).map(|c| c.name.clone()).unwrap_or_else(|| {
-                        if value.is_empty() { "Agent default".into() } else { value.to_string() }
-                    })
-                };
-                ui.label(RichText::new("Mode").color(SUB));
-                ComboBox::from_id_salt("default_mode")
-                    .selected_text(name_of(&modes, &self.prefs.mode))
-                    .width(240.)
-                    .show_ui(ui, |ui| {
-                        for m in &modes {
-                            changed |= ui.selectable_value(&mut self.prefs.mode, m.value.clone(), &m.name).changed();
+                        if pick != current {
+                            (self.cloud_mode, self.aicore_mode) = pick;
+                            self.prefs.run_with_aicore = self.aicore_mode;
+                            changed = true;
                         }
                     });
-                ui.end_row();
-                ui.label(RichText::new("Model").color(SUB));
-                ComboBox::from_id_salt("default_model")
-                    .selected_text(name_of(&models, &self.prefs.model))
-                    .width(240.)
-                    .show_ui(ui, |ui| {
-                        ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                            for m in &models {
-                                changed |= ui.selectable_value(&mut self.prefs.model, m.value.clone(), &m.name).changed();
+                    ui.end_row();
+                    let name_of = |list: &[agent::ConfigChoice], value: &str| {
+                        list.iter()
+                            .find(|c| c.value == value)
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| {
+                                if value.is_empty() {
+                                    "Agent default".into()
+                                } else {
+                                    value.to_string()
+                                }
+                            })
+                    };
+                    ui.label(RichText::new("Mode").color(SUB));
+                    ComboBox::from_id_salt("default_mode")
+                        .selected_text(name_of(&modes, &self.prefs.mode))
+                        .width(240.)
+                        .show_ui(ui, |ui| {
+                            for m in &modes {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut self.prefs.mode,
+                                        m.value.clone(),
+                                        &m.name,
+                                    )
+                                    .changed();
                             }
                         });
-                    });
-                ui.end_row();
-            });
+                    ui.end_row();
+                    ui.label(RichText::new("Model").color(SUB));
+                    ComboBox::from_id_salt("default_model")
+                        .selected_text(name_of(&models, &self.prefs.model))
+                        .width(240.)
+                        .show_ui(ui, |ui| {
+                            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                                for m in &models {
+                                    changed |= ui
+                                        .selectable_value(
+                                            &mut self.prefs.model,
+                                            m.value.clone(),
+                                            &m.name,
+                                        )
+                                        .changed();
+                                }
+                            });
+                        });
+                    ui.end_row();
+                });
         });
         if changed {
             self.prefs.run_in_cloud = self.cloud_mode;
@@ -613,82 +973,143 @@ impl App {
             );
             ui.add_space(8.);
             let a = &mut self.prefs.aicore;
-            Grid::new("aicore_grid").num_columns(2).spacing([28., 10.]).show(ui, |ui| {
-                ui.label(RichText::new("API").color(SUB));
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut a.provider, "anthropic".to_string(), "Anthropic Messages");
-                    ui.selectable_value(&mut a.provider, "openai".to_string(), "OpenAI-compatible");
-                });
-                ui.end_row();
+            Grid::new("aicore_grid")
+                .num_columns(2)
+                .spacing([28., 10.])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("API").color(SUB));
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut a.provider,
+                            "anthropic".to_string(),
+                            "Anthropic Messages",
+                        );
+                        ui.selectable_value(
+                            &mut a.provider,
+                            "openai".to_string(),
+                            "OpenAI-compatible",
+                        );
+                    });
+                    ui.end_row();
 
-                let resolved = a.provider_config().base_url;
-                ui.label(RichText::new("Base URL").color(SUB));
-                ui.add(TextEdit::singleline(&mut a.base_url).desired_width(320.).hint_text(&resolved));
-                ui.end_row();
+                    let resolved = a.provider_config().base_url;
+                    ui.label(RichText::new("Base URL").color(SUB));
+                    ui.add(
+                        TextEdit::singleline(&mut a.base_url)
+                            .desired_width(320.)
+                            .hint_text(&resolved),
+                    );
+                    ui.end_row();
 
-                ui.label(RichText::new("API key variable").color(SUB));
-                ui.vertical(|ui| {
-                    ui.add(TextEdit::singleline(&mut a.api_key_env).desired_width(320.).hint_text("default: AICORE_API_KEY, then the provider's usual one"));
-                    ui.label(RichText::new(format!("Key: {}", a.key_status())).size(12.).color(SUB));
-                });
-                ui.end_row();
+                    ui.label(RichText::new("API key variable").color(SUB));
+                    ui.vertical(|ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut a.api_key_env)
+                                .desired_width(320.)
+                                .hint_text(
+                                    "default: AICORE_API_KEY, then the provider's usual one",
+                                ),
+                        );
+                        ui.label(
+                            RichText::new(format!("Key: {}", a.key_status()))
+                                .size(12.)
+                                .color(SUB),
+                        );
+                    });
+                    ui.end_row();
 
-                ui.label(RichText::new("Model").color(SUB));
-                ui.horizontal(|ui| {
-                    let hint = aicore::provider::default_model(a.kind());
-                    ui.add(TextEdit::singleline(&mut a.model).desired_width(240.).hint_text(hint));
-                    if !self.model_probe.models.is_empty() {
-                        ComboBox::from_id_salt("aicore_model_pick").selected_text("Pick").width(70.).show_ui(ui, |ui| {
-                            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                                for m in &self.model_probe.models {
-                                    if ui.selectable_label(a.model == *m, m).clicked() {
-                                        a.model = m.clone();
-                                    }
-                                }
-                            });
-                        });
-                    }
-                });
-                ui.end_row();
-
-                ui.label(RichText::new("Also in picker").color(SUB));
-                let mut extra = a.models.join(", ");
-                if ui.add(TextEdit::singleline(&mut extra).desired_width(320.).hint_text("comma-separated model ids")).changed() {
-                    a.models = extra.split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
-                }
-                ui.end_row();
-
-                ui.label(RichText::new("Mode").color(SUB));
-                ComboBox::from_id_salt("aicore_mode")
-                    .selected_text(a.effective_mode().label())
-                    .width(240.)
-                    .show_ui(ui, |ui| {
-                        for m in aicore::PermissionMode::ALL {
-                            ui.selectable_value(&mut a.mode, m.id().to_string(), m.label()).on_hover_text(m.description());
+                    ui.label(RichText::new("Model").color(SUB));
+                    ui.horizontal(|ui| {
+                        let hint = aicore::provider::default_model(a.kind());
+                        ui.add(
+                            TextEdit::singleline(&mut a.model)
+                                .desired_width(240.)
+                                .hint_text(hint),
+                        );
+                        if !self.model_probe.models.is_empty() {
+                            ComboBox::from_id_salt("aicore_model_pick")
+                                .selected_text("Pick")
+                                .width(70.)
+                                .show_ui(ui, |ui| {
+                                    ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                                        for m in &self.model_probe.models {
+                                            if ui.selectable_label(a.model == *m, m).clicked() {
+                                                a.model = m.clone();
+                                            }
+                                        }
+                                    });
+                                });
                         }
                     });
-                ui.end_row();
+                    ui.end_row();
 
-                ui.label(RichText::new("MCP servers").color(SUB));
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut a.claude_desktop_mcp, "Load servers from Claude Desktop's config");
-                    ui.add(TextEdit::singleline(&mut a.mcp_config).desired_width(320.).hint_text("or a JSON file with an mcpServers object"));
+                    ui.label(RichText::new("Also in picker").color(SUB));
+                    let mut extra = a.models.join(", ");
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut extra)
+                                .desired_width(320.)
+                                .hint_text("comma-separated model ids"),
+                        )
+                        .changed()
+                    {
+                        a.models = extra
+                            .split(',')
+                            .map(|m| m.trim().to_string())
+                            .filter(|m| !m.is_empty())
+                            .collect();
+                    }
+                    ui.end_row();
+
+                    ui.label(RichText::new("Mode").color(SUB));
+                    ComboBox::from_id_salt("aicore_mode")
+                        .selected_text(a.effective_mode().label())
+                        .width(240.)
+                        .show_ui(ui, |ui| {
+                            for m in aicore::PermissionMode::ALL {
+                                ui.selectable_value(&mut a.mode, m.id().to_string(), m.label())
+                                    .on_hover_text(m.description());
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label(RichText::new("MCP servers").color(SUB));
+                    ui.vertical(|ui| {
+                        ui.checkbox(
+                            &mut a.claude_desktop_mcp,
+                            "Load servers from Claude Desktop's config",
+                        );
+                        ui.add(
+                            TextEdit::singleline(&mut a.mcp_config)
+                                .desired_width(320.)
+                                .hint_text("or a JSON file with an mcpServers object"),
+                        );
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Max output tokens").color(SUB));
+                    ui.add(
+                        DragValue::new(&mut a.max_tokens)
+                            .range(256..=128_000)
+                            .speed(256),
+                    );
+                    ui.end_row();
                 });
-                ui.end_row();
-
-                ui.label(RichText::new("Max output tokens").color(SUB));
-                ui.add(DragValue::new(&mut a.max_tokens).range(256..=128_000).speed(256));
-                ui.end_row();
-            });
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                test = ui.add_enabled(!self.model_probe.busy(), Button::new("Test connection")).clicked();
+                test = ui
+                    .add_enabled(!self.model_probe.busy(), Button::new("Test connection"))
+                    .clicked();
                 if self.model_probe.busy() {
                     ui.spinner();
                 }
                 if !self.model_probe.status.is_empty() {
                     let failed = self.model_probe.status.starts_with("Failed");
-                    ui.label(RichText::new(&self.model_probe.status).size(12.5).color(if failed { RED } else { SUB }));
+                    ui.label(
+                        RichText::new(&self.model_probe.status)
+                            .size(12.5)
+                            .color(if failed { RED } else { SUB }),
+                    );
                 }
             });
         });
@@ -704,12 +1125,23 @@ impl App {
     fn settings_about(&mut self, ui: &mut Ui) {
         let desktop = local().join("Programs/Devin/Devin.exe");
         section(ui, "Devin Rust", |ui| {
-            Grid::new("about_paths").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
-                kv(ui, "Version", env!("CARGO_PKG_VERSION"));
-                kv(ui, "Devin agent", &agent::devin_binary().display().to_string());
-                kv(ui, "Devin desktop app", &desktop.display().to_string());
-                kv(ui, "Data folder", &local().join("DevinRust").display().to_string());
-            });
+            Grid::new("about_paths")
+                .num_columns(2)
+                .spacing([28., 8.])
+                .show(ui, |ui| {
+                    kv(ui, "Version", env!("CARGO_PKG_VERSION"));
+                    kv(
+                        ui,
+                        "Devin agent",
+                        &agent::devin_binary().display().to_string(),
+                    );
+                    kv(ui, "Devin desktop app", &desktop.display().to_string());
+                    kv(
+                        ui,
+                        "Data folder",
+                        &local().join("DevinRust").display().to_string(),
+                    );
+                });
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 if ui.button("Open Devin desktop app").clicked() {

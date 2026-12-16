@@ -138,19 +138,28 @@ pub enum Auth {
 /// Optionally runs `devin auth login` (opens the browser), then reads `devin auth status`.
 fn auth_status(login: bool) -> io::Result<AccountInfo> {
     if login {
-        let status = devin_cmd().creation_flags(0x10).args(["auth", "login"]).status()?;
+        let status = devin_cmd()
+            .creation_flags(0x10)
+            .args(["auth", "login"])
+            .status()?;
         if !status.success() {
             return Err(io::Error::other("Sign-in did not finish. Try again."));
         }
     }
     let out = devin_cmd().args(["auth", "status"]).output()?;
-    let raw = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let raw = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let mut info = parse_auth_status(&raw);
     if login && out.status.success() {
         info.logged_in = true;
     }
     if !info.logged_in && !out.status.success() && !raw.to_lowercase().contains("not ") {
-        return Err(io::Error::other("Could not check Devin login. Run devin auth status."));
+        return Err(io::Error::other(
+            "Could not check Devin login. Run devin auth status.",
+        ));
     }
     Ok(info)
 }
@@ -372,7 +381,9 @@ pub fn parse_session_list(result: &Value) -> Vec<RemoteSession> {
                 .as_str()
                 .unwrap_or(&updated)
                 .to_string();
-            let is_locked = s["_meta"]["cognition.ai/isLocked"].as_bool().unwrap_or(false);
+            let is_locked = s["_meta"]["cognition.ai/isLocked"]
+                .as_bool()
+                .unwrap_or(false);
             Some(RemoteSession {
                 id,
                 title,
@@ -387,7 +398,12 @@ pub fn parse_session_list(result: &Value) -> Vec<RemoteSession> {
 
 pub fn parse_config_options(
     options: &Value,
-) -> (Vec<ConfigChoice>, Vec<ConfigChoice>, Option<String>, Option<String>) {
+) -> (
+    Vec<ConfigChoice>,
+    Vec<ConfigChoice>,
+    Option<String>,
+    Option<String>,
+) {
     let mut modes = Vec::new();
     let mut models = Vec::new();
     let mut cur_mode = None;
@@ -407,7 +423,10 @@ pub fn parse_config_options(
                             flat.push(ConfigChoice {
                                 value: v.to_string(),
                                 name: g["name"].as_str().unwrap_or(v).to_string(),
-                                description: g["description"].as_str().unwrap_or_default().to_string(),
+                                description: g["description"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string(),
                             });
                         }
                     }
@@ -572,9 +591,21 @@ impl Hub {
             json!({ "cwd": cwd_s }),
         );
         self.call(HubReq::Mcp, "_cognition.ai/mcp/listServers", json!({}));
-        self.call(HubReq::Rules, "_cognition.ai/rules/list", json!({ "cwd": cwd_s }));
-        self.call(HubReq::Skills, "_cognition.ai/skills/list", json!({ "cwd": cwd_s }));
-        self.call(HubReq::Plugins, "_cognition.ai/plugins/list", json!({ "cwd": cwd_s }));
+        self.call(
+            HubReq::Rules,
+            "_cognition.ai/rules/list",
+            json!({ "cwd": cwd_s }),
+        );
+        self.call(
+            HubReq::Skills,
+            "_cognition.ai/skills/list",
+            json!({ "cwd": cwd_s }),
+        );
+        self.call(
+            HubReq::Plugins,
+            "_cognition.ai/plugins/list",
+            json!({ "cwd": cwd_s }),
+        );
     }
 
     pub fn refresh_sessions(&mut self) {
@@ -734,7 +765,10 @@ impl Hub {
                                     .to_string(),
                                 disabled: s["disabled"].as_bool().unwrap_or(false),
                                 transport: s["transport"].as_str().unwrap_or("stdio").to_string(),
-                                source_path: s["sourcePath"].as_str().unwrap_or_default().to_string(),
+                                source_path: s["sourcePath"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string(),
                                 error: s["error"].as_str().unwrap_or_default().to_string(),
                             })
                         })
@@ -768,7 +802,10 @@ impl Hub {
                         .filter_map(|s| {
                             Some(SkillItem {
                                 name: s["name"].as_str()?.to_string(),
-                                description: s["description"].as_str().unwrap_or_default().to_string(),
+                                description: s["description"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string(),
                                 path: s["path"].as_str().unwrap_or_default().to_string(),
                                 scope: s["scope"].as_str().unwrap_or_default().to_string(),
                             })
@@ -812,6 +849,21 @@ impl Drop for Transport {
 }
 
 impl Transport {
+    #[cfg(test)]
+    pub fn simulated() -> (Self, Sender<io::Result<Value>>, Receiver<Value>) {
+        let (send, outbound) = mpsc::channel();
+        let (inbound, events) = mpsc::channel();
+        (
+            Self {
+                child: None,
+                send,
+                events,
+            },
+            inbound,
+            outbound,
+        )
+    }
+
     pub fn start(ctx: Context, folder: &Path, model: Option<&str>) -> io::Result<Self> {
         Self::spawn(ctx, folder, model, true)
     }
@@ -830,8 +882,8 @@ impl Transport {
                     let creds = crate::cloud::Credentials::load().ok_or_else(|| {
                         io::Error::other("No Devin credentials found. Sign in first.")
                     })?;
-                    let tok = crate::cloud::exchange_devin_token(&creds)
-                        .map_err(io::Error::other)?;
+                    let tok =
+                        crate::cloud::exchange_devin_token(&creds).map_err(io::Error::other)?;
                     let org = if !org_hint.is_empty() {
                         org_hint.clone()
                     } else {
@@ -1000,13 +1052,19 @@ impl Transport {
                 let _ = out_tx.lock().unwrap().send(Ok(msg));
                 wake.request_repaint();
             });
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| aicore::acp::run(cfg, incoming, outbox)));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                aicore::acp::run(cfg, incoming, outbox)
+            }));
             if result.is_err() {
                 let _ = tx.send(Err(io::Error::other("aicore stopped unexpectedly.")));
                 ctx.request_repaint();
             }
         });
-        let transport = Self { child: None, send, events };
+        let transport = Self {
+            child: None,
+            send,
+            events,
+        };
         transport.send(json!({
             "id": 1,
             "method": "initialize",
@@ -1032,8 +1090,16 @@ impl Transport {
         {
             cmd.args(["--model", m.trim()]);
         }
+        cmd.current_dir(folder);
+        Self::pipe(ctx, cmd, auto_init)
+    }
+
+    pub fn remote(ctx: Context, cmd: Command) -> io::Result<Self> {
+        Self::pipe(ctx, cmd, true)
+    }
+
+    fn pipe(ctx: Context, mut cmd: Command, auto_init: bool) -> io::Result<Self> {
         let mut child = cmd
-            .current_dir(folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1129,6 +1195,11 @@ pub struct SlashCommand {
 
 #[derive(Default)]
 pub struct Chat {
+    pub remote: Option<crate::workspaces::Remote>,
+    pub tab_id: u64,
+    pub parent: Option<u64>,
+    pub queue: std::collections::VecDeque<crate::sessions::FollowUp>,
+    pub servers: Vec<Value>,
     pub id: Option<String>,
     pub title: String,
     pub is_cloud: bool,
@@ -1192,13 +1263,29 @@ fn extract_tool_content(val: &Value) -> String {
     }
     let joined = parts.join("\n");
     if joined.len() > 8000 {
-        format!("{}...\n[truncated]", &joined[..joined.floor_char_boundary(8000)])
+        format!(
+            "{}...\n[truncated]",
+            &joined[..joined.floor_char_boundary(8000)]
+        )
     } else {
         joined
     }
 }
 
 impl Chat {
+    pub fn draft(title: String) -> Self {
+        static NEXT_TAB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            tab_id: NEXT_TAB.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            title: if title.is_empty() {
+                "Draft".into()
+            } else {
+                title
+            },
+            ..Default::default()
+        }
+    }
+
     pub fn new(
         id: Option<String>,
         title: String,
@@ -1214,7 +1301,6 @@ impl Chat {
         };
         Self {
             id,
-            title,
             is_cloud,
             web_url,
             pending,
@@ -1222,7 +1308,7 @@ impl Chat {
             desired_mode,
             desired_model,
             waiting: true,
-            ..Default::default()
+            ..Self::draft(title)
         }
     }
 
@@ -1257,7 +1343,9 @@ impl Chat {
         let mut full_prompt = prompt.clone();
         if !attachments.is_empty() {
             for (name, content) in attachments {
-                full_prompt.push_str(&format!("\n\n<attached_file name=\"{name}\">\n{content}\n</attached_file>"));
+                full_prompt.push_str(&format!(
+                    "\n\n<attached_file name=\"{name}\">\n{content}\n</attached_file>"
+                ));
             }
         }
         self.items.push(ChatItem::User(if attachments.is_empty() {
@@ -1303,7 +1391,9 @@ impl Chat {
 
     pub fn handle(&mut self, msg: Value, folder: &Path) -> io::Result<Vec<Value>> {
         if let Some(err) = msg.get("error") {
-            let is_config_err = msg["id"].as_u64().is_some_and(|i| i >= 100);
+            let is_config_err = msg["id"]
+                .as_u64()
+                .is_some_and(|i| i >= 100 && Some(i) != self.active_prompt_id);
             if is_config_err {
                 let detail = err["data"]["uri"]
                     .as_str()
@@ -1367,13 +1457,15 @@ impl Chat {
                 }
                 let cwd_val = if self.is_cloud {
                     json!("/")
+                } else if let Some(remote) = &self.remote {
+                    json!(remote.cwd)
                 } else {
                     json!(folder)
                 };
                 let mut params = json!({
                     "cwd": cwd_val,
                     "additionalDirectories": [],
-                    "mcpServers": []
+                    "mcpServers": self.servers
                 });
                 let method = if let Some(id) = &self.id {
                     params["sessionId"] = json!(id);
@@ -1423,7 +1515,10 @@ impl Chat {
                 }
                 if !self.desired_model.is_empty()
                     && self.desired_model != self.current_model
-                    && self.config_models.iter().any(|m| m.value == self.desired_model)
+                    && self
+                        .config_models
+                        .iter()
+                        .any(|m| m.value == self.desired_model)
                 {
                     let dm = self.desired_model.clone();
                     if let Some(req) = self.set_config("model", &dm) {
@@ -1445,7 +1540,8 @@ impl Chat {
                 self.permissions.clear();
                 let stop = msg["result"]["stopReason"].as_str().unwrap_or("end_turn");
                 if stop != "end_turn" {
-                    self.items.push(ChatItem::Notice(format!("Stopped: {stop}")));
+                    self.items
+                        .push(ChatItem::Notice(format!("Stopped: {stop}")));
                 }
             }
             _ => {
@@ -1500,9 +1596,12 @@ impl Chat {
                 } else {
                     String::new()
                 };
-                if let Some(ChatItem::Tool(existing)) = self.items.iter_mut().rev().find(|it| {
-                    matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id)
-                }) {
+                if let Some(ChatItem::Tool(existing)) = self
+                    .items
+                    .iter_mut()
+                    .rev()
+                    .find(|it| matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id))
+                {
                     existing.title = title;
                     if !input.is_empty() {
                         existing.input = input;
@@ -1523,9 +1622,12 @@ impl Chat {
                 let id = u["toolCallId"].as_str().unwrap_or_default();
                 let status = u["status"].as_str().unwrap_or("completed");
                 let out = extract_tool_content(u);
-                if let Some(ChatItem::Tool(existing)) = self.items.iter_mut().rev().find(|it| {
-                    matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id)
-                }) {
+                if let Some(ChatItem::Tool(existing)) = self
+                    .items
+                    .iter_mut()
+                    .rev()
+                    .find(|it| matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id))
+                {
                     existing.status = status.to_string();
                     if let Some(t) = u["title"].as_str() {
                         existing.title = t.to_string();
@@ -1641,12 +1743,27 @@ mod aicore_tests {
     use std::time::Duration;
 
     /// Pump transport events through `Chat::handle` like `poll_background` does, until `done`.
-    fn drive(t: &Transport, chat: &mut Chat, folder: &Path, deny: bool, done: impl Fn(&Chat) -> bool) {
+    fn drive(
+        t: &Transport,
+        chat: &mut Chat,
+        folder: &Path,
+        deny: bool,
+        done: impl Fn(&Chat) -> bool,
+    ) {
         let deadline = Instant::now() + Duration::from_secs(180);
         while !done(chat) {
-            assert!(Instant::now() < deadline, "timed out; items: {:?}", chat.items);
-            let Ok(ev) = t.events.recv_timeout(Duration::from_millis(200)) else { continue };
-            for reply in chat.handle(ev.expect("transport error"), folder).expect("chat error") {
+            assert!(
+                Instant::now() < deadline,
+                "timed out; items: {:?}",
+                chat.items
+            );
+            let Ok(ev) = t.events.recv_timeout(Duration::from_millis(200)) else {
+                continue;
+            };
+            for reply in chat
+                .handle(ev.expect("transport error"), folder)
+                .expect("chat error")
+            {
                 t.send(reply);
             }
             while deny && !chat.permissions.is_empty() {
@@ -1656,48 +1773,122 @@ mod aicore_tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("devin-rust-aicore-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("devin-rust-aicore-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // Keep test transcripts out of the user's real session list.
-        unsafe { std::env::set_var("AICORE_HOME", std::env::temp_dir().join("devin-rust-aicore-home")) };
+        unsafe {
+            std::env::set_var(
+                "AICORE_HOME",
+                std::env::temp_dir().join("devin-rust-aicore-home"),
+            )
+        };
         dir
     }
 
     #[test]
     fn handshake_and_failed_prompt_keep_session_alive() {
         let folder = scratch("offline");
-        let prefs = AicorePrefs { base_url: "http://127.0.0.1:9".into(), model: "m".into(), ..Default::default() };
+        let prefs = AicorePrefs {
+            base_url: "http://127.0.0.1:9".into(),
+            model: "m".into(),
+            ..Default::default()
+        };
         let t = Transport::aicore(Context::default(), prefs.agent_config());
-        let mut chat = Chat::new(None, "t".into(), false, "hello".into(), vec![], "ask".into(), "m".into());
+        let mut chat = Chat::new(
+            None,
+            "t".into(),
+            false,
+            "hello".into(),
+            vec![],
+            "ask".into(),
+            "m".into(),
+        );
         chat.is_aicore = true;
         drive(&t, &mut chat, &folder, true, |c| c.connected && !c.waiting);
         assert!(chat.id.is_some());
-        assert_eq!(chat.config_modes.len(), 4, "aicore advertises its permission modes");
-        assert!(matches!(chat.items.last(), Some(ChatItem::Notice(n)) if n.starts_with("Error:")), "{:?}", chat.items);
+        assert_eq!(
+            chat.config_modes.len(),
+            4,
+            "aicore advertises its permission modes"
+        );
+        assert!(
+            matches!(chat.items.last(), Some(ChatItem::Notice(n)) if n.starts_with("Error:")),
+            "{:?}",
+            chat.items
+        );
         // Still connected: a mode change round-trips through set_config_option.
         t.send(chat.set_config("mode", "read-only").unwrap());
-        drive(&t, &mut chat, &folder, true, |c| c.current_mode == "read-only");
+        drive(&t, &mut chat, &folder, true, |c| {
+            c.current_mode == "read-only"
+        });
         let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
     #[ignore = "needs a model gateway: set AICORE_TEST_BASE_URL and AICORE_TEST_MODEL"]
     fn live_turn_with_tool_and_denied_command() {
-        let (Ok(base), Ok(model)) = (std::env::var("AICORE_TEST_BASE_URL"), std::env::var("AICORE_TEST_MODEL")) else {
+        let (Ok(base), Ok(model)) = (
+            std::env::var("AICORE_TEST_BASE_URL"),
+            std::env::var("AICORE_TEST_MODEL"),
+        ) else {
             return;
         };
         let folder = scratch("live");
         std::fs::write(folder.join("notes.txt"), "alpha\nbeta\n").unwrap();
-        let prefs = AicorePrefs { base_url: base, model: model.clone(), mode: "ask".into(), ..Default::default() };
+        let prefs = AicorePrefs {
+            base_url: base,
+            model: model.clone(),
+            mode: "ask".into(),
+            ..Default::default()
+        };
         let t = Transport::aicore(Context::default(), prefs.agent_config());
         let prompt = "Read notes.txt with read_file, then try `type notes.txt` with run_command, then tell me the second line.";
-        let mut chat = Chat::new(None, "t".into(), false, prompt.into(), vec![], "ask".into(), model);
+        let mut chat = Chat::new(
+            None,
+            "t".into(),
+            false,
+            prompt.into(),
+            vec![],
+            "ask".into(),
+            model,
+        );
         chat.is_aicore = true;
         drive(&t, &mut chat, &folder, true, |c| c.connected && !c.waiting);
-        let tools: Vec<&ToolCallState> = chat.items.iter().filter_map(|i| if let ChatItem::Tool(t) = i { Some(t) } else { None }).collect();
-        assert!(tools.iter().any(|t| t.kind == "read" && t.status == "completed"), "{tools:?}");
-        assert!(tools.iter().any(|t| t.kind == "execute" && t.status == "failed"), "denied command shows as failed: {tools:?}");
-        let answer = chat.items.iter().filter_map(|i| if let ChatItem::Assistant(a) = i { Some(a.as_str()) } else { None }).collect::<String>();
+        let tools: Vec<&ToolCallState> = chat
+            .items
+            .iter()
+            .filter_map(|i| {
+                if let ChatItem::Tool(t) = i {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            tools
+                .iter()
+                .any(|t| t.kind == "read" && t.status == "completed"),
+            "{tools:?}"
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|t| t.kind == "execute" && t.status == "failed"),
+            "denied command shows as failed: {tools:?}"
+        );
+        let answer = chat
+            .items
+            .iter()
+            .filter_map(|i| {
+                if let ChatItem::Assistant(a) = i {
+                    Some(a.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<String>();
         assert!(answer.contains("beta"), "{answer}");
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -1787,16 +1978,19 @@ mod tests {
         assert_eq!(chat.usage.used, 5000);
         assert!((chat.usage.total_acus - 0.12).abs() < 1e-6);
         assert!(matches!(&chat.items[1], ChatItem::Thought { text, .. } if text == "thinking..."));
-        assert!(matches!(&chat.items[2], ChatItem::Tool(t) if t.status == "completed" && t.output == "ok"));
+        assert!(
+            matches!(&chat.items[2], ChatItem::Tool(t) if t.status == "completed" && t.output == "ok")
+        );
         assert!(matches!(&chat.items[3], ChatItem::Assistant(s) if s == "hello world"));
 
-        assert!(chat
-            .handle(
+        assert!(
+            chat.handle(
                 json!({"id":"perm","method":"session/request_permission","params":{}}),
                 dir
             )
             .unwrap()
-            .is_empty());
+            .is_empty()
+        );
         let reply = chat.answer(Some("once"));
         assert_eq!(reply["id"], "perm");
         assert_eq!(reply["result"]["outcome"]["optionId"], "once");
@@ -1807,7 +2001,10 @@ mod tests {
         )
         .unwrap();
         assert!(!chat.waiting);
-        assert_eq!(chat.prompt("continue".into(), &[])["params"]["sessionId"], "abc");
+        assert_eq!(
+            chat.prompt("continue".into(), &[])["params"]["sessionId"],
+            "abc"
+        );
     }
 
     #[test]
@@ -1821,7 +2018,11 @@ mod tests {
             chat.handle(json!({"id":1}), dir).unwrap()[0]["method"],
             "session/load"
         );
-        assert!(chat.handle(json!({"id":2,"result":{}}), dir).unwrap().is_empty());
+        assert!(
+            chat.handle(json!({"id":2,"result":{}}), dir)
+                .unwrap()
+                .is_empty()
+        );
         assert!(chat.connected && !chat.waiting);
     }
 
@@ -1859,4 +2060,3 @@ mod tests {
         assert!(chat.reconnecting.is_none());
     }
 }
-
