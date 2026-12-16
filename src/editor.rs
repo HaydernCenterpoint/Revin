@@ -1,0 +1,831 @@
+use super::*;
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, BufReader},
+    path::Path,
+    process::Stdio,
+    sync::mpsc::{self, Receiver},
+    thread,
+};
+
+struct Tab {
+    path: PathBuf,
+    original: String,
+    content: String,
+}
+
+impl Tab {
+    fn read(path: PathBuf) -> io::Result<Self> {
+        let meta = fs::metadata(&path)?;
+        if !meta.is_file() || meta.len() > 2_000_000 {
+            return Err(io::Error::other("Open a text file under 2 MB."));
+        }
+        let content = fs::read_to_string(&path)?;
+        if content.contains('\0') {
+            return Err(io::Error::other("Binary files are not supported."));
+        }
+        Ok(Self {
+            path,
+            original: content.clone(),
+            content,
+        })
+    }
+    fn dirty(&self) -> bool {
+        self.original != self.content
+    }
+    fn save(&mut self) -> io::Result<()> {
+        if fs::read_to_string(&self.path)? != self.original {
+            return Err(io::Error::other(
+                "File changed on disk. Copy your edits before closing this tab and reopening.",
+            ));
+        }
+        fs::write(&self.path, &self.content)?;
+        self.original.clone_from(&self.content);
+        Ok(())
+    }
+}
+
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+pub enum SidebarMode {
+    #[default]
+    Files,
+    Search,
+    Git,
+}
+
+#[derive(Clone)]
+struct SearchHit {
+    path: PathBuf,
+    line: usize,
+    preview: String,
+}
+
+pub struct TerminalPane {
+    pub open: bool,
+    pub input: String,
+    pub output: String,
+    pub running: bool,
+    pub history: Vec<String>,
+    rx: Option<Receiver<Option<String>>>,
+}
+
+impl Default for TerminalPane {
+    fn default() -> Self {
+        Self {
+            open: false,
+            input: String::new(),
+            output: String::new(),
+            running: false,
+            history: Vec::new(),
+            rx: None,
+        }
+    }
+}
+
+impl TerminalPane {
+    pub fn run(&mut self, ctx: Context, folder: &Path, command: String) {
+        let cmd_trim = command.trim().to_string();
+        if cmd_trim.is_empty() || self.running {
+            return;
+        }
+        self.history.push(cmd_trim.clone());
+        self.output
+            .push_str(&format!("\nPS {}> {}\n", folder.display(), cmd_trim));
+        self.running = true;
+        let dir = folder.to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        thread::spawn(move || {
+            let child = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &cmd_trim])
+                .current_dir(&dir)
+                .creation_flags(0x08000000)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn();
+            match child {
+                Ok(mut c) => {
+                    let stdout = c.stdout.take();
+                    let stderr = c.stderr.take();
+                    let tx_err = tx.clone();
+                    let ctx_err = ctx.clone();
+                    let err_handle = stderr.map(|se| {
+                        thread::spawn(move || {
+                            for line in BufReader::new(se).lines().map_while(Result::ok) {
+                                let _ = tx_err.send(Some(format!("{line}\n")));
+                                ctx_err.request_repaint();
+                            }
+                        })
+                    });
+                    if let Some(so) = stdout {
+                        for line in BufReader::new(so).lines().map_while(Result::ok) {
+                            let _ = tx.send(Some(format!("{line}\n")));
+                            ctx.request_repaint();
+                        }
+                    }
+                    if let Some(h) = err_handle {
+                        let _ = h.join();
+                    }
+                    let status = c.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+                    let _ = tx.send(Some(format!("[exit {status}]\n")));
+                }
+                Err(e) => {
+                    let _ = tx.send(Some(format!("[failed to start: {e}]\n")));
+                }
+            }
+            let _ = tx.send(None);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn poll(&mut self) {
+        if let Some(rx) = &self.rx {
+            while let Ok(item) = rx.try_recv() {
+                match item {
+                    Some(chunk) => {
+                        self.output.push_str(&chunk);
+                        if self.output.len() > 64_000 {
+                            let keep = self.output.len() - 48_000;
+                            let cut = self.output.ceil_char_boundary(keep);
+                            self.output.drain(..cut);
+                        }
+                    }
+                    None => {
+                        self.running = false;
+                        self.rx = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Editor {
+    tabs: Vec<Tab>,
+    active: usize,
+    tree: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
+    exit: bool,
+    pub mode: SidebarMode,
+    file_filter: String,
+    search_query: String,
+    search_hits: Vec<SearchHit>,
+    pub diff_view: Option<(String, String)>,
+}
+
+fn search_dir(root: &Path, query_lc: &str, hits: &mut Vec<SearchHit>, budget: &mut usize) {
+    if *budget == 0 || hits.len() >= 150 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *budget == 0 || hits.len() >= 150 {
+            return;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_s = name.to_string_lossy();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            if matches!(
+                name_s.as_ref(),
+                ".git" | "target" | "node_modules" | ".venv" | "dist" | "build"
+            ) {
+                continue;
+            }
+            search_dir(&path, query_lc, hits, budget);
+        } else if ft.is_file() {
+            *budget = budget.saturating_sub(1);
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.len() > 400_000 {
+                continue;
+            }
+            let Ok(body) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if body.contains('\0') {
+                continue;
+            }
+            for (idx, line) in body.lines().enumerate() {
+                if line.to_lowercase().contains(query_lc) {
+                    hits.push(SearchHit {
+                        path: path.clone(),
+                        line: idx + 1,
+                        preview: line.trim().chars().take(90).collect(),
+                    });
+                    if hits.len() >= 150 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Editor {
+    pub fn refresh(&mut self) {
+        self.tree.clear();
+        for tab in &mut self.tabs {
+            if !tab.dirty()
+                && let Ok(updated) = Tab::read(tab.path.clone())
+            {
+                *tab = updated;
+            }
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
+        self.diff_view = None;
+        if let Some(i) = self.tabs.iter().position(|tab| tab.path == path) {
+            self.active = i
+        } else {
+            self.tabs.push(Tab::read(path)?);
+            self.active = self.tabs.len() - 1
+        }
+        Ok(())
+    }
+
+    pub fn show_diff(&mut self, folder: &Path, rel: &str) {
+        self.diff_view = Some((rel.to_string(), git::diff_file(folder, rel)));
+        self.mode = SidebarMode::Git;
+    }
+
+    pub fn guard_exit(&mut self, ctx: &Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.exit
+            && self.tabs.iter().any(Tab::dirty)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if discard() {
+                self.exit = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn files(&mut self, ui: &mut Ui, dir: &Path, filter: &str) -> io::Result<()> {
+        if !self.tree.contains_key(dir) {
+            let mut entries = vec![];
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_file() || (kind.is_dir() && entry.file_name() != ".git") {
+                    entries.push((entry.path(), kind.is_dir()));
+                }
+            }
+            entries.sort_by_key(|(path, d)| (!*d, path.clone()));
+            self.tree.insert(dir.into(), entries);
+        }
+        for i in 0..self.tree[dir].len() {
+            let (path, folder) = &self.tree[dir][i];
+            let name = path.file_name().unwrap().to_string_lossy();
+            if *folder {
+                let path = path.clone();
+                CollapsingHeader::new(name).id_salt(&path).show(ui, |ui| {
+                    if let Err(e) = self.files(ui, &path, filter) {
+                        ui.label(e.to_string());
+                    }
+                });
+            } else {
+                if !filter.is_empty() && !name.to_lowercase().contains(filter) {
+                    continue;
+                }
+                if ui
+                    .selectable_label(
+                        self.diff_view.is_none()
+                            && self.tabs.get(self.active).is_some_and(|t| t.path == *path),
+                        name,
+                    )
+                    .clicked()
+                {
+                    self.open(path.clone())?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn discard() -> bool {
+    rfd::MessageDialog::new()
+        .set_title("Unsaved changes")
+        .set_description("Discard unsaved changes?")
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+
+impl App {
+    pub fn open_file_in_editor(&mut self, path: PathBuf) {
+        match self.editor.open(path) {
+            Ok(()) => self.view = View::Editor,
+            Err(e) => self.notice = e.to_string(),
+        }
+    }
+
+    fn explorer(&mut self, ui: &mut Ui, pane: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(pane, 0, CHROME);
+        p.line_segment(
+            [pane.right_top(), pane.right_bottom()],
+            Stroke::new(1., Color32::from_white_alpha(10)),
+        );
+        let changed = self.git.info.changed.len();
+        let labels = [
+            "Files".to_string(),
+            "Search".to_string(),
+            if changed == 0 { "Git".to_string() } else { format!("Git  {changed}") },
+        ];
+        let modes = [SidebarMode::Files, SidebarMode::Search, SidebarMode::Git];
+        let active = modes.iter().position(|m| *m == self.editor.mode).unwrap_or(0);
+        if let Some(i) = segmented(ui, pane.min + vec2(10., 10.), &labels, active, "explorer_tabs") {
+            self.editor.mode = modes[i];
+            if self.editor.mode == SidebarMode::Git {
+                self.git.refresh(self.ctx.clone(), &self.folder);
+            }
+        }
+        let body = Rect::from_min_max(pane.min + vec2(8., 50.), pane.max - vec2(8., 8.));
+        // The newly picked explorer tab fades in.
+        let mode_index = modes.iter().position(|m| *m == self.editor.mode).unwrap_or(0);
+        let t = motion::appear(ui.ctx(), ui.scope_id().with(("explorer_mode", mode_index)), motion::OPEN);
+        let mut body_ui = ui.new_child(UiBuilder::new().id_salt(("explorer_body", mode_index)).max_rect(pane));
+        body_ui.multiply_opacity(t);
+        let ui = &mut body_ui;
+        match self.editor.mode {
+            SidebarMode::Files => self.explorer_files(ui, body),
+            SidebarMode::Search => self.explorer_search(ui, body),
+            SidebarMode::Git => self.explorer_git(ui, body),
+        }
+    }
+
+    fn explorer_files(&mut self, ui: &mut Ui, body: Rect) {
+        let p = ui.painter().clone();
+        let name = self
+            .folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let name_r = text_fit_font(ui, body.min + vec2(4., 4.), &name, semi(13.), FG, body.width() - 70.);
+        ui.interact(name_r, ui.scope_id().with("explorer_folder"), Sense::hover())
+            .on_hover_text(self.folder.display().to_string());
+        let new_r = Rect::from_center_size(pos2(body.right() - 40., body.top() + 13.), vec2(24., 22.));
+        if hit(ui, new_r, "explorer_new").on_hover_text("New file").clicked()
+            && let Some(path) = rfd::FileDialog::new().set_directory(&self.folder).save_file()
+        {
+            match fs::File::create_new(&path).and_then(|_| self.editor.open(path)) {
+                Ok(()) => self.editor.tree.clear(),
+                Err(e) => self.notice = e.to_string(),
+            }
+        }
+        art::glyph(&p, new_r.center(), '\u{e710}', 11.5, FG2);
+        let refresh_r = Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
+        if hit(ui, refresh_r, "explorer_refresh").on_hover_text("Refresh").clicked() {
+            self.editor.tree.clear();
+            self.git.refresh(self.ctx.clone(), &self.folder);
+        }
+        art::glyph(&p, refresh_r.center(), '\u{e72c}', 11.5, FG2);
+
+        let filter_r = rect(body.min + vec2(0., 32.), body.width(), 28.);
+        search_field(ui, filter_r, &mut self.editor.file_filter, "Filter files");
+        let filter = self.editor.file_filter.to_lowercase();
+        let mut tree = child(
+            ui,
+            Rect::from_min_max(pos2(body.left(), filter_r.bottom() + 8.), body.max),
+            "explorer_tree",
+        );
+        ScrollArea::both().id_salt(&self.folder).show(&mut tree, |ui| {
+            if let Err(e) = self.editor.files(ui, &self.folder, &filter) {
+                self.notice = e.to_string();
+            }
+        });
+    }
+
+    fn explorer_search(&mut self, ui: &mut Ui, body: Rect) {
+        let field_r = rect(body.min, body.width(), 28.);
+        let resp = search_field(ui, field_r, &mut self.editor.search_query, "Search in folder");
+        let submitted = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if submitted && !self.editor.search_query.trim().is_empty() {
+            self.editor.search_hits.clear();
+            let mut budget = 1200;
+            search_dir(
+                &self.folder,
+                &self.editor.search_query.trim().to_lowercase(),
+                &mut self.editor.search_hits,
+                &mut budget,
+            );
+        }
+        ui.painter().text(
+            pos2(body.left() + 4., field_r.bottom() + 14.),
+            Align2::LEFT_CENTER,
+            format!("{} matches · press Enter to search", self.editor.search_hits.len()),
+            FontId::proportional(11.5),
+            SUB,
+        );
+        let mut list = child(
+            ui,
+            Rect::from_min_max(pos2(body.left(), field_r.bottom() + 28.), body.max),
+            "search_hits",
+        );
+        let mut open = None;
+        ScrollArea::vertical().show(&mut list, |ui| {
+            for found in &self.editor.search_hits {
+                let rel = found
+                    .path
+                    .strip_prefix(&self.folder)
+                    .unwrap_or(&found.path)
+                    .display()
+                    .to_string();
+                let (r, resp) = hover_row(ui, 38.);
+                text_fit(ui, r.min + vec2(8., 3.), &format!("{rel}:{}", found.line), 12.5, FG, r.width() - 14.);
+                text_fit_font(
+                    ui,
+                    r.min + vec2(8., 21.),
+                    &found.preview,
+                    FontId::monospace(11.),
+                    SUB,
+                    r.width() - 14.,
+                );
+                if resp.clicked() {
+                    open = Some(found.path.clone());
+                }
+            }
+        });
+        if let Some(path) = open
+            && let Err(e) = self.editor.open(path)
+        {
+            self.notice = e.to_string();
+        }
+    }
+
+    fn explorer_git(&mut self, ui: &mut Ui, body: Rect) {
+        let p = ui.painter().clone();
+        art::branch_icon(&p, pos2(body.left() + 10., body.top() + 13.), FG2);
+        let branch = if self.git.info.is_repo {
+            self.git.info.branch.clone()
+        } else {
+            "Not a Git repository".into()
+        };
+        text_fit_font(ui, body.min + vec2(24., 4.), &branch, semi(13.), FG, body.width() - 56.);
+        let refresh_r = Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
+        if hit(ui, refresh_r, "git_refresh").on_hover_text("Refresh").clicked() {
+            self.git.refresh(self.ctx.clone(), &self.folder);
+        }
+        art::glyph(&p, refresh_r.center(), '\u{e72c}', 11.5, FG2);
+
+        let mut list = child(ui, Rect::from_min_max(body.min + vec2(0., 34.), body.max), "git_list");
+        let mut pick_diff = None;
+        ScrollArea::vertical().show(&mut list, |ui| {
+            ui.label(RichText::new("Changes").font(semi(12.)).color(SUB));
+            if self.git.info.changed.is_empty() {
+                ui.label(RichText::new("Working tree clean").size(12.5).color(SUB));
+            }
+            for f in &self.git.info.changed {
+                let (r, resp) = hover_row(ui, 28.);
+                let selected = self.editor.diff_view.as_ref().is_some_and(|(path, _)| path == &f.path);
+                if selected {
+                    ui.painter().rect_filled(r, 7, Color32::from_white_alpha(16));
+                }
+                let color = match f.status.as_str() {
+                    "M" => AMBER,
+                    "A" | "??" => GREEN,
+                    "D" => RED,
+                    _ => SUB,
+                };
+                ui.painter().text(
+                    pos2(r.left() + 14., r.center().y),
+                    Align2::CENTER_CENTER,
+                    &f.status,
+                    FontId::monospace(11.5),
+                    color,
+                );
+                text_fit(ui, r.min + vec2(30., 6.), &f.path, 12.5, FG, r.width() - 36.);
+                if resp.on_hover_text(&f.path).clicked() {
+                    pick_diff = Some(f.path.clone());
+                }
+            }
+            if !self.git.info.commits.is_empty() {
+                ui.add_space(10.);
+                ui.label(RichText::new("Recent commits").font(semi(12.)).color(SUB));
+                for commit in &self.git.info.commits {
+                    let (r, resp) = hover_row(ui, 38.);
+                    text_fit(ui, r.min + vec2(8., 3.), &commit.subject, 12.5, FG, r.width() - 14.);
+                    text_fit(
+                        ui,
+                        r.min + vec2(8., 21.),
+                        &format!("{} · {}", commit.hash, commit.when),
+                        11.,
+                        SUB,
+                        r.width() - 14.,
+                    );
+                    resp.on_hover_text(&commit.subject);
+                }
+            }
+        });
+        if let Some(rel) = pick_diff {
+            self.editor.show_diff(&self.folder, &rel);
+        }
+    }
+
+    pub fn workspace(&mut self, ui: &mut Ui, mut area: Rect) {
+        ui.painter().rect_filled(area, 0, Color32::from_gray(19));
+        if self.sidebar {
+            self.explorer(ui, rect(area.min, 248., area.height()));
+            area.min.x += 248.;
+        }
+        let p = ui.painter().clone();
+        let bar = rect(area.min, area.width(), 44.);
+        let status = Rect::from_min_max(pos2(area.left(), area.bottom() - 28.), area.max);
+        let rule = Stroke::new(1., Color32::from_white_alpha(10));
+        p.line_segment([bar.left_bottom(), bar.right_bottom()], rule);
+        p.line_segment([status.left_top(), status.right_top()], rule);
+        let body_r = Rect::from_min_max(pos2(area.left() + 8., bar.bottom() + 6.), pos2(area.right() - 8., status.top() - 4.));
+
+        if let Some((rel, diff_text)) = self.editor.diff_view.clone() {
+            text_fit_font(ui, pos2(bar.left() + 16., bar.center().y - 9.), &rel, semi(13.5), FG, bar.width() - 260.);
+            let close_r = rect(pos2(bar.right() - 76., bar.top() + 8.), 66., 28.);
+            let open_r = rect(pos2(close_r.left() - 118., bar.top() + 8.), 112., 28.);
+            if ui.place(open_r, Button::new("Open in editor")).clicked() {
+                let path = self.folder.join(&rel);
+                if let Err(e) = self.editor.open(path) {
+                    self.notice = e.to_string();
+                }
+            }
+            if ui.place(close_r, Button::new("Close")).clicked() {
+                self.editor.diff_view = None;
+            }
+            let mut body = child(ui, body_r, "diff_body");
+            ScrollArea::both().id_salt(&rel).show(&mut body, |ui| {
+                for line in diff_text.lines() {
+                    let color = if line.starts_with("@@") {
+                        BLUE
+                    } else if line.starts_with('+') && !line.starts_with("+++") {
+                        Color32::from_rgb(100, 214, 140)
+                    } else if line.starts_with('-') && !line.starts_with("---") {
+                        Color32::from_rgb(240, 120, 115)
+                    } else {
+                        FG2
+                    };
+                    ui.label(RichText::new(line).monospace().color(color));
+                }
+            });
+            text_fit(ui, pos2(status.left() + 14., status.center().y - 8.), "Git diff", 12., SUB, 200.);
+            return;
+        }
+
+        if self.editor.tabs.is_empty() {
+            let c = area.center();
+            art::devin_logo(&p, c + vec2(0., -36.), Color32::from_gray(90));
+            p.text(
+                c,
+                Align2::CENTER_CENTER,
+                "Open a file from the explorer to start editing",
+                FontId::proportional(14.),
+                SUB,
+            );
+            let open_r = Rect::from_center_size(c + vec2(0., 36.), vec2(120., 30.));
+            if ui.place(open_r, Button::new("Open folder...")).clicked() {
+                self.pick_folder();
+            }
+            return;
+        }
+
+        // Tabs as pills, with the save button on the right.
+        let save_r = rect(pos2(bar.right() - 94., bar.top() + 8.), 84., 28.);
+        let mut strip = child(
+            ui,
+            Rect::from_min_max(pos2(bar.left() + 8., bar.top() + 7.), pos2(save_r.left() - 8., bar.bottom() - 6.)),
+            "tabs",
+        );
+        let mut activate = None;
+        let mut close = None;
+        ScrollArea::horizontal().show(&mut strip, |ui| {
+            ui.horizontal(|ui| {
+                for (i, tab) in self.editor.tabs.iter().enumerate() {
+                    let name = tab.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let w = text_width(ui, &name, FontId::proportional(13.)) + 46.;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 30.), Sense::click());
+                    let active = i == self.editor.active;
+                    let selected = ui.ctx().animate_bool_with_time(resp.id.with("active"), active, 0.15);
+                    let alpha = (selected * 30.).max(motion::hover(ui.ctx(), &resp) * 10.);
+                    ui.painter().rect_filled(r, 8, Color32::from_white_alpha(alpha as u8));
+                    ui.painter().text(
+                        pos2(r.left() + 12., r.center().y),
+                        Align2::LEFT_CENTER,
+                        &name,
+                        FontId::proportional(13.),
+                        if active { FG } else { FG2 },
+                    );
+                    let close_r = Rect::from_center_size(pos2(r.right() - 15., r.center().y), vec2(20., 20.));
+                    let close_resp = ui
+                        .interact(close_r, ui.scope_id().with(("tab_close", i)), Sense::click())
+                        .on_hover_text("Close");
+                    if close_resp.hovered() {
+                        ui.painter().rect_filled(close_r, 5, Color32::from_white_alpha(18));
+                    }
+                    if tab.dirty() && !close_resp.hovered() {
+                        ui.painter().circle_filled(close_r.center(), 3.5, FG2);
+                    } else if active || resp.hovered() || close_resp.hovered() {
+                        art::glyph(ui.painter(), close_r.center(), '\u{e711}', 8.5, FG2);
+                    }
+                    if close_resp.clicked() {
+                        close = Some(i);
+                    } else if resp.on_hover_text(tab.path.display().to_string()).clicked() {
+                        activate = Some(i);
+                    }
+                }
+            });
+        });
+        if let Some(i) = activate {
+            self.editor.active = i;
+        }
+        if let Some(i) = close
+            && (!self.editor.tabs[i].dirty() || discard())
+        {
+            self.editor.tabs.remove(i);
+            if self.editor.active >= i {
+                self.editor.active = self.editor.active.saturating_sub(1);
+            }
+            return;
+        }
+
+        pill(ui, save_r);
+        let save_resp = ui
+            .interact(save_r, ui.scope_id().with("editor_save"), Sense::click())
+            .on_hover_text("Save (Ctrl+S)")
+            .on_hover_cursor(CursorIcon::PointingHand);
+        p.rect_filled(save_r, 8, motion::hover_fill(ui.ctx(), &save_resp, 10));
+        p.text(pos2(save_r.left() + 12., save_r.center().y), Align2::LEFT_CENTER, "Save", FontId::proportional(13.), FG);
+        p.text(pos2(save_r.right() - 10., save_r.center().y), Align2::RIGHT_CENTER, "Ctrl+S", FontId::proportional(11.), SUB);
+        let save = save_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S));
+
+        let tab = &mut self.editor.tabs[self.editor.active];
+        let mut body = child(ui, body_r, "code");
+        body.multiply_opacity(motion::appear(ui.ctx(), Id::unique(("code_tab", &tab.path)), motion::OPEN));
+        ScrollArea::both().id_salt(&tab.path).show(&mut body, |ui| {
+            ui.horizontal_top(|ui| {
+                let lines = (1..=tab.content.matches('\n').count() + 1)
+                    .map(|n| format!("{n:>4}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ui.label(RichText::new(lines).monospace().color(Color32::from_gray(88)));
+                ui.add_space(6.);
+                ui.add(
+                    TextEdit::multiline(&mut tab.content)
+                        .id_salt(&tab.path)
+                        .code_editor()
+                        .frame(Frame::NONE)
+                        .text_color(FG)
+                        .desired_rows(28)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        });
+
+        let path_text = tab.path.display().to_string();
+        let dirty = tab.dirty();
+        text_fit(ui, pos2(status.left() + 14., status.center().y - 8.), &path_text, 12., SUB, status.width() - 260.);
+        let mut x = status.right() - 14.;
+        if self.git.info.is_repo {
+            let branch_w = text_width(ui, &self.git.info.branch, FontId::proportional(12.));
+            p.text(pos2(x, status.center().y), Align2::RIGHT_CENTER, &self.git.info.branch, FontId::proportional(12.), SUB);
+            art::branch_icon(&p, pos2(x - branch_w - 12., status.center().y), SUB);
+            x -= branch_w + 30.;
+        }
+        if dirty {
+            p.text(pos2(x, status.center().y), Align2::RIGHT_CENTER, "Unsaved changes", FontId::proportional(12.), AMBER);
+        }
+
+        if save {
+            let tab = &mut self.editor.tabs[self.editor.active];
+            self.notice = match tab.save() {
+                Ok(()) => {
+                    self.git.refresh(self.ctx.clone(), &self.folder);
+                    "Saved".into()
+                }
+                Err(e) => e.to_string(),
+            }
+        }
+    }
+
+    pub fn terminal_drawer(&mut self, ui: &mut Ui, area: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(area, 0, Color32::from_gray(17));
+        p.line_segment(
+            [area.left_top(), area.right_top()],
+            Stroke::new(1., Color32::from_white_alpha(14)),
+        );
+        let head_y = area.top() + 18.;
+        p.text(pos2(area.left() + 16., head_y), Align2::LEFT_CENTER, "Terminal", semi(13.), FG);
+        let terminal_label_w = text_width(ui, "Terminal", semi(13.));
+        text_fit(
+            ui,
+            pos2(area.left() + 28. + terminal_label_w, head_y - 8.),
+            &self.folder.display().to_string(),
+            12.,
+            SUB,
+            area.width() - 200.,
+        );
+
+        let mut x = area.right() - 18.;
+        let mut clicked = None;
+        for (icon, tip, action) in [
+            ('\u{e711}', "Close terminal", 0),
+            ('\u{e74d}', "Clear output", 1),
+            ('\u{e8a7}', "Open Command Prompt in this folder", 2),
+        ] {
+            let r = Rect::from_center_size(pos2(x, head_y), vec2(26., 24.));
+            if hit(ui, r, &format!("term_action_{action}")).on_hover_text(tip).clicked() {
+                clicked = Some(action);
+            }
+            art::glyph(&p, r.center(), icon, if action == 0 { 10. } else { 12. }, FG2);
+            x -= 30.;
+        }
+        if self.terminal.running {
+            let spinner_r = Rect::from_center_size(pos2(x, head_y), vec2(16., 16.));
+            ui.place(spinner_r, Spinner::new().size(14.));
+        }
+        match clicked {
+            Some(0) => self.terminal.open = false,
+            Some(1) => self.terminal.output.clear(),
+            Some(2) => self.launch(Command::new(
+                PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
+            )),
+            _ => {}
+        }
+
+        let input_r = Rect::from_min_max(pos2(area.left() + 12., area.bottom() - 42.), pos2(area.right() - 12., area.bottom() - 10.));
+        let mut output = child(
+            ui,
+            Rect::from_min_max(pos2(area.left() + 16., area.top() + 36.), pos2(area.right() - 12., input_r.top() - 6.)),
+            "term_out",
+        );
+        ScrollArea::vertical()
+            .stick_to_bottom(true)
+            .show(&mut output, |ui| {
+                ui.set_width(ui.available_width());
+                let empty = self.terminal.output.is_empty();
+                ui.add(
+                    Label::new(
+                        RichText::new(if empty {
+                            "Run a PowerShell command in the project folder."
+                        } else {
+                            &self.terminal.output
+                        })
+                        .monospace()
+                        .size(12.5)
+                        .color(if empty { SUB } else { FG2 }),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            });
+
+        pill(ui, input_r);
+        p.text(
+            pos2(input_r.left() + 14., input_r.center().y),
+            Align2::LEFT_CENTER,
+            ">",
+            FontId::monospace(13.),
+            BLUE,
+        );
+        let resp = ui.place(
+            Rect::from_min_max(pos2(input_r.left() + 30., input_r.top() + 5.), pos2(input_r.right() - 12., input_r.bottom() - 5.)),
+            TextEdit::singleline(&mut self.terminal.input)
+                .frame(Frame::NONE)
+                .font(FontId::monospace(13.))
+                .hint_text(RichText::new("Type a command and press Enter").color(SUB)),
+        );
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.terminal.running {
+            let cmd = std::mem::take(&mut self.terminal.input);
+            self.terminal.run(self.ctx.clone(), &self.folder, cmd);
+            resp.request_focus();
+        }
+    }
+}
+
+#[test]
+fn another_edit_is_not_overwritten() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("demo.rs");
+    fs::write(&file, "before")?;
+    let mut tab = Tab::read(file.clone())?;
+    tab.content = "after".into();
+    tab.save()?;
+    assert_eq!(fs::read_to_string(&file)?, "after");
+    fs::write(&file, "external")?;
+    tab.content = "mine".into();
+    assert!(tab.save().is_err());
+    assert_eq!(fs::read_to_string(&file)?, "external");
+    Ok(())
+}
+
+
+

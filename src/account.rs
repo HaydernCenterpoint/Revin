@@ -1,0 +1,730 @@
+//! Signed-in account: the account menu, the sign-in screen and the Settings page
+//! (account, organization, harness and about).
+use super::*;
+use agent::Auth;
+
+pub const DEVIN_WEB: &str = "https://app.devin.ai";
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum SettingsTab {
+    #[default]
+    Account,
+    Organization,
+    Harness,
+    About,
+}
+
+enum AccountAction {
+    ManageUsage,
+    OrgSettings,
+    DevinSettings,
+    SwitchAccount,
+    LogOut,
+}
+
+/// Round avatar with the person's initials, colored from their name.
+pub fn avatar(p: &Painter, center: Pos2, radius: f32, name: &str) {
+    let initials: String = name
+        .split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let hue = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
+    p.circle_filled(center, radius, Color32::from(ecolor::Hsva::new(hue as f32 / 360., 0.45, 0.6, 1.)));
+    let label = if initials.is_empty() { "?" } else { initials.as_str() };
+    p.text(center, Align2::CENTER_CENTER, label, semi(radius * 0.8), Color32::WHITE);
+}
+
+/// "$1,493.02".
+fn dollars(amount: f64) -> String {
+    let cents = (amount * 100.).round().max(0.) as u64;
+    format!("${}.{:02}", group_digits(cents / 100), cents % 100)
+}
+
+/// Quota label and percent used: the weekly quota, or the daily one when there is no weekly limit.
+fn quota_used(b: &cloud::CloudBilling) -> Option<(&'static str, i64)> {
+    b.weekly_quota_pct
+        .map(|left| ("Weekly quota", 100 - left))
+        .or_else(|| b.daily_quota_pct.map(|left| ("Daily quota", 100 - left)))
+}
+
+/// "Resets in 4 days" from the weekly quota reset time.
+fn resets_in(b: &cloud::CloudBilling) -> String {
+    if b.weekly_reset_unix <= 0 {
+        return b.reset_label.clone();
+    }
+    let days = (b.weekly_reset_unix - chrono::Utc::now().timestamp()).max(0) as f64 / 86_400.;
+    match days.ceil() as i64 {
+        0 => "Resets today".into(),
+        1 => "Resets tomorrow".into(),
+        n => format!("Resets in {n} days"),
+    }
+}
+
+/// Menu line with a fading hover highlight; returns true when clicked.
+fn menu_row(ui: &mut Ui, label: &str) -> bool {
+    let (r, resp) = hover_row(ui, 30.);
+    ui.painter().text(pos2(r.left() + 10., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), FG);
+    resp.clicked()
+}
+
+/// Line with a label on the left and a value on the right.
+fn value_row(ui: &mut Ui, label: &str, value: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+    ui.painter().text(pos2(r.left() + 10., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), FG);
+    ui.painter().text(pos2(r.right() - 10., r.center().y), Align2::RIGHT_CENTER, value, semi(13.5), FG);
+}
+
+/// Titled card used by every Settings tab.
+fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    ui.label(RichText::new(title).font(semi(14.)).color(FG));
+    ui.add_space(4.);
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+    ui.add_space(16.);
+}
+
+fn kv(ui: &mut Ui, key: &str, value: &str) {
+    ui.label(RichText::new(key).color(SUB));
+    ui.add(Label::new(RichText::new(value).color(FG)).wrap());
+    ui.end_row();
+}
+
+impl App {
+    /// Name and email of whoever is signed in, from Devin Cloud or else the Devin CLI.
+    pub fn user_identity(&self) -> (String, String) {
+        let b = &self.cloud.snap.billing;
+        let cli = match &self.auth {
+            Auth::Ready(info) => Some(info),
+            _ => None,
+        };
+        let pick = |cloud: &str, local: Option<&String>| {
+            if cloud.is_empty() { local.cloned().unwrap_or_default() } else { cloud.to_string() }
+        };
+        let name = pick(&b.user_name, cli.map(|i| &i.name));
+        let email = pick(&b.user_email, cli.map(|i| &i.email));
+        (if name.is_empty() { "Devin user".into() } else { name }, email)
+    }
+
+    /// Forgets everything tied to the current account before signing out or switching.
+    fn reset_account_state(&mut self) -> bool {
+        if self.chat.waiting {
+            self.notice = "Stop Devin before signing out.".into();
+            return false;
+        }
+        self.end_call();
+        self.open_new();
+        self.cloud.snap = Default::default();
+        self.hub = Default::default();
+        self.signing_in = false;
+        true
+    }
+
+    pub fn log_out(&mut self) {
+        if self.reset_account_state() {
+            self.auth = Auth::logout(self.ctx.clone());
+        }
+    }
+
+    pub fn switch_account(&mut self) {
+        if self.reset_account_state() {
+            self.signing_in = true;
+            self.auth = Auth::switch_account(self.ctx.clone());
+        }
+    }
+
+    pub fn open_settings(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        self.goto_view(View::Settings);
+    }
+
+    /// The account menu behind the avatar, like the Devin app's: quota, balance, settings and sign-out.
+    pub fn account_menu(&mut self, anchor: &Response) {
+        let (name, email) = self.user_identity();
+        let b = self.cloud.snap.billing.clone();
+        let mut action = None;
+        motion::menu(anchor, 300., |ui| {
+            ui.set_min_width(300.);
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+            avatar(ui.painter(), pos2(head.left() + 22., head.center().y), 15., &name);
+            text_fit(ui, pos2(head.left() + 46., head.top() + 5.), &name, 13.5, FG, head.width() - 52.);
+            text_fit(ui, pos2(head.left() + 46., head.top() + 23.), &email, 12., SUB, head.width() - 52.);
+            ui.separator();
+
+            if let Some((label, used)) = quota_used(&b) {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+                let p = ui.painter();
+                p.text(pos2(r.left() + 10., r.top() + 10.), Align2::LEFT_CENTER, label, FontId::proportional(13.5), FG);
+                p.text(pos2(r.right() - 10., r.top() + 10.), Align2::RIGHT_CENTER, format!("{used}% used"), semi(13.5), FG);
+                let track = rect(pos2(r.left() + 10., r.top() + 22.), r.width() - 20., 5.);
+                p.rect_filled(track, 3, Color32::from_white_alpha(22));
+                let fill = track.width() * (used.clamp(0, 100) as f32 / 100.) * motion::appear(ui.ctx(), Id::unique("quota_bar"), 0.5);
+                p.rect_filled(rect(track.min, fill, 5.), 3, BLUE);
+                p.text(pos2(r.left() + 10., r.top() + 40.), Align2::LEFT_CENTER, resets_in(&b), FontId::proportional(12.), SUB);
+            }
+            value_row(ui, "Extra usage balance", &dollars(b.overage_dollars));
+            ui.separator();
+            for (label, act) in [
+                ("Manage usage", AccountAction::ManageUsage),
+                ("Organization settings", AccountAction::OrgSettings),
+                ("Devin settings", AccountAction::DevinSettings),
+            ] {
+                if menu_row(ui, label) {
+                    action = Some(act);
+                }
+            }
+            ui.separator();
+            if menu_row(ui, "Switch account") {
+                action = Some(AccountAction::SwitchAccount);
+            }
+            if menu_row(ui, "Log out") {
+                action = Some(AccountAction::LogOut);
+            }
+        });
+        match action {
+            Some(AccountAction::ManageUsage) => self.open_tools(tools_view::ToolsTab::Account),
+            Some(AccountAction::OrgSettings) => self.open_settings(SettingsTab::Organization),
+            Some(AccountAction::DevinSettings) => self.open_settings(SettingsTab::Account),
+            Some(AccountAction::SwitchAccount) => self.switch_account(),
+            Some(AccountAction::LogOut) => self.log_out(),
+            None => {}
+        }
+    }
+
+    /// Shown whenever no Devin account is signed in.
+    pub fn login_screen(&mut self, ui: &mut Ui, area: Rect) {
+        self.art.background(ui, area);
+        ui.painter().rect_filled(area, 0, Color32::from_black_alpha(80));
+        let t = motion::appear(ui.ctx(), Id::unique("login_card"), 0.4);
+        let card = Rect::from_center_size(area.center() + vec2(0., (1. - t) * 18.), vec2(400., 348.));
+        let mut card_ui = ui.new_child(UiBuilder::new().id_salt("login_card").max_rect(area));
+        card_ui.multiply_opacity(t);
+        let ui = &mut card_ui;
+        self.art.panel(ui, card, 18);
+        let p = ui.painter().clone();
+        let cx = card.center().x;
+        art::devin_logo(&p, pos2(cx - 34., card.top() + 46.), FG);
+        p.text(pos2(cx - 18., card.top() + 46.), Align2::LEFT_CENTER, "Devin", semi(23.), FG);
+        p.text(pos2(cx, card.top() + 94.), Align2::CENTER_CENTER, "Sign in to Devin", semi(18.), FG);
+        let mut blurb = text::LayoutJob::simple(
+            "Use your Devin account to run local and cloud sessions, see usage and manage your organization.".into(),
+            FontId::proportional(13.),
+            FG2,
+            card.width() - 64.,
+        );
+        blurb.halign = Align::Center;
+        p.galley(pos2(cx, card.top() + 112.), p.layout_job(blurb), FG2);
+
+        let checking = matches!(self.auth, Auth::Checking(_));
+        let button = Rect::from_center_size(pos2(cx, card.top() + 196.), vec2(280., 38.));
+        let resp = ui
+            .interact(button, ui.scope_id().with("login_button"), Sense::click())
+            .on_hover_cursor(if checking { CursorIcon::Wait } else { CursorIcon::PointingHand });
+        let fill = Color32::from_gray(204).lerp_to_gamma(Color32::from_gray(232), motion::hover(ui.ctx(), &resp));
+        p.rect_filled(button, 19, if checking { Color32::from_gray(120) } else { fill });
+        p.text(button.center(), Align2::CENTER_CENTER, "Continue with Devin", semi(14.), Color32::from_gray(25));
+        if resp.clicked() && !checking {
+            self.login();
+        }
+
+        // Use the app without a Devin account: the built-in aicore agent and your own model API.
+        let own = "Use your own model instead (aicore)";
+        let own_w = text_width(ui, own, FontId::proportional(13.));
+        let own_r = Rect::from_center_size(pos2(cx, card.top() + 238.), vec2(own_w + 20., 26.));
+        if hit(ui, own_r, "login_aicore")
+            .on_hover_text("Chat and code with any Anthropic or OpenAI-compatible API, no Devin account needed")
+            .clicked()
+        {
+            self.prefs.aicore_only = true;
+            self.prefs.run_with_aicore = true;
+            self.aicore_mode = true;
+            self.save_prefs();
+            self.open_settings(SettingsTab::Harness);
+        }
+        p.text(own_r.center(), Align2::CENTER_CENTER, own, FontId::proportional(13.), PURPLE);
+
+        let status_y = card.top() + 276.;
+        match &self.auth {
+            Auth::Checking(_) => {
+                let message = if self.signing_in {
+                    "Finish signing in in your browser..."
+                } else {
+                    "Checking your Devin account..."
+                };
+                let w = text_width(ui, message, FontId::proportional(12.5)) + 22.;
+                let spin = Rect::from_center_size(pos2(cx - w / 2. + 7., status_y), vec2(14., 14.));
+                ui.put(spin, Spinner::new().size(14.).color(SUB));
+                p.text(pos2(cx - w / 2. + 22., status_y), Align2::LEFT_CENTER, message, FontId::proportional(12.5), SUB);
+            }
+            Auth::Failed(e) => {
+                text_fit(ui, pos2(card.left() + 32., status_y - 8.), e, 12.5, RED, card.width() - 64.);
+            }
+            _ => {}
+        }
+        let signup = "Create a Devin account";
+        let signup_w = text_width(ui, signup, FontId::proportional(12.5));
+        let signup_r = Rect::from_center_size(pos2(cx, card.bottom() - 30.), vec2(signup_w + 16., 24.));
+        if hit(ui, signup_r, "login_signup").clicked() {
+            cloud::open_url(&format!("{DEVIN_WEB}/signup"));
+        }
+        p.text(signup_r.center(), Align2::CENTER_CENTER, signup, FontId::proportional(12.5), BLUE);
+    }
+
+    pub fn settings_screen(&mut self, ui: &mut Ui, area: Rect) {
+        self.backdrop(ui, area);
+        let col_w = (area.width() - 64.).clamp(560., 980.);
+        let left = area.center().x - col_w / 2.;
+        let top = area.top() + 22.;
+        ui.painter().text(pos2(left, top + 14.), Align2::LEFT_CENTER, "Settings", semi(20.), FG);
+
+        // Tab list with a highlight that slides to the active tab.
+        let tabs = [
+            (SettingsTab::Account, '\u{e77b}', "Account"),
+            (SettingsTab::Organization, '\u{e902}', "Organization"),
+            (SettingsTab::Harness, '\u{e943}', "Harness"),
+            (SettingsTab::About, '\u{e897}', "About"),
+        ];
+        let nav_w = 190.;
+        let row_y = |i: usize| top + 50. + i as f32 * 36.;
+        let active = tabs.iter().position(|(tab, _, _)| *tab == self.settings_tab).unwrap_or(0);
+        let y = ui.ctx().animate_value_with_time(Id::unique("settings_tab_slide"), row_y(active), 0.2);
+        ui.painter().rect_filled(rect(pos2(left, y), nav_w, 32.), 8, Color32::from_white_alpha(18));
+        for (i, (tab, icon, label)) in tabs.into_iter().enumerate() {
+            let r = rect(pos2(left, row_y(i)), nav_w, 32.);
+            if hit(ui, r, label).clicked() {
+                self.settings_tab = tab;
+            }
+            let color = if tab == self.settings_tab { FG } else { FG2 };
+            art::glyph(ui.painter(), pos2(r.left() + 18., r.center().y), icon, 13., color);
+            ui.painter().text(pos2(r.left() + 36., r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.5), color);
+        }
+
+        let t = motion::appear(ui.ctx(), Id::unique(("settings_tab", self.settings_tab)), motion::OPEN);
+        let body_r = Rect::from_min_max(pos2(left + nav_w + 24., top + 50.), pos2(left + col_w, area.bottom() - 16.));
+        let mut body = child(ui, body_r.translate(vec2(0., (1. - t) * 10.)), "settings_body");
+        body.multiply_opacity(t);
+        ScrollArea::vertical().id_salt(self.settings_tab).show(&mut body, |ui| {
+            ui.set_width(ui.available_width());
+            match self.settings_tab {
+                SettingsTab::Account => self.settings_account(ui),
+                SettingsTab::Organization => self.settings_organization(ui),
+                SettingsTab::Harness => self.settings_harness(ui),
+                SettingsTab::About => self.settings_about(ui),
+            }
+        });
+    }
+
+    fn settings_account(&mut self, ui: &mut Ui) {
+        let (name, email) = self.user_identity();
+        let b = self.cloud.snap.billing.clone();
+        let plan = if b.plan_name.is_empty() { "Devin".to_string() } else { format!("{} plan", b.plan_name) };
+        section(ui, "Profile", |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(60., 60.), Sense::hover());
+                avatar(ui.painter(), r.center(), 27., &name);
+                ui.add_space(8.);
+                ui.vertical(|ui| {
+                    ui.add_space(4.);
+                    ui.label(RichText::new(&name).font(semi(17.)).color(FG));
+                    ui.label(RichText::new(&email).color(SUB));
+                    ui.label(RichText::new(&plan).color(BLUE));
+                });
+            });
+        });
+
+        let mut manage_usage = false;
+        section(ui, "Plan and usage", |ui| {
+            Grid::new("account_usage").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
+                kv(ui, "Plan", &plan);
+                if let Some((label, used)) = quota_used(&b) {
+                    kv(ui, label, &format!("{used}% used · {}", resets_in(&b)));
+                }
+                kv(ui, "Extra usage balance", &dollars(b.overage_dollars));
+                if let Some(used) = b.cycle_used {
+                    let spent = if b.cycle_in_dollars { dollars(used) } else { format!("{used:.2} ACUs") };
+                    kv(ui, "This billing cycle", &format!("{spent} · Resets {}", b.cycle_resets));
+                }
+            });
+            ui.add_space(8.);
+            manage_usage = ui.button("Manage usage").clicked();
+        });
+        if manage_usage {
+            self.open_tools(tools_view::ToolsTab::Account);
+        }
+
+        let cli = match &self.auth {
+            Auth::Ready(info) => format!("{} · {}", info.email, if info.tier.is_empty() { &info.plan } else { &info.tier }),
+            _ => "Not signed in".into(),
+        };
+        let github = if self.github.login.is_empty() {
+            "Not connected. Sign in to GitHub with Git to show your PRs.".to_string()
+        } else {
+            format!("{} (from Git Credential Manager)", self.github.login)
+        };
+        let org = if b.org_name.is_empty() { "Not connected".to_string() } else { b.org_name.clone() };
+        section(ui, "Connected accounts", |ui| {
+            Grid::new("account_links").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
+                kv(ui, "Devin agent", &cli);
+                kv(ui, "Devin Cloud", &org);
+                kv(ui, "GitHub", &github);
+            });
+        });
+
+        let (mut switch, mut log_out) = (false, false);
+        section(ui, "Sign-in", |ui| {
+            ui.label(RichText::new("Switch to another Devin account or sign out of this one.").color(SUB));
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                switch = ui.button("Switch account").clicked();
+                log_out = ui.button("Log out").clicked();
+                if ui.button("Manage account on devin.ai").clicked() {
+                    cloud::open_url(&format!("{DEVIN_WEB}/settings/general"));
+                }
+            });
+        });
+        if switch {
+            self.switch_account();
+        } else if log_out {
+            self.log_out();
+        }
+    }
+
+    fn settings_organization(&mut self, ui: &mut Ui) {
+        let snap = &self.cloud.snap;
+        let current = snap.billing.org_id.clone();
+        let orgs = snap.orgs.clone();
+        let members = snap.members.clone();
+        let mut pick = None;
+        section(ui, "Organizations", |ui| {
+            if orgs.is_empty() {
+                ui.label(RichText::new("Not connected to Devin Cloud.").color(SUB));
+            }
+            for org in &orgs {
+                let (r, resp) = hover_row(ui, 42.);
+                let selected = org.org_id == current;
+                let dot = pos2(r.left() + 16., r.center().y);
+                ui.painter().circle_stroke(dot, 6., Stroke::new(1.4, if selected { BLUE } else { SUB }));
+                if selected {
+                    ui.painter().circle_filled(dot, 3.5, BLUE);
+                }
+                text_fit(ui, pos2(r.left() + 34., r.top() + 5.), &org.name, 13.5, FG, r.width() - 44.);
+                let detail = format!(
+                    "{}{}",
+                    count_label(org.member_count, "member", "members"),
+                    if org.is_primary { " · primary" } else { "" }
+                );
+                text_fit(ui, pos2(r.left() + 34., r.top() + 23.), &detail, 12., SUB, r.width() - 44.);
+                if resp.clicked() && !selected {
+                    pick = Some(org.org_id.clone());
+                }
+            }
+        });
+        if let Some(org_id) = pick {
+            self.prefs.org_id = org_id.clone();
+            self.save_prefs();
+            self.cloud.org_pref = org_id;
+            self.cloud.refresh(self.ctx.clone());
+            self.notice = "Switching organization...".into();
+        }
+
+        section(ui, &format!("Members ({})", members.len()), |ui| {
+            if members.is_empty() {
+                ui.label(RichText::new("No members loaded yet.").color(SUB));
+            }
+            for member in &members {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+                avatar(ui.painter(), pos2(r.left() + 16., r.center().y), 13., &member.name);
+                let role = [member.roles.join(", "), member.seat_type.replace('_', " ")]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let role_w = text_width(ui, &role, FontId::proportional(12.)).min(220.);
+                text_fit(ui, pos2(r.left() + 38., r.top() + 5.), &member.name, 13.5, FG, r.width() - role_w - 60.);
+                text_fit(ui, pos2(r.left() + 38., r.top() + 23.), &member.email, 12., SUB, r.width() - role_w - 60.);
+                text_fit(ui, pos2(r.right() - role_w - 4., r.center().y - 8.), &role, 12., FG2, role_w + 2.);
+            }
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                if ui.button("Invite members").clicked() {
+                    cloud::open_url(&format!("{DEVIN_WEB}/settings/members"));
+                }
+                if ui.button("Organization settings on devin.ai").clicked() {
+                    cloud::open_url(&format!("{DEVIN_WEB}/settings/organizations"));
+                }
+            });
+        });
+    }
+
+    fn settings_harness(&mut self, ui: &mut Ui) {
+        let status = if self.hub.ready {
+            "Connected".to_string()
+        } else if !self.hub.last_error.is_empty() {
+            self.hub.last_error.clone()
+        } else {
+            "Starting...".to_string()
+        };
+        let version = if self.hub.agent_version.is_empty() { "unknown".to_string() } else { self.hub.agent_version.clone() };
+        let mut restart = false;
+        section(ui, "Devin agent", |ui| {
+            Grid::new("harness_agent").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
+                kv(ui, "Agent", "Devin (Agent Client Protocol)");
+                kv(ui, "Version", &version);
+                kv(ui, "Status", &status);
+                kv(ui, "Binary", &agent::devin_binary().display().to_string());
+                kv(ui, "MCP servers", &self.hub.mcp_servers.len().to_string());
+            });
+            ui.add_space(8.);
+            restart = ui.button("Restart agent").clicked();
+        });
+        if restart {
+            if self.chat.waiting {
+                self.notice = "Stop Devin before restarting the agent.".into();
+            } else {
+                self.hub.start(self.ctx.clone(), &self.folder);
+            }
+        }
+
+        self.settings_aicore(ui);
+
+        let folder = self.folder.display().to_string();
+        let recent: Vec<PathBuf> = self.prefs.recent_folders.iter().filter(|f| **f != self.folder).cloned().collect();
+        let (mut change, mut open_recent) = (false, None);
+        section(ui, "Workspace", |ui| {
+            ui.label(RichText::new(&folder).color(FG));
+            ui.add_space(6.);
+            change = ui.button("Change folder...").clicked();
+            if !recent.is_empty() {
+                ui.add_space(8.);
+                ui.label(RichText::new("Recent folders").color(SUB));
+                for dir in &recent {
+                    let (r, resp) = hover_row(ui, 28.);
+                    art::glyph(ui.painter(), pos2(r.left() + 14., r.center().y), '\u{e8b7}', 12., FG2);
+                    text_fit(ui, pos2(r.left() + 30., r.top() + 6.), &dir.display().to_string(), 13., FG2, r.width() - 40.);
+                    if resp.clicked() {
+                        open_recent = Some(dir.clone());
+                    }
+                }
+            }
+        });
+        if change {
+            self.pick_folder();
+        } else if let Some(dir) = open_recent {
+            if self.chat.waiting {
+                self.notice = "Stop Devin before switching projects.".into();
+            } else {
+                if self.chatting {
+                    self.open_new();
+                }
+                self.set_folder(dir);
+            }
+        }
+
+        let modes = self.hub.modes.clone();
+        let models = self.hub.acp_models.clone();
+        let mut changed = false;
+        section(ui, "Defaults for new sessions", |ui| {
+            Grid::new("harness_defaults").num_columns(2).spacing([28., 10.]).show(ui, |ui| {
+                ui.label(RichText::new("Run new sessions").color(SUB));
+                ui.horizontal(|ui| {
+                    let current = (self.cloud_mode && !self.aicore_mode, self.aicore_mode);
+                    let mut pick = current;
+                    for (label, value) in [("Locally", (false, false)), ("In Devin Cloud", (true, false)), ("With aicore", (false, true))] {
+                        if ui.selectable_label(current == value, label).clicked() {
+                            pick = value;
+                        }
+                    }
+                    if pick != current {
+                        (self.cloud_mode, self.aicore_mode) = pick;
+                        self.prefs.run_with_aicore = self.aicore_mode;
+                        changed = true;
+                    }
+                });
+                ui.end_row();
+                let name_of = |list: &[agent::ConfigChoice], value: &str| {
+                    list.iter().find(|c| c.value == value).map(|c| c.name.clone()).unwrap_or_else(|| {
+                        if value.is_empty() { "Agent default".into() } else { value.to_string() }
+                    })
+                };
+                ui.label(RichText::new("Mode").color(SUB));
+                ComboBox::from_id_salt("default_mode")
+                    .selected_text(name_of(&modes, &self.prefs.mode))
+                    .width(240.)
+                    .show_ui(ui, |ui| {
+                        for m in &modes {
+                            changed |= ui.selectable_value(&mut self.prefs.mode, m.value.clone(), &m.name).changed();
+                        }
+                    });
+                ui.end_row();
+                ui.label(RichText::new("Model").color(SUB));
+                ComboBox::from_id_salt("default_model")
+                    .selected_text(name_of(&models, &self.prefs.model))
+                    .width(240.)
+                    .show_ui(ui, |ui| {
+                        ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                            for m in &models {
+                                changed |= ui.selectable_value(&mut self.prefs.model, m.value.clone(), &m.name).changed();
+                            }
+                        });
+                    });
+                ui.end_row();
+            });
+        });
+        if changed {
+            self.prefs.run_in_cloud = self.cloud_mode;
+            self.save_prefs();
+        }
+
+        let mut open = None;
+        section(ui, "Tools", |ui| {
+            ui.horizontal(|ui| {
+                for (label, tab) in [
+                    ("MCP servers", tools_view::ToolsTab::Mcp),
+                    ("Models", tools_view::ToolsTab::Models),
+                    ("Rules & skills", tools_view::ToolsTab::RulesSkills),
+                ] {
+                    if ui.button(label).clicked() {
+                        open = Some(tab);
+                    }
+                }
+            });
+        });
+        if let Some(tab) = open {
+            self.open_tools(tab);
+        }
+    }
+
+    /// Provider, endpoint, model and tools for the built-in aicore agent.
+    fn settings_aicore(&mut self, ui: &mut Ui) {
+        let before = self.prefs.aicore.clone();
+        let mut test = false;
+        section(ui, "aicore · your own model", |ui| {
+            ui.label(
+                RichText::new(
+                    "aicore is the built-in agent core: it streams from any Anthropic or OpenAI-compatible API, \
+                     runs workspace tools with your approval and loads MCP servers. Keys are read from environment \
+                     variables only and never saved.",
+                )
+                .size(12.5)
+                .color(SUB),
+            );
+            ui.add_space(8.);
+            let a = &mut self.prefs.aicore;
+            Grid::new("aicore_grid").num_columns(2).spacing([28., 10.]).show(ui, |ui| {
+                ui.label(RichText::new("API").color(SUB));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut a.provider, "anthropic".to_string(), "Anthropic Messages");
+                    ui.selectable_value(&mut a.provider, "openai".to_string(), "OpenAI-compatible");
+                });
+                ui.end_row();
+
+                let resolved = a.provider_config().base_url;
+                ui.label(RichText::new("Base URL").color(SUB));
+                ui.add(TextEdit::singleline(&mut a.base_url).desired_width(320.).hint_text(&resolved));
+                ui.end_row();
+
+                ui.label(RichText::new("API key variable").color(SUB));
+                ui.vertical(|ui| {
+                    ui.add(TextEdit::singleline(&mut a.api_key_env).desired_width(320.).hint_text("default: AICORE_API_KEY, then the provider's usual one"));
+                    ui.label(RichText::new(format!("Key: {}", a.key_status())).size(12.).color(SUB));
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Model").color(SUB));
+                ui.horizontal(|ui| {
+                    let hint = aicore::provider::default_model(a.kind());
+                    ui.add(TextEdit::singleline(&mut a.model).desired_width(240.).hint_text(hint));
+                    if !self.model_probe.models.is_empty() {
+                        ComboBox::from_id_salt("aicore_model_pick").selected_text("Pick").width(70.).show_ui(ui, |ui| {
+                            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                                for m in &self.model_probe.models {
+                                    if ui.selectable_label(a.model == *m, m).clicked() {
+                                        a.model = m.clone();
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Also in picker").color(SUB));
+                let mut extra = a.models.join(", ");
+                if ui.add(TextEdit::singleline(&mut extra).desired_width(320.).hint_text("comma-separated model ids")).changed() {
+                    a.models = extra.split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect();
+                }
+                ui.end_row();
+
+                ui.label(RichText::new("Mode").color(SUB));
+                ComboBox::from_id_salt("aicore_mode")
+                    .selected_text(a.effective_mode().label())
+                    .width(240.)
+                    .show_ui(ui, |ui| {
+                        for m in aicore::PermissionMode::ALL {
+                            ui.selectable_value(&mut a.mode, m.id().to_string(), m.label()).on_hover_text(m.description());
+                        }
+                    });
+                ui.end_row();
+
+                ui.label(RichText::new("MCP servers").color(SUB));
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut a.claude_desktop_mcp, "Load servers from Claude Desktop's config");
+                    ui.add(TextEdit::singleline(&mut a.mcp_config).desired_width(320.).hint_text("or a JSON file with an mcpServers object"));
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Max output tokens").color(SUB));
+                ui.add(DragValue::new(&mut a.max_tokens).range(256..=128_000).speed(256));
+                ui.end_row();
+            });
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                test = ui.add_enabled(!self.model_probe.busy(), Button::new("Test connection")).clicked();
+                if self.model_probe.busy() {
+                    ui.spinner();
+                }
+                if !self.model_probe.status.is_empty() {
+                    let failed = self.model_probe.status.starts_with("Failed");
+                    ui.label(RichText::new(&self.model_probe.status).size(12.5).color(if failed { RED } else { SUB }));
+                }
+            });
+        });
+        if test {
+            let prefs = self.prefs.aicore.clone();
+            self.model_probe.start(self.ctx.clone(), &prefs);
+        }
+        if self.prefs.aicore != before {
+            self.save_prefs();
+        }
+    }
+
+    fn settings_about(&mut self, ui: &mut Ui) {
+        let desktop = local().join("Programs/Devin/Devin.exe");
+        section(ui, "Devin Rust", |ui| {
+            Grid::new("about_paths").num_columns(2).spacing([28., 8.]).show(ui, |ui| {
+                kv(ui, "Version", env!("CARGO_PKG_VERSION"));
+                kv(ui, "Devin agent", &agent::devin_binary().display().to_string());
+                kv(ui, "Devin desktop app", &desktop.display().to_string());
+                kv(ui, "Data folder", &local().join("DevinRust").display().to_string());
+            });
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                if ui.button("Open Devin desktop app").clicked() {
+                    self.notice = match Command::new(&desktop).spawn() {
+                        Ok(_) => "Opening the Devin desktop app".into(),
+                        Err(e) => format!("Could not open the Devin desktop app: {e}"),
+                    };
+                }
+                if ui.button("Devin docs").clicked() {
+                    cloud::open_url("https://docs.devin.ai");
+                }
+                if ui.button("Devin on the web").clicked() {
+                    cloud::open_url(DEVIN_WEB);
+                }
+            });
+        });
+    }
+}

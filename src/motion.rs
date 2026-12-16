@@ -1,0 +1,61 @@
+//! Shared animation helpers: everything that opens, appears or reacts to hover goes through here.
+use eframe::egui::{emath::TSTransform, emath::easing, *};
+
+/// Length of open, appear and screen transitions in seconds.
+pub const OPEN: f32 = 0.22;
+
+/// Eased 0..1 progress `elapsed` seconds into an animation lasting `seconds`, repainting until done.
+pub fn progress(ctx: &Context, elapsed: f64, seconds: f32) -> f32 {
+    let t = (elapsed as f32 / seconds).clamp(0., 1.);
+    if t < 1. {
+        ctx.request_repaint();
+    }
+    easing::cubic_out(t)
+}
+
+/// Eased 0..1 progress since `id` was first drawn. It restarts whenever `id` skips a frame,
+/// so popups, rows and messages animate in each time they show up.
+pub fn appear(ctx: &Context, id: Id, seconds: f32) -> f32 {
+    appear_after(ctx, id, 0., seconds)
+}
+
+/// Like [`appear`], but waits `delay` seconds first so lists can cascade in.
+pub fn appear_after(ctx: &Context, id: Id, delay: f32, seconds: f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let frame = ctx.cumulative_frame_nr();
+    let started = ctx.data_mut(|d| {
+        let (started, last_frame) = d.get_temp_mut_or_insert_with(id, || (now, frame));
+        if *last_frame + 1 < frame {
+            *started = now;
+        }
+        *last_frame = frame;
+        *started
+    });
+    progress(ctx, now - started - delay as f64, seconds)
+}
+
+/// Smooth 0..1 hover amount for a widget response.
+pub fn hover(ctx: &Context, resp: &Response) -> f32 {
+    ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12)
+}
+
+/// White overlay whose alpha follows the hover animation.
+pub fn hover_fill(ctx: &Context, resp: &Response, alpha: u8) -> Color32 {
+    Color32::from_white_alpha((hover(ctx, resp) * alpha as f32) as u8)
+}
+
+/// Dropdown menu that fades, drops and grows into place each time it opens.
+pub fn menu<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    Popup::menu(anchor)
+        .width(width)
+        .show(|ui| {
+            let t = appear(ui.ctx(), ui.scope_id().with("menu_open"), 0.18);
+            let scale = 0.94 + 0.06 * t;
+            let origin = ui.max_rect().center_top().to_vec2();
+            let offset = origin * (1. - scale) + vec2(0., -8. * (1. - t));
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::new(offset, scale));
+            ui.multiply_opacity(t);
+            add(ui)
+        })
+        .map(|shown| shown.inner)
+}

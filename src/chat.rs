@@ -1,0 +1,1329 @@
+use super::*;
+use agent::{Auth, Chat, ChatItem, Transport};
+use serde_json::json;
+
+/// Light markdown for reply text: headings, bullets, **bold** and `code`.
+fn markdown_job(text: &str) -> text::LayoutJob {
+    let mut job = text::LayoutJob::default();
+    let body = FontId::proportional(14.);
+    for (i, raw) in text.lines().enumerate() {
+        if i > 0 {
+            job.append("\n", 0., TextFormat::simple(body.clone(), FG));
+        }
+        let trimmed = raw.trim_start();
+        let indent = (raw.len() - trimmed.len()) as f32 * 4.;
+        let heading = trimmed.starts_with('#');
+        let mut line = trimmed.trim_start_matches('#').trim_start();
+        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            job.append("\u{2022}  ", indent, TextFormat::simple(body.clone(), FG2));
+            line = item;
+        }
+        for (ci, part) in line.split('`').enumerate() {
+            if ci % 2 == 1 {
+                let code = TextFormat {
+                    font_id: FontId::monospace(12.5),
+                    color: FG,
+                    background: Color32::from_white_alpha(14),
+                    ..Default::default()
+                };
+                job.append(part, 0., code);
+                continue;
+            }
+            for (bi, piece) in part.split("**").enumerate() {
+                let font = if heading {
+                    semi(16.)
+                } else if bi % 2 == 1 {
+                    semi(14.)
+                } else {
+                    body.clone()
+                };
+                job.append(piece, 0., TextFormat::simple(font, FG));
+            }
+        }
+    }
+    job
+}
+
+fn render_assistant_body(ui: &mut Ui, body: &str) {
+    let mut in_code = false;
+    let mut text_buf = String::new();
+    let mut code_buf = String::new();
+    let mut code_lang = String::new();
+
+    let flush_text = |ui: &mut Ui, buf: &mut String| {
+        let trimmed = buf.trim();
+        if !trimmed.is_empty() {
+            ui.add(Label::new(markdown_job(trimmed)).wrap().selectable(true));
+            ui.add_space(6.);
+        }
+        buf.clear();
+    };
+
+    let flush_code = |ui: &mut Ui, lang: &mut String, buf: &mut String| {
+        let code = buf.trim_end_matches('\n').to_string();
+        if !code.is_empty() {
+            Frame::new()
+                .fill(Color32::from_black_alpha(110))
+                .stroke(Stroke::new(1., Color32::from_white_alpha(12)))
+                .corner_radius(8)
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if lang.is_empty() { "code" } else { lang.as_str() })
+                                .color(SUB)
+                                .size(11.5),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Copy").clicked() {
+                                ui.ctx().copy_text(code.clone());
+                            }
+                        });
+                    });
+                    ui.add_space(2.);
+                    ui.add(
+                        Label::new(RichText::new(&code).monospace().size(12.5).color(FG))
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+            ui.add_space(8.);
+        }
+        buf.clear();
+        lang.clear();
+    };
+
+    for line in body.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("```") {
+            if in_code {
+                flush_code(ui, &mut code_lang, &mut code_buf);
+                in_code = false;
+            } else {
+                flush_text(ui, &mut text_buf);
+                code_lang = rest.trim().to_string();
+                in_code = true;
+            }
+        } else if in_code {
+            code_buf.push_str(line);
+            code_buf.push('\n');
+        } else {
+            text_buf.push_str(line);
+            text_buf.push('\n');
+        }
+    }
+    if in_code {
+        flush_code(ui, &mut code_lang, &mut code_buf);
+    } else {
+        flush_text(ui, &mut text_buf);
+    }
+}
+
+/// Chevron direction that turns smoothly from right (closed) to down (open).
+fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("chevron"), open, 0.15);
+    let angle = t * std::f32::consts::FRAC_PI_2;
+    vec2(angle.cos(), angle.sin())
+}
+
+fn diff_color(line: &str) -> Color32 {
+    if line.starts_with('+') && !line.starts_with("+++") {
+        Color32::from_rgb(100, 214, 140)
+    } else if line.starts_with('-') && !line.starts_with("---") {
+        Color32::from_rgb(240, 120, 115)
+    } else {
+        FG2
+    }
+}
+
+impl App {
+    pub fn login(&mut self) {
+        if !matches!(self.auth, Auth::Checking(_)) {
+            self.signing_in = true;
+            self.auth = Auth::check(self.ctx.clone(), true);
+        }
+    }
+
+    pub fn connect_session(
+        &mut self,
+        session_id: Option<String>,
+        title: String,
+        pending: String,
+        attachments: Vec<(String, String)>,
+    ) {
+        let model = self.active_model();
+        let model_opt = if session_id.is_none() && !model.is_empty() {
+            Some(model.as_str())
+        } else {
+            None
+        };
+        match Transport::start(self.ctx.clone(), &self.folder, model_opt) {
+            Ok(transport) => {
+                self.transport = Some(transport);
+                self.chat = Chat::new(
+                    session_id,
+                    title,
+                    false,
+                    pending,
+                    attachments,
+                    self.active_mode(),
+                    model,
+                );
+                self.notice.clear();
+                self.chatting = true;
+                self.renaming = false;
+                self.draft.clear();
+            }
+            Err(e) => self.notice = format!("Could not start Devin: {e}"),
+        }
+    }
+
+    pub fn connect_cloud_session(
+        &mut self,
+        session_id: Option<String>,
+        title: String,
+        pending: String,
+        attachments: Vec<(String, String)>,
+    ) {
+        let org_id = self.cloud.snap.billing.org_id.clone();
+        self.transport = Some(Transport::connect_cloud(self.ctx.clone(), org_id));
+        self.chat = Chat::new(
+            session_id,
+            title,
+            true,
+            pending,
+            attachments,
+            self.active_mode(),
+            self.active_model(),
+        );
+        self.notice.clear();
+        self.chatting = true;
+        self.renaming = false;
+        self.draft.clear();
+    }
+
+    /// Starts (or with `session_id`, reloads) a conversation with the in-process aicore agent.
+    pub fn connect_aicore_session(
+        &mut self,
+        session_id: Option<String>,
+        title: String,
+        pending: String,
+        attachments: Vec<(String, String)>,
+    ) {
+        let prefs = self.prefs.aicore.clone();
+        self.transport = Some(Transport::aicore(self.ctx.clone(), prefs.agent_config()));
+        self.chat = Chat::new(
+            session_id,
+            title,
+            false,
+            pending,
+            attachments,
+            prefs.effective_mode().id().to_string(),
+            prefs.effective_model(),
+        );
+        self.chat.is_aicore = true;
+        self.notice.clear();
+        self.chatting = true;
+        self.renaming = false;
+        self.draft.clear();
+    }
+
+    pub fn open_aicore(&mut self, id: String, cwd: PathBuf, title: String) {
+        if self.chat.waiting {
+            self.notice = "Stop the agent before switching sessions.".into();
+            return;
+        }
+        if !cwd.as_os_str().is_empty() && cwd.is_dir() {
+            self.set_folder(cwd);
+        }
+        self.selected = Some(Selection::Aicore(id.clone()));
+        if self.view == View::Tools || self.view == View::Editor {
+            self.goto_view(View::Sessions);
+        }
+        self.connect_aicore_session(Some(id), title, String::new(), Vec::new());
+    }
+
+    pub fn refresh_aicore_sessions(&mut self) {
+        self.aicore_sessions = byom::saved_sessions();
+    }
+
+    /// Remember a mode picked in a composer, for the backend it applies to.
+    pub fn remember_mode(&mut self, mode: String, aicore: bool) {
+        if aicore {
+            self.prefs.aicore.mode = mode;
+        } else {
+            self.prefs.mode = mode;
+        }
+        self.save_prefs();
+    }
+
+    pub fn remember_model(&mut self, model: String, aicore: bool) {
+        if aicore {
+            self.prefs.aicore.model = model;
+        } else {
+            self.prefs.model = model;
+        }
+        self.save_prefs();
+    }
+
+    fn disconnect(&mut self, error: String) {
+        self.transport = None;
+        self.end_call();
+        self.chat.connected = false;
+        self.chat.waiting = false;
+        self.chat.permissions.clear();
+        self.chat.items.push(ChatItem::Notice(error));
+        if self.view == View::Editor {
+            self.view = View::Sessions;
+        }
+    }
+
+    pub fn poll_background(&mut self) {
+        if self.auth.poll() {
+            self.signing_in = false;
+            match &self.auth {
+                Auth::Ready(_) => {
+                    self.notice.clear();
+                    if !self.hub.ready && !self.hub.loading {
+                        self.hub.start(self.ctx.clone(), &self.folder);
+                    }
+                    if self.catalog.models.is_empty() && !self.catalog.loading {
+                        self.catalog.fetch(self.ctx.clone());
+                    }
+                    if !self.cloud.snap.connected && !self.cloud.loading {
+                        self.cloud.refresh(self.ctx.clone());
+                    }
+                }
+                // The sign-in screen shows failures and the signed-out state itself.
+                _ => {}
+            }
+        }
+        if let Some(toast) = self.hub.poll() {
+            self.notice = toast;
+        }
+        if let Some(ev) = self.cloud.poll() {
+            match ev {
+                cloud::CloudEvent::Archived(Ok(id)) => {
+                    self.notice = format!("Archived Cloud session {id}");
+                    self.chatting = false;
+                    self.transport = None;
+                    self.selected = None;
+                }
+                cloud::CloudEvent::Archived(Err(e)) => {
+                    self.notice = format!("Archive failed: {e}");
+                }
+                cloud::CloudEvent::Snapshot(_) => {}
+            }
+        }
+        self.catalog.poll();
+        self.model_probe.poll();
+        self.git.poll();
+        self.github.poll();
+        // Load GitHub PRs once the local sessions (and their repos) are known, then every few minutes.
+        if self.github.stale() && !self.hub.loading {
+            self.refresh_github();
+        }
+        self.terminal.poll();
+
+        while let Some(event) = self
+            .transport
+            .as_ref()
+            .and_then(|t| t.events.try_recv().ok())
+        {
+            let before = self.chat.connected;
+            let waiting = self.chat.waiting;
+            let replies = match event.and_then(|msg| self.chat.handle(msg, &self.folder)) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.disconnect(e.to_string());
+                    break;
+                }
+            };
+            if !before
+                && self.chat.connected
+                && let Some(sid) = self.chat.id.clone()
+            {
+                if self.chat.is_aicore {
+                    self.selected = Some(Selection::Aicore(sid));
+                } else if self.chat.is_cloud {
+                    self.selected = Some(Selection::Cloud(sid));
+                    self.cloud.refresh(self.ctx.clone());
+                } else {
+                    if let Some(Selection::Draft(i)) = self.selected
+                        && i < self.sessions.len()
+                        && self.sessions[i].agent_id.is_none()
+                    {
+                        let mut items = self.sessions.clone();
+                        items[i].agent_id = Some(sid.clone());
+                        let _ = self.persist(items);
+                    }
+                    self.selected = Some(Selection::Remote(sid));
+                    self.hub.refresh_sessions();
+                }
+            }
+            if let Some(t) = &self.transport {
+                for r in replies {
+                    t.send(r);
+                }
+            }
+            if waiting && !self.chat.waiting {
+                if self
+                    .call
+                    .as_ref()
+                    .is_some_and(|c| c.kind == voice::CallKind::Local && !c.is_deafened())
+                    && let Some(ChatItem::Assistant(body)) = self
+                        .chat
+                        .items
+                        .iter()
+                        .rev()
+                        .find(|item| matches!(item, ChatItem::Assistant(_)))
+                {
+                    let spoken = voice::speakable(body);
+                    self.speaker.speak(&spoken);
+                }
+                if self.chat.is_aicore {
+                    self.editor.refresh();
+                    self.git.refresh(self.ctx.clone(), &self.folder);
+                    self.refresh_aicore_sessions();
+                } else if self.chat.is_cloud {
+                    self.cloud.refresh(self.ctx.clone());
+                } else {
+                    self.editor.refresh();
+                    self.git.refresh(self.ctx.clone(), &self.folder);
+                    self.hub.refresh_sessions();
+                }
+            }
+            if !self.chat.permissions.is_empty() && self.view == View::Editor {
+                self.view = View::Sessions;
+            }
+        }
+        self.poll_call();
+    }
+
+    /// Starts a requested call once the session is ready, and feeds local speech to Devin.
+    fn poll_call(&mut self) {
+        if !self.chatting {
+            self.call = None;
+            self.want_call = false;
+        }
+        if self.want_call && self.chat.connected && self.transport.is_some() {
+            self.want_call = false;
+            self.call = Some(match (self.chat.is_cloud, self.chat.id.clone()) {
+                (true, Some(id)) => voice::Call::cloud(self.ctx.clone(), id, self.cloud.snap.billing.org_id.clone()),
+                _ => voice::Call::local(self.ctx.clone()),
+            });
+        }
+        let Some(call) = &mut self.call else {
+            return;
+        };
+        // Local calls ignore what the mic hears while Devin's reply is playing, so it never answers itself.
+        let speaking = self.speaker.speaking();
+        call.poll(speaking);
+        if speaking && call.is_deafened() {
+            self.speaker.stop();
+        }
+        if let Some(reason) = call.ended.take() {
+            self.call = None;
+            self.speaker.stop();
+            if let Some(reason) = reason {
+                self.chat.items.push(ChatItem::Notice(reason));
+            }
+        } else if !call.heard.is_empty() && self.chat.connected && !self.chat.waiting && !speaking {
+            let request = self.chat.prompt(std::mem::take(&mut call.heard), &[]);
+            if let Some(t) = &self.transport {
+                t.send(request);
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        if self.chat.stopped || !self.chat.connected {
+            self.disconnect("Stopped by you.".into());
+        } else if let Some(t) = &self.transport {
+            self.chat.stopped = true;
+            while !self.chat.permissions.is_empty() {
+                t.send(self.chat.answer(None))
+            }
+            t.send(json!({ "method": "session/cancel", "params": { "sessionId": self.chat.id } }));
+        }
+    }
+
+
+    fn chat_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+        let p = ui.painter().clone();
+        let x = area.left() + 24.;
+        let title_y = area.top() + 22.;
+        let title_text = if self.chat.title.is_empty() {
+            self.chat
+                .id
+                .clone()
+                .unwrap_or_else(|| "New session".into())
+        } else {
+            self.chat.title.clone()
+        };
+        let mut title_x = x;
+        if self.chat.is_cloud {
+            art::glyph(&p, pos2(x + 7., title_y), '\u{e774}', 13., BLUE);
+            title_x += 20.;
+        }
+
+        // Action icons in a pill on the right.
+        let mut actions: Vec<(char, &str, u8)> = Vec::new();
+        if self.chat.is_cloud && !self.chat.web_url.is_empty() {
+            actions.push(('\u{e8a7}', "Open in Devin web", 0));
+        }
+        if self.chat.id.is_some() && !self.chat.is_aicore {
+            actions.push(('\u{e70f}', "Rename", 1));
+        }
+        let selection = self.selected.clone().filter(|_| !self.chat.waiting);
+        if let Some(sel) = &selection {
+            actions.push((
+                if self.is_done(sel) { '\u{e7a7}' } else { '\u{e930}' },
+                if self.is_done(sel) { "Reopen" } else { "Mark done" },
+                2,
+            ));
+            actions.push((
+                '\u{e74d}',
+                if self.chat.is_cloud { "Archive" } else { "Delete" },
+                3,
+            ));
+        }
+        actions.push((
+            '\u{e8c8}',
+            if self.view == View::Split { "Close editor" } else { "Split editor" },
+            4,
+        ));
+        let pill_w = actions.len() as f32 * 30. + 4.;
+        let actions_r = rect(pos2(area.right() - 20. - pill_w, area.top() + 14.), pill_w, 30.);
+        pill(ui, actions_r);
+        let mut clicked = None;
+        for (i, (icon, tip, action)) in actions.iter().enumerate() {
+            let r = Rect::from_center_size(
+                pos2(actions_r.left() + 17. + i as f32 * 30., actions_r.center().y),
+                vec2(28., 26.),
+            );
+            if hit(ui, r, &format!("chat_action_{action}")).on_hover_text(*tip).clicked() {
+                clicked = Some(*action);
+            }
+            art::glyph(&p, r.center(), *icon, 12.5, FG2);
+        }
+        match clicked {
+            Some(0) => cloud::open_url(&self.chat.web_url),
+            Some(1) => {
+                self.rename_buf = title_text.clone();
+                self.renaming = true;
+            }
+            Some(2) => {
+                if let Some(sel) = selection.clone() {
+                    self.toggle_done(sel);
+                }
+            }
+            Some(3) => {
+                if let Some(sel) = selection.clone() {
+                    self.delete_session(sel);
+                }
+            }
+            Some(4) => {
+                let next = if self.view == View::Split { View::Sessions } else { View::Split };
+                self.goto_view(next);
+            }
+            _ => {}
+        }
+
+        let title_max = actions_r.left() - 16. - title_x;
+        if self.renaming {
+            let edit_r = rect(pos2(title_x - 6., title_y - 14.), title_max.min(380.), 28.);
+            pill(ui, edit_r);
+            let resp = ui.place(
+                edit_r.shrink2(vec2(10., 4.)),
+                TextEdit::singleline(&mut self.rename_buf)
+                    .frame(Frame::NONE)
+                    .font(FontId::proportional(14.)),
+            );
+            let save_r = rect(pos2(edit_r.right() + 6., edit_r.top()), 52., 28.);
+            let cancel_r = rect(pos2(save_r.right() + 4., edit_r.top()), 60., 28.);
+            let save = ui.place(save_r, Button::new("Save")).clicked()
+                || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+            let cancel = ui.place(cancel_r, Button::new("Cancel")).clicked()
+                || ui.input(|i| i.key_pressed(Key::Escape));
+            if save {
+                let new_title = self.rename_buf.trim().to_string();
+                if !new_title.is_empty()
+                    && let Some(sid) = &self.chat.id
+                {
+                    self.chat.title = new_title.clone();
+                    if self.chat.is_cloud {
+                        if let Some(t) = &self.transport {
+                            t.send(json!({
+                                "id": 999,
+                                "method": "_cognition.ai/session/rename",
+                                "params": { "sessionId": sid, "title": new_title }
+                            }));
+                        }
+                    } else {
+                        self.hub.rename_session(sid, &new_title);
+                    }
+                }
+                self.renaming = false;
+            } else if cancel {
+                self.renaming = false;
+            }
+        } else {
+            let title_r = text_fit_font(ui, pos2(title_x, title_y - 11.), &title_text, semi(15.), FG, title_max);
+            ui.interact(title_r, ui.scope_id().with("chat_title"), Sense::hover())
+                .on_hover_text(&title_text);
+        }
+
+        let (status, color) = if self.chat.is_cloud {
+            match (&self.chat.reconnecting, self.chat.connected) {
+                (Some(rc), _) => (rc.clone(), AMBER),
+                (None, true) => ("Devin Cloud · live".to_string(), GREEN),
+                (None, false) => ("Devin Cloud · connecting...".to_string(), BLUE),
+            }
+        } else {
+            let place = if self.chat.is_aicore {
+                let model = if self.chat.current_model.is_empty() { self.chat.desired_model.clone() } else { self.chat.current_model.clone() };
+                format!("aicore · {model} · {}", self.folder.display())
+            } else {
+                self.folder.display().to_string()
+            };
+            let color = if self.transport.is_none() {
+                SUB
+            } else if self.chat.connected {
+                GREEN
+            } else {
+                BLUE
+            };
+            (place, color)
+        };
+        let status_y = title_y + 20.;
+        p.circle_filled(pos2(x + 3., status_y), 3., color);
+        text_fit(ui, pos2(x + 13., status_y - 8.), &status, 12., SUB, title_max + title_x - x);
+
+        let rule_y = area.top() + 58.;
+        p.line_segment(
+            [pos2(area.left(), rule_y), pos2(area.right(), rule_y)],
+            Stroke::new(1., Color32::from_white_alpha(10)),
+        );
+        rule_y
+    }
+
+    fn plan_card(&self, ui: &mut Ui, r: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(r, 10, Color32::from_white_alpha(7));
+        p.rect_stroke(r, 10, Stroke::new(1., Color32::from_white_alpha(16)), StrokeKind::Inside);
+        let done = self.chat.plan.iter().filter(|s| s.status == "completed").count();
+        p.text(
+            pos2(r.left() + 14., r.top() + 16.),
+            Align2::LEFT_CENTER,
+            "Plan",
+            semi(12.5),
+            FG2,
+        );
+        p.text(
+            pos2(r.right() - 14., r.top() + 16.),
+            Align2::RIGHT_CENTER,
+            format!("{done}/{}", self.chat.plan.len()),
+            FontId::proportional(12.),
+            SUB,
+        );
+        let mut steps = child(
+            ui,
+            Rect::from_min_max(pos2(r.left() + 8., r.top() + 30.), pos2(r.right() - 8., r.bottom() - 6.)),
+            "chat_plan",
+        );
+        ScrollArea::vertical().show(&mut steps, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            for step in &self.chat.plan {
+                let (row_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover());
+                let c = pos2(row_r.left() + 8., row_r.center().y);
+                match step.status.as_str() {
+                    "completed" => art::glyph(ui.painter(), c, '\u{e73e}', 10.5, GREEN),
+                    "in_progress" => {
+                        ui.painter().circle_filled(c, 3.5, BLUE);
+                    }
+                    _ => {
+                        ui.painter().circle_stroke(c, 3.5, Stroke::new(1.2, SUB));
+                    }
+                }
+                text_fit(
+                    ui,
+                    pos2(row_r.left() + 22., row_r.top() + 2.),
+                    &step.content,
+                    13.,
+                    if step.status == "completed" { SUB } else { FG },
+                    row_r.width() - 26.,
+                );
+            }
+        });
+    }
+
+    fn transcript(&mut self, ui: &mut Ui, r: Rect) {
+        let mut history = child(ui, r, "transcript");
+        let speaker_name = self.chat.agent_name();
+        let bubble_w = r.width() * 0.78;
+        ScrollArea::vertical()
+            .id_salt(self.chat.id.as_deref().unwrap_or("new"))
+            .stick_to_bottom(true)
+            .show(&mut history, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add_space(8.);
+                for (i, item) in self.chat.items.iter_mut().enumerate() {
+                    // Every message fades and rises in the first time it shows.
+                    let t = motion::appear(ui.ctx(), ui.scope_id().with(("item", i)), 0.3);
+                    ui.add_space((1. - t) * 10.);
+                    let opacity = ui.opacity();
+                    ui.multiply_opacity(t);
+                    match item {
+                        ChatItem::User(body) => {
+                            ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                                Frame::new()
+                                    .fill(Color32::from_gray(44))
+                                    .corner_radius(14)
+                                    .inner_margin(Margin::symmetric(14, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_max_width(bubble_w);
+                                        ui.add(
+                                            Label::new(RichText::new(body.as_str()).size(14.).color(FG))
+                                                .wrap()
+                                                .selectable(true),
+                                        );
+                                    });
+                            });
+                            ui.add_space(16.);
+                        }
+                        ChatItem::Assistant(body) => {
+                            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+                            art::devin_logo(ui.painter(), pos2(head.left() + 7., head.center().y), FG);
+                            ui.painter().text(
+                                pos2(head.left() + 22., head.center().y),
+                                Align2::LEFT_CENTER,
+                                speaker_name,
+                                semi(13.),
+                                FG,
+                            );
+                            ui.add_space(2.);
+                            render_assistant_body(ui, body);
+                            ui.add_space(12.);
+                        }
+                        ChatItem::Thought { text, expanded } => {
+                            let (row_r, resp) = hover_row(ui, 28.);
+                            let dir = chevron_dir(ui, &resp, *expanded);
+                            art::chevron(ui.painter(), pos2(row_r.left() + 10., row_r.center().y), dir, SUB);
+                            ui.painter().text(
+                                pos2(row_r.left() + 22., row_r.center().y),
+                                Align2::LEFT_CENTER,
+                                "Thought",
+                                FontId::proportional(12.5),
+                                FG2,
+                            );
+                            if !*expanded {
+                                text_fit(
+                                    ui,
+                                    pos2(row_r.left() + 78., row_r.top() + 6.),
+                                    text.trim(),
+                                    12.5,
+                                    SUB,
+                                    row_r.width() - 88.,
+                                );
+                            }
+                            if resp.clicked() {
+                                *expanded = !*expanded;
+                            }
+                            if *expanded {
+                                ui.multiply_opacity(motion::appear(ui.ctx(), resp.id.with("details"), motion::OPEN));
+                                Frame::new()
+                                    .fill(Color32::from_white_alpha(5))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.add(
+                                            Label::new(RichText::new(text.as_str()).size(13.).color(SUB))
+                                                .wrap()
+                                                .selectable(true),
+                                        );
+                                    });
+                            }
+                            ui.add_space(6.);
+                        }
+                        ChatItem::Tool(tc) => {
+                            let (row_r, resp) = hover_row(ui, 30.);
+                            let dot = match tc.status.as_str() {
+                                "completed" => GREEN,
+                                "failed" => RED,
+                                _ => AMBER,
+                            };
+                            ui.painter().circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, dot);
+                            let kind = format!("{} · {}", tc.kind, tc.status.replace('_', " "));
+                            let kind_w = text_width(ui, &kind, FontId::proportional(11.5));
+                            text_fit(
+                                ui,
+                                pos2(row_r.left() + 22., row_r.top() + 7.),
+                                &tc.title,
+                                13.,
+                                FG,
+                                row_r.width() - kind_w - 56.,
+                            );
+                            ui.painter().text(
+                                pos2(row_r.right() - 26., row_r.center().y),
+                                Align2::RIGHT_CENTER,
+                                &kind,
+                                FontId::proportional(11.5),
+                                SUB,
+                            );
+                            let dir = chevron_dir(ui, &resp, tc.expanded);
+                            art::chevron(ui.painter(), pos2(row_r.right() - 12., row_r.center().y), dir, SUB);
+                            if resp.clicked() {
+                                tc.expanded = !tc.expanded;
+                            }
+                            if tc.expanded && (!tc.input.is_empty() || !tc.output.is_empty()) {
+                                ui.multiply_opacity(motion::appear(ui.ctx(), resp.id.with("details"), motion::OPEN));
+                                Frame::new()
+                                    .fill(Color32::from_black_alpha(110))
+                                    .stroke(Stroke::new(1., Color32::from_white_alpha(12)))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::symmetric(12, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        if !tc.input.is_empty() {
+                                            ui.label(RichText::new("Input").size(11.5).color(SUB));
+                                            ui.add(
+                                                Label::new(RichText::new(&tc.input).monospace().size(12.).color(FG))
+                                                    .wrap()
+                                                    .selectable(true),
+                                            );
+                                        }
+                                        if !tc.output.is_empty() {
+                                            ui.add_space(4.);
+                                            ui.label(RichText::new("Output").size(11.5).color(SUB));
+                                            for line in tc.output.lines().take(120) {
+                                                ui.label(RichText::new(line).monospace().size(12.).color(diff_color(line)));
+                                            }
+                                        }
+                                    });
+                            }
+                            ui.add_space(4.);
+                        }
+                        ChatItem::Notice(msg) => {
+                            Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(240, 90, 80, 26))
+                                .stroke(Stroke::new(1., Color32::from_rgba_unmultiplied(240, 90, 80, 60)))
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(msg.as_str())
+                                                .size(13.)
+                                                .color(Color32::from_rgb(255, 160, 150)),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            ui.add_space(10.);
+                        }
+                    }
+                    ui.set_opacity(opacity);
+                }
+                if self.chat.waiting {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.);
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(if !self.chat.connected {
+                                format!("Connecting to {}...", self.chat.agent_name())
+                            } else if self.chat.stopped {
+                                "Stopping...".to_string()
+                            } else {
+                                format!("{} is working...", self.chat.agent_name())
+                            })
+                            .color(SUB),
+                        );
+                    });
+                }
+                ui.add_space(12.);
+            });
+    }
+
+    fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
+        self.art.panel(ui, c, 14);
+        let p = ui.painter().clone();
+        if self.transport.is_none() {
+            p.text(
+                pos2(c.center().x, c.top() + 32.),
+                Align2::CENTER_CENTER,
+                "This session is disconnected",
+                FontId::proportional(13.5),
+                SUB,
+            );
+            let back_r = Rect::from_center_size(pos2(c.center().x - 62., c.top() + 70.), vec2(112., 30.));
+            let again_r = Rect::from_center_size(pos2(c.center().x + 62., c.top() + 70.), vec2(112., 30.));
+            if ui.place(back_r, Button::new("Back to home")).clicked() {
+                self.chatting = false;
+                self.auth = Auth::check(self.ctx.clone(), false);
+            }
+            let entry = self
+                .selected
+                .clone()
+                .and_then(|sel| self.entries().into_iter().find(|e| e.sel == sel));
+            if ui
+                .add_enabled_ui(entry.is_some(), |ui| ui.place(again_r, Button::new("Reconnect")))
+                .inner
+                .clicked()
+                && let Some(e) = entry
+            {
+                self.open_entry(e);
+            }
+            return;
+        }
+
+        let mut text_top = c.top() + 14.;
+        if !self.attachments.is_empty() {
+            let mut chips = child(ui, rect(c.min + vec2(14., 10.), c.width() - 28., 24.), "chat_files");
+            let mut remove = None;
+            chips.horizontal(|ui| {
+                for (i, (name, _)) in self.attachments.iter().enumerate() {
+                    if ui
+                        .small_button(format!("{name}  \u{e711}"))
+                        .on_hover_text("Remove attachment")
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = remove {
+                self.attachments.remove(i);
+            }
+            text_top += 28.;
+        }
+        let mut input = child(
+            ui,
+            Rect::from_min_max(pos2(c.left() + 18., text_top), pos2(c.right() - 18., c.bottom() - 40.)),
+            "reply",
+        );
+        ScrollArea::vertical().show(&mut input, |ui| {
+            let prompt = ui.add(
+                TextEdit::multiline(&mut self.draft)
+                    .id(Id::unique("chat_prompt"))
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2)
+                    .frame(Frame::NONE)
+                    .font(FontId::proportional(14.5))
+                    .text_color(FG)
+                    .hint_text(RichText::new("Ask Devin a follow-up").color(Color32::from_gray(200))),
+            );
+            if self.focus_prompt {
+                prompt.request_focus();
+                self.focus_prompt = false;
+            }
+        });
+
+        // Slash command suggestions while typing "/".
+        if self.draft.starts_with('/') && !self.chat.commands.is_empty() {
+            let typed = self.draft.trim_start_matches('/').to_lowercase();
+            let bar = rect(pos2(c.left(), c.top() - 40.), c.width(), 34.);
+            self.art.panel(ui, bar, 10);
+            let mut suggestions = child(ui, bar.shrink2(vec2(8., 5.)), "slash_cmds");
+            let mut pick = None;
+            suggestions.horizontal(|ui| {
+                for cmd in self
+                    .chat
+                    .commands
+                    .iter()
+                    .filter(|cmd| cmd.name.to_lowercase().contains(&typed))
+                    .take(6)
+                {
+                    let tip = if cmd.hint.is_empty() {
+                        cmd.description.clone()
+                    } else {
+                        format!("{} — {}", cmd.hint, cmd.description)
+                    };
+                    if ui.small_button(format!("/{}", cmd.name)).on_hover_text(tip).clicked() {
+                        pick = Some(format!("/{} ", cmd.name));
+                    }
+                }
+            });
+            if let Some(cmd) = pick {
+                self.draft = cmd;
+            }
+        }
+
+        let y = c.bottom() - 22.;
+        let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
+        if hit(ui, add_r, "chat_add").on_hover_text("Attach a file").clicked() {
+            self.attach_file();
+        }
+        art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
+
+        let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
+        let slash = hit(ui, slash_r, "chat_commands").on_hover_text("Commands");
+        art::slash_box_icon(&p, slash_r.center(), FG2);
+        let mut insert = None;
+        motion::menu(&slash, 280., |ui| {
+            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                if self.chat.commands.is_empty() {
+                    ui.label(RichText::new("No commands available").color(SUB));
+                }
+                for cmd in &self.chat.commands {
+                    if ui
+                        .button(format!("/{}", cmd.name))
+                        .on_hover_text(&cmd.description)
+                        .clicked()
+                    {
+                        insert = Some(cmd.name.clone());
+                    }
+                }
+            });
+        });
+        if let Some(name) = insert {
+            self.draft = format!("/{name} ");
+            self.focus_prompt = true;
+        }
+
+        let modes = if self.chat.config_modes.is_empty() {
+            self.hub.modes.clone()
+        } else {
+            self.chat.config_modes.clone()
+        };
+        let cur_mode = if self.chat.current_mode.is_empty() {
+            self.active_mode()
+        } else {
+            self.chat.current_mode.clone()
+        };
+        let mode_name = modes
+            .iter()
+            .find(|m| m.value == cur_mode)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| cur_mode.clone());
+        let mode_r = rect(pos2(c.left() + 70., y - 13.), label_w(ui, &mode_name, 140.), 26.);
+        let mode = label_button(ui, mode_r, &mode_name, "chat_mode").on_hover_text("Session mode");
+        let mut next_mode = None;
+        motion::menu(&mode, 240., |ui| {
+            for m in &modes {
+                if ui
+                    .selectable_label(m.value == cur_mode, &m.name)
+                    .on_hover_text(&m.description)
+                    .clicked()
+                {
+                    next_mode = Some(m.value.clone());
+                }
+            }
+        });
+        if let Some(m) = next_mode {
+            self.remember_mode(m.clone(), self.chat.is_aicore);
+            if let Some(req) = self.chat.set_config("mode", &m)
+                && let Some(t) = &self.transport
+            {
+                t.send(req);
+            }
+        }
+
+        // Send or stop.
+        let send = rect(pos2(c.right() - 16. - 34., y - 13.), 34., 26.);
+        let send_resp = ui
+            .interact(send, ui.scope_id().with("chat_send"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        p.rect_filled(
+            send,
+            13,
+            Color32::from_gray(204).lerp_to_gamma(Color32::from_gray(228), motion::hover(ui.ctx(), &send_resp)),
+        );
+        let ink = Color32::from_gray(28);
+        if self.chat.waiting {
+            art::stop_icon(&p, send.center(), ink);
+            let tip = if self.chat.stopped { "Disconnect" } else { "Stop" };
+            if send_resp.on_hover_text(tip).clicked() {
+                self.stop();
+            }
+        } else {
+            art::arrow_up(&p, send.center(), ink);
+            let clicked = send_resp.on_hover_text("Send (Ctrl+Enter)").clicked()
+                || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter));
+            if clicked && !self.draft.trim().is_empty() {
+                let prompt = std::mem::take(&mut self.draft);
+                let atts = std::mem::take(&mut self.attachments);
+                let request = self.chat.prompt(prompt, &atts);
+                if let Some(t) = &self.transport {
+                    t.send(request);
+                }
+            }
+        }
+
+        let voice_left = self.voice_buttons(ui, send.left() - 6., y);
+
+        let models = if self.chat.config_models.is_empty() {
+            self.hub.acp_models.clone()
+        } else {
+            self.chat.config_models.clone()
+        };
+        let cur_model = if self.chat.current_model.is_empty() {
+            self.active_model()
+        } else {
+            self.chat.current_model.clone()
+        };
+        let model_name = models
+            .iter()
+            .find(|m| m.value == cur_model)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| {
+                if cur_model.is_empty() {
+                    "Default model".into()
+                } else {
+                    cur_model.clone()
+                }
+            });
+        let model_width = label_w(ui, &model_name, 190.);
+        let model_r = rect(pos2(voice_left - 6. - model_width, y - 13.), model_width, 26.);
+        let model = label_button(ui, model_r, &model_name, "chat_model").on_hover_text("Model");
+        let mut next_model = None;
+        let mut all_models = false;
+        motion::menu(&model, 260., |ui| {
+            for m in &models {
+                if ui.selectable_label(m.value == cur_model, &m.name).clicked() {
+                    next_model = Some(m.value.clone());
+                }
+            }
+            ui.separator();
+            if ui.button("All models...").clicked() {
+                all_models = true;
+            }
+        });
+        if let Some(m) = next_model {
+            self.remember_model(m.clone(), self.chat.is_aicore);
+            if let Some(req) = self.chat.set_config("model", &m)
+                && let Some(t) = &self.transport
+            {
+                t.send(req);
+            }
+        }
+        if all_models {
+            self.open_tools(tools_view::ToolsTab::Models);
+        }
+
+        let usage = &self.chat.usage;
+        if usage.size > 0 {
+            let pct = (usage.used as f64 / usage.size as f64 * 100.).min(100.);
+            let label = if usage.total_acus > 0. {
+                format!("{pct:.0}% context · {:.2} ACU", usage.total_acus)
+            } else {
+                format!("{pct:.0}% context")
+            };
+            let w = text_width(ui, &label, FontId::proportional(11.5));
+            let usage_r = rect(pos2(model_r.left() - 8. - w, y - 8.), w, 16.);
+            if usage_r.left() > mode_r.right() + 8. {
+                p.text(usage_r.left_center(), Align2::LEFT_CENTER, &label, FontId::proportional(11.5), SUB);
+                ui.interact(usage_r, ui.scope_id().with("chat_usage"), Sense::hover())
+                    .on_hover_text(format!(
+                        "{} of {} tokens · input {} · output {} · cached {}",
+                        usage.used, usage.size, usage.input_tokens, usage.output_tokens, usage.cached_tokens
+                    ));
+            }
+        }
+    }
+
+    fn permission_modal(&mut self, ui: &mut Ui) {
+        let Some(req) = self.chat.permissions.first() else {
+            return;
+        };
+        let params = &req["params"];
+        let tool = &params["toolCall"];
+        let mut answer = None;
+        Modal::new(Id::unique("permission")).show(ui.ctx(), |ui| {
+            ui.set_width(480.);
+            ui.label(RichText::new(format!("{} needs permission", self.chat.agent_name())).font(semi(16.)).color(FG));
+            ui.label(
+                RichText::new(if self.chat.is_cloud {
+                    "Devin Cloud".to_string()
+                } else {
+                    self.folder.display().to_string()
+                })
+                .size(12.)
+                .color(SUB),
+            );
+            ui.add_space(8.);
+            ui.label(RichText::new(tool["title"].as_str().unwrap_or("Tool request")).size(13.5).color(FG));
+            if !tool["rawInput"].is_null() {
+                ui.add_space(6.);
+                Frame::new()
+                    .fill(Color32::from_black_alpha(110))
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ScrollArea::vertical().max_height(240.).show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!("{:#}", tool["rawInput"]))
+                                    .monospace()
+                                    .size(12.)
+                                    .color(FG2),
+                            );
+                        });
+                    });
+            }
+            ui.add_space(12.);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(options) = params["options"].as_array() {
+                    for (i, opt) in options.iter().enumerate() {
+                        let (Some(id), Some(name)) = (opt["optionId"].as_str(), opt["name"].as_str()) else {
+                            continue;
+                        };
+                        let button = if i == 0 {
+                            Button::new(RichText::new(name).color(Color32::from_gray(25)))
+                                .fill(Color32::from_gray(214))
+                        } else {
+                            Button::new(name)
+                        };
+                        if ui.add(button).clicked() {
+                            answer = Some(Some(id.to_owned()));
+                        }
+                    }
+                }
+                if ui.button("Cancel request").clicked() {
+                    answer = Some(None);
+                }
+            });
+        });
+        if let Some(option) = answer {
+            let reply = self.chat.answer(option.as_deref());
+            if let Some(t) = &self.transport {
+                t.send(reply);
+            }
+        }
+    }
+
+    pub fn conversation(&mut self, ui: &mut Ui, area: Rect) {
+        self.backdrop(ui, area);
+        let col_w = (area.width() - 56.).clamp(300., 780.);
+        let left = area.center().x - col_w / 2.;
+        let mut top = self.chat_header(ui, area) + 14.;
+        let has_plan = !self.chat.plan.is_empty();
+        if !self.chat.plan.is_empty() {
+            let plan_h = 36. + self.chat.plan.len().min(5) as f32 * 21.;
+            let t = motion::appear(ui.ctx(), ui.scope_id().with("plan_card"), motion::OPEN);
+            let mut plan_ui = ui.new_child(UiBuilder::new().id_salt("plan_card").max_rect(area));
+            plan_ui.multiply_opacity(t);
+            self.plan_card(&mut plan_ui, rect(pos2(left, top - (1. - t) * 10.), col_w, plan_h));
+            top += plan_h + 18.;
+        }
+        let comp_h = if self.attachments.is_empty() { 112. } else { 140. };
+        let composer = rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h);
+        let mut transcript_bottom = composer.top() - if self.draft.starts_with('/') { 48. } else { 10. };
+        if self.call.is_some() || self.want_call {
+            // The call bar slides up out of the composer.
+            let t = motion::appear(ui.ctx(), ui.scope_id().with("call_bar"), motion::OPEN);
+            let bar = rect(pos2(left, transcript_bottom - 44. + (1. - t) * 24.), col_w, 44.);
+            let mut bar_ui = ui.new_child(UiBuilder::new().id_salt("call_bar").max_rect(area));
+            bar_ui.multiply_opacity(t);
+            self.call_bar(&mut bar_ui, bar);
+            transcript_bottom = transcript_bottom - (44. + 10.) * t;
+        }
+        let history = Rect::from_min_max(pos2(left, top), pos2(left + col_w, transcript_bottom.max(top + 60.)));
+        self.transcript(ui, history);
+        if has_plan {
+            // Soft edge so messages fade out below the plan card instead of being cut off.
+            let fade = rect(history.min, col_w, 18.);
+            let mut mesh = Mesh::default();
+            mesh.colored_vertex(fade.left_top(), Color32::from_black_alpha(150));
+            mesh.colored_vertex(fade.right_top(), Color32::from_black_alpha(150));
+            mesh.colored_vertex(fade.right_bottom(), Color32::TRANSPARENT);
+            mesh.colored_vertex(fade.left_bottom(), Color32::TRANSPARENT);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(mesh);
+        }
+        self.chat_composer(ui, composer);
+        self.permission_modal(ui);
+    }
+
+    /// Call controls like the Devin app's call pill: mute, Devin's audio, status, live waveform, hang up.
+    fn call_bar(&mut self, ui: &mut Ui, r: Rect) {
+        self.art.panel(ui, r, 22);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        let p = ui.painter().clone();
+        let y = r.center().y;
+
+        let hang_r = Rect::from_center_size(pos2(r.right() - 24., y), vec2(30., 30.));
+        let hang = hit(ui, hang_r, "call_hang_up").on_hover_text("End voice call");
+        let red = Color32::from_rgb(204, 58, 58).lerp_to_gamma(Color32::from_rgb(232, 76, 76), motion::hover(ui.ctx(), &hang));
+        p.circle_filled(hang_r.center(), 15., red);
+        art::glyph(&p, hang_r.center(), '\u{e778}', 13., Color32::WHITE);
+        if hang.clicked() {
+            self.end_call();
+            return;
+        }
+
+        let x = r.left() + 14.;
+        let Some(call) = &mut self.call else {
+            p.text(pos2(x + 4., y), Align2::LEFT_CENTER, "Connecting the session for your call...", FontId::proportional(13.), FG2);
+            return;
+        };
+
+        // Hold Space to talk while muted, unless a text field has focus.
+        let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+        if space != call.talking && (call.is_muted() || call.talking) {
+            call.talking = space;
+            call.set_muted(!space);
+        }
+
+        let muted = call.is_muted();
+        let mute_r = Rect::from_center_size(pos2(x + 14., y), vec2(28., 28.));
+        let mute_tip = if muted { "Unmute (or hold Space to talk)" } else { "Mute" };
+        if hit(ui, mute_r, "call_mute").on_hover_text(mute_tip).clicked() {
+            call.set_muted(!muted);
+        }
+        if muted {
+            p.circle_filled(mute_r.center(), 14., Color32::from_white_alpha(16));
+        }
+        art::glyph(&p, mute_r.center(), if muted { '\u{ec54}' } else { '\u{e720}' }, 13., if muted { RED } else { FG });
+
+        let deafened = call.is_deafened();
+        let deaf_r = Rect::from_center_size(pos2(x + 46., y), vec2(28., 28.));
+        let deaf_tip = if deafened { "Unmute Devin" } else { "Mute Devin" };
+        if hit(ui, deaf_r, "call_deafen").on_hover_text(deaf_tip).clicked() {
+            voice::Call::toggle(&call.deafened);
+        }
+        if deafened {
+            p.circle_filled(deaf_r.center(), 14., Color32::from_white_alpha(16));
+        }
+        art::glyph(&p, deaf_r.center(), if deafened { '\u{e74f}' } else { '\u{e767}' }, 13., if deafened { RED } else { FG });
+
+        let listening = call.connected_at.is_some() && !muted;
+        let (label, timer) = match call.connected_at {
+            None => ("Calling...".to_string(), String::new()),
+            Some(t) => {
+                let secs = t.elapsed().as_secs();
+                let label = if muted { "Muted · hold Space to talk" } else { "Listening" };
+                (label.to_string(), format!("{}:{:02}", secs / 60, secs % 60))
+            }
+        };
+        let status_x = x + 72.;
+        p.circle_filled(pos2(status_x + 3., y - 7.), 3., if listening { BLUE } else { SUB });
+        p.text(pos2(status_x + 12., y - 7.), Align2::LEFT_CENTER, &label, semi(12.5), FG);
+        let where_ = if call.kind == voice::CallKind::Cloud { "Devin Cloud" } else { "Windows speech" };
+        let sub = if timer.is_empty() { where_.to_string() } else { format!("{timer} · {where_}") };
+        p.text(pos2(status_x + 12., y + 8.), Align2::LEFT_CENTER, sub, FontId::proportional(11.5), SUB);
+
+        // Live waveform from the mic level history, or a ringing pulse while connecting.
+        let wave_x = status_x + 190.;
+        let time = ui.input(|i| i.time) as f32;
+        for (i, level) in call.levels.iter().enumerate() {
+            let h = if call.connected_at.is_none() {
+                3. + 7. * ((time * 5. - i as f32 * 0.45).sin() * 0.5 + 0.5)
+            } else {
+                3. + level * 22.
+            };
+            let bar = Rect::from_center_size(pos2(wave_x + i as f32 * 5., y), vec2(3., h.min(26.)));
+            p.rect_filled(bar, 1.5, if listening { BLUE } else { Color32::from_gray(110) });
+        }
+
+        let caption_x = wave_x + call.levels.len() as f32 * 5. + 12.;
+        let caption_w = hang_r.left() - 12. - caption_x;
+        if caption_w > 40. && !call.caption.is_empty() {
+            text_fit(ui, pos2(caption_x, y - 8.), &call.caption, 12.5, FG2, caption_w);
+        }
+    }
+}
+
