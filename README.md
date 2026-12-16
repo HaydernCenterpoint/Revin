@@ -86,6 +86,16 @@ model gateway:
 $env:AICORE_TEST_BASE_URL="http://127.0.0.1:10100"; $env:AICORE_TEST_MODEL="devin/claude-haiku-5-5"; .\build.cmd test aicore_tests -- --ignored
 ```
 
+## Recovering local history
+
+If the app reports that local history is read-only, it could not read
+`DevinRust/sessions.json` in the local data folder (`%LOCALAPPDATA%` on Windows,
+`~/Library/Application Support` on macOS, `~/.local/share` on Linux). The app opens without local history
+and won't overwrite that file or save local draft changes in that run.
+Close the app and make a backup first. Restore a known-good copy if you have one.
+If you don't, move the unreadable file to a backup location and relaunch to
+start with an empty local history. This doesn't delete sessions hosted by Devin.
+
 ## Research and implementation plan
 
 - [eframe App](https://docs.rs/eframe/0.38.1/eframe/trait.App.html) provides a native

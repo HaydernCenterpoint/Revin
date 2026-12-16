@@ -335,6 +335,7 @@ struct App {
     prefs_path: PathBuf,
     prefs: Prefs,
     sessions: Vec<Session>,
+    history_read_only: bool,
     selected: Option<Selection>,
     draft: String,
     attachments: Vec<(String, String)>,
@@ -734,7 +735,7 @@ impl App {
     }
 
     pub fn persist(&mut self, items: Vec<Session>) -> bool {
-        match store::save(&self.path, &items) {
+        match store::save_history(&self.path, &items, self.history_read_only) {
             Ok(()) => {
                 self.sessions = items;
                 true
@@ -1560,7 +1561,7 @@ fn main() -> eframe::Result {
             let dir = platform::data_dir().join("DevinRust");
             let path = dir.join("sessions.json");
             let prefs_path = dir.join("prefs.json");
-            let sessions = store::load(&path)?;
+            let history = store::load_for_startup(&path);
             let prefs = store::load_prefs(&prefs_path);
             ctx.set_zoom_factor(prefs.desktop.zoom);
             let folder = env::current_dir()?;
@@ -1608,13 +1609,18 @@ fn main() -> eframe::Result {
                 path,
                 prefs_path,
                 prefs,
-                sessions,
+                sessions: history.sessions,
+                history_read_only: history.read_only,
                 selected: None,
                 draft: String::new(),
                 attachments: Vec::new(),
                 search: String::new(),
                 folder,
-                notice: String::new(),
+                notice: if history.read_only {
+                    store::HISTORY_READ_ONLY_NOTICE.into()
+                } else {
+                    String::new()
+                },
                 sidebar: true,
                 view: View::Sessions,
                 nav_history: vec![View::Sessions],

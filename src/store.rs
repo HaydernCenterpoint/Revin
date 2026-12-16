@@ -53,6 +53,28 @@ pub fn load(path: &Path) -> io::Result<Vec<Session>> {
     }
 }
 
+/// An unreadable history must not prevent startup or be replaced by an empty list.
+pub struct StartupHistory {
+    pub sessions: Vec<Session>,
+    pub read_only: bool,
+}
+
+pub fn load_for_startup(path: &Path) -> StartupHistory {
+    match load(path) {
+        Ok(sessions) => StartupHistory {
+            sessions,
+            read_only: false,
+        },
+        Err(_) => StartupHistory {
+            sessions: Vec::new(),
+            read_only: true,
+        },
+    }
+}
+
+pub const HISTORY_READ_ONLY_NOTICE: &str =
+    "Local history is read-only. Back up and repair sessions.json, then restart.";
+
 pub fn load_prefs(path: &Path) -> Prefs {
     fs::read(path)
         .ok()
@@ -70,7 +92,13 @@ pub fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()
     Ok(())
 }
 
-pub fn save(path: &Path, items: &[Session]) -> io::Result<()> {
+pub fn save_history(path: &Path, items: &[Session], read_only: bool) -> io::Result<()> {
+    if read_only {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            HISTORY_READ_ONLY_NOTICE,
+        ));
+    }
     save_json(path, items)
 }
 
@@ -90,9 +118,9 @@ fn persists_completion_and_rejects_corrupt_history() -> io::Result<()> {
         done: false,
         day: "2026-12-16".into(),
     });
-    save(&path, &items)?;
+    save_history(&path, &items, false)?;
     items[0].done = true;
-    save(&path, &items)?;
+    save_history(&path, &items, false)?;
     let saved = load(&path)?;
     assert!(saved[0].done);
     assert_eq!(saved[0].prompt, "one\n'quoted'");
@@ -126,6 +154,40 @@ fn upgrades_preferences_and_persists_bot_and_mcp_choices() -> io::Result<()> {
     let system = saved.bots[0].system();
     assert!(system.contains("remember") && system.contains("active"));
     assert!(!system.contains("finished"));
+    Ok(())
+}
+
+#[test]
+fn startup_protects_unreadable_history_until_restart() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sessions.json");
+    let original = b"[incomplete";
+    fs::write(&path, original)?;
+
+    let startup = load_for_startup(&path);
+    assert!(startup.sessions.is_empty());
+    assert!(startup.read_only);
+    let err = save_history(&path, &[], startup.read_only).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(fs::read(&path)?.as_slice(), original);
+
+    // After the file has been restored, a fresh launch can save again.
+    fs::write(&path, "[]")?;
+    let restarted = load_for_startup(&path);
+    assert!(!restarted.read_only);
+    save_history(&path, &restarted.sessions, restarted.read_only)?;
+    Ok(())
+}
+
+#[test]
+fn first_launch_can_create_history() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("sessions.json");
+    let startup = load_for_startup(&path);
+    assert!(!startup.read_only);
+    assert!(startup.sessions.is_empty());
+    save_history(&path, &startup.sessions, startup.read_only)?;
+    assert!(path.is_file());
     Ok(())
 }
 
