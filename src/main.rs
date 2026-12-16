@@ -11,6 +11,7 @@ mod editor;
 mod git;
 mod github;
 mod motion;
+mod platform;
 mod rail;
 mod store;
 mod tools_view;
@@ -19,7 +20,7 @@ mod ws;
 
 use chrono::Local;
 use eframe::egui::*;
-use std::{env, fs, os::windows::process::CommandExt, path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf};
 use store::{Prefs, Session};
 
 const FG: Color32 = Color32::from_gray(236);
@@ -212,9 +213,6 @@ fn child(ui: &mut Ui, r: Rect, salt: &str) -> Ui {
     sub.set_clip_rect(r.intersect(ui.clip_rect()));
     sub
 }
-fn local() -> PathBuf {
-    PathBuf::from(env::var_os("LOCALAPPDATA").expect("Windows local app data"))
-}
 fn stamp(s: &str) -> i64 {
     cloud::parse_time(s).map(|t| t.timestamp()).unwrap_or(0)
 }
@@ -336,11 +334,13 @@ impl App {
         let wave_r = Rect::from_center_size(pos2(right - 13., y), vec2(26., 26.));
         let mic_r = Rect::from_center_size(pos2(right - 41., y), vec2(26., 26.));
         if hit(ui, mic_r, "voice_mic")
-            .on_hover_text("Dictate with Windows voice typing")
+            .on_hover_text(voice::DICTATION_TIP)
             .clicked()
         {
             self.focus_prompt = true;
-            voice::start_dictation();
+            if let Err(hint) = voice::start_dictation() {
+                self.notice = hint.into();
+            }
         }
         art::glyph(&p, mic_r.center(), '\u{e720}', 13., FG2);
         let in_call = self.call.is_some() || self.want_call;
@@ -740,9 +740,9 @@ impl App {
         }
     }
 
-    fn launch(&mut self, mut cmd: Command) {
-        self.notice = match cmd.current_dir(&self.folder).creation_flags(0x10).spawn() {
-            Ok(_) => "Opened in a new terminal".into(),
+    pub fn open_terminal(&mut self) {
+        self.notice = match platform::open_terminal(&self.folder) {
+            Ok(()) => "Opened in a new terminal".into(),
             Err(e) => format!("Could not open terminal: {e}"),
         };
     }
@@ -820,14 +820,17 @@ impl App {
         let y = bar.center().y;
         let p = ui.painter().clone();
 
-        // Windows caption buttons at the top right: minimize, maximize / restore, close.
+        // Caption buttons at the top right (minimize, maximize / restore, close) on Windows and Linux.
+        // macOS keeps its native traffic lights at the top left, drawn over the title bar.
         const CAPTION_W: f32 = 46.;
+        let mac = cfg!(target_os = "macos");
         let captions = [
             ('\u{e921}', "Minimize"),
             if maximized { ('\u{e923}', "Restore down") } else { ('\u{e922}', "Maximize") },
             ('\u{e8bb}', "Close"),
         ];
-        for (i, (glyph, tip)) in captions.into_iter().enumerate() {
+        let caption_w = if mac { 0. } else { CAPTION_W * 3. };
+        for (i, (glyph, tip)) in captions.into_iter().enumerate().filter(|_| !mac) {
             let r = rect(pos2(bar.right() - CAPTION_W * (3 - i) as f32, bar.top()), CAPTION_W, TOP_BAR);
             let resp = ui.interact(r, ui.scope_id().with(("caption", i)), Sense::click()).on_hover_text(tip);
             let t = motion::hover(&ctx, &resp);
@@ -848,7 +851,7 @@ impl App {
         }
 
         // Sidebar toggle with the views menu chevron.
-        let sb = rect(pos2(bar.left() + 10., y - 14.), 54., 28.);
+        let sb = rect(pos2(bar.left() + if mac { 80. } else { 10. }, y - 14.), 54., 28.);
         pill(ui, sb);
         let panel_r = rect(sb.min, 30., 28.);
         if hit(ui, panel_r, "tb_panel")
@@ -924,7 +927,7 @@ impl App {
         art::glyph(&p, refresh_r.center(), '\u{e72c}', 12., FG2);
 
         // Share, new session, split editor.
-        let actions = rect(pos2(bar.right() - CAPTION_W * 3. - 100., y - 14.), 92., 28.);
+        let actions = rect(pos2(bar.right() - caption_w - 100., y - 14.), 92., 28.);
         pill(ui, actions);
         let share_r = Rect::from_center_size(pos2(actions.left() + 16., y), vec2(26., 24.));
         if hit(ui, share_r, "tb_share").on_hover_text("Share session").clicked() {
@@ -1083,7 +1086,8 @@ impl App {
     /// Lets the borderless window be resized from its edges.
     fn resize_edges(&self, ui: &Ui, screen: Rect) {
         let ctx = ui.ctx();
-        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        // macOS resizes natively; elsewhere the window is borderless and resizes from its edges.
+        if cfg!(target_os = "macos") || ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             return;
         }
         let Some(pos) = ctx.pointer_hover_pos() else {
@@ -1249,12 +1253,21 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    let viewport = ViewportBuilder::default()
+        .with_title("Devin Rust")
+        .with_inner_size([1460., 900.])
+        .with_min_inner_size([960., 660.]);
+    // macOS: native window with a transparent title bar, so the traffic lights sit on the app's own bar.
+    let viewport = if cfg!(target_os = "macos") {
+        viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false)
+    } else {
+        viewport.with_decorations(false)
+    };
     let opts = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Devin Rust")
-            .with_decorations(false)
-            .with_inner_size([1460., 900.])
-            .with_min_inner_size([960., 660.]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -1262,32 +1275,38 @@ fn main() -> eframe::Result {
         opts,
         Box::new(|cc| {
             let ctx = &cc.egui_ctx;
+            // The system UI font (Segoe UI, San Francisco, Ubuntu / Noto / DejaVu), its semibold,
+            // and on Windows the Segoe MDL2 icon font. egui's bundled fonts stay as fallbacks.
             let mut fonts = FontDefinitions::default();
+            let bundled = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+            let first_readable = |paths: Vec<PathBuf>| paths.into_iter().find_map(|path| fs::read(path).ok());
+            let (regular, semibold) = platform::ui_fonts();
             let mut semi_family = Vec::new();
-            for (name, file, family) in [
-                ("Segoe", "segoeui.ttf", Some(FontFamily::Proportional)),
-                ("SegoeSemi", "seguisb.ttf", None),
-                ("Icons", "segmdl2.ttf", Some(FontFamily::Proportional)),
+            for (name, bytes, proportional) in [
+                ("UI", first_readable(regular), true),
+                ("UISemi", first_readable(semibold), false),
+                ("Icons", platform::icon_font().and_then(|path| fs::read(path).ok()), true),
             ] {
-                let Ok(bytes) = fs::read(format!("C:/Windows/Fonts/{file}")) else {
+                let Some(bytes) = bytes else {
                     continue;
                 };
                 fonts
                     .font_data
                     .insert(name.into(), FontData::from_owned(bytes).into());
-                if let Some(family) = family {
-                    let list = fonts.families.get_mut(&family).unwrap();
-                    let at = list.len().min(if name == "Segoe" { 0 } else { 1 });
+                if proportional {
+                    let list = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+                    let at = list.len().min(if name == "UI" { 0 } else { 1 });
                     list.insert(at, name.into());
                 }
                 semi_family.push(name.to_string());
             }
-            // Semibold first, then regular Segoe and icons as fallbacks.
+            // Semibold first, then the regular UI font, icons and the bundled fonts as fallbacks.
             semi_family.sort_by_key(|n| match n.as_str() {
-                "SegoeSemi" => 0,
-                "Segoe" => 1,
+                "UISemi" => 0,
+                "UI" => 1,
                 _ => 2,
             });
+            semi_family.extend(bundled);
             fonts
                 .families
                 .insert(FontFamily::Name("semi".into()), semi_family);
@@ -1343,7 +1362,7 @@ fn main() -> eframe::Result {
                 style.text_styles.insert(TextStyle::Heading, semi(18.));
             });
 
-            let dir = local().join("DevinRust");
+            let dir = platform::data_dir().join("DevinRust");
             let path = dir.join("sessions.json");
             let prefs_path = dir.join("prefs.json");
             let sessions = store::load(&path)?;

@@ -90,16 +90,14 @@ impl TerminalPane {
         }
         self.history.push(cmd_trim.clone());
         self.output
-            .push_str(&format!("\nPS {}> {}\n", folder.display(), cmd_trim));
+            .push_str(&format!("\n{} {}> {}\n", platform::PROMPT, folder.display(), cmd_trim));
         self.running = true;
         let dir = folder.to_path_buf();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let child = Command::new("powershell")
-                .args(["-NoProfile", "-Command", &cmd_trim])
+            let child = platform::shell(&cmd_trim)
                 .current_dir(&dir)
-                .creation_flags(0x08000000)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn();
@@ -659,12 +657,12 @@ impl App {
         pill(ui, save_r);
         let save_resp = ui
             .interact(save_r, ui.scope_id().with("editor_save"), Sense::click())
-            .on_hover_text("Save (Ctrl+S)")
+            .on_hover_text(format!("Save ({}S)", platform::SHORTCUT))
             .on_hover_cursor(CursorIcon::PointingHand);
         p.rect_filled(save_r, 8, motion::hover_fill(ui.ctx(), &save_resp, 10));
         p.text(pos2(save_r.left() + 12., save_r.center().y), Align2::LEFT_CENTER, "Save", FontId::proportional(13.), FG);
-        p.text(pos2(save_r.right() - 10., save_r.center().y), Align2::RIGHT_CENTER, "Ctrl+S", FontId::proportional(11.), SUB);
-        let save = save_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::S));
+        p.text(pos2(save_r.right() - 10., save_r.center().y), Align2::RIGHT_CENTER, format!("{}S", platform::SHORTCUT), FontId::proportional(11.), SUB);
+        let save = save_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
 
         let tab = &mut self.editor.tabs[self.editor.active];
         let mut body = child(ui, body_r, "code");
@@ -736,10 +734,11 @@ impl App {
 
         let mut x = area.right() - 18.;
         let mut clicked = None;
+        let open_tip = format!("Open {} in this folder", platform::TERMINAL_NAME);
         for (icon, tip, action) in [
             ('\u{e711}', "Close terminal", 0),
             ('\u{e74d}', "Clear output", 1),
-            ('\u{e8a7}', "Open Command Prompt in this folder", 2),
+            ('\u{e8a7}', open_tip.as_str(), 2),
         ] {
             let r = Rect::from_center_size(pos2(x, head_y), vec2(26., 24.));
             if hit(ui, r, &format!("term_action_{action}")).on_hover_text(tip).clicked() {
@@ -755,9 +754,7 @@ impl App {
         match clicked {
             Some(0) => self.terminal.open = false,
             Some(1) => self.terminal.output.clear(),
-            Some(2) => self.launch(Command::new(
-                PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
-            )),
+            Some(2) => self.open_terminal(),
             _ => {}
         }
 

@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     io::Write,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -14,18 +13,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const API: &str = "https://api.github.com";
 const REFRESH_EVERY: Duration = Duration::from_secs(300);
 
 fn git(args: &[&str], dir: &Path, input: Option<&str>) -> Option<String> {
-    let mut child = Command::new("git")
+    let mut cmd = Command::new("git");
+    crate::platform::background(&mut cmd);
+    let mut child = cmd
         .args(args)
         .current_dir(dir)
         // Never let Git Credential Manager open a sign-in window from the background.
         .env("GCM_INTERACTIVE", "never")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

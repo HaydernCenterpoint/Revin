@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Devin Rust
+Comment=Devin desktop app rebuilt in Rust
+Exec=devin-rust
+Terminal=false
+Categories=Development;
