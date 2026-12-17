@@ -33,7 +33,7 @@ mapping = {
     0xEBE8: "bug", 0xEC54: "mic_off", 0xE71B: "link",
     0xE723: "attach", 0xE72B: "arrow_left", 0xE756: "window_console",
     0xE7F4: "desktop", 0xEA8F: "alert", 0xE8A5: "document", 0xE90F: "wrench",
-    0xF8F0: "branch",
+    0xE945: "flash", 0xF8F0: "branch",
 }
 font = TTFont(root / "FluentSystemIcons-Regular.ttf", recalcTimestamp=False)
 names = font.getBestCmap()

@@ -198,28 +198,10 @@ impl App {
         art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
 
         let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
-        let slash = hit(ui, slash_r, "composer_skills").on_hover_text("Skills");
+        let slash = hit(ui, slash_r, "composer_slash").on_hover_text("Commands and skills");
         art::slash_box_icon(&p, slash_r.center(), FG2);
-        let mut insert_skill = None;
-        motion::menu(&slash, 280., |ui| {
-            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                if self.hub.skills.is_empty() {
-                    ui.label(RichText::new("No skills found").color(SUB));
-                }
-                for skill in &self.hub.skills {
-                    if ui
-                        .button(format!("/{}", skill.name))
-                        .on_hover_text(&skill.description)
-                        .clicked()
-                    {
-                        insert_skill = Some(skill.name.clone());
-                    }
-                }
-            });
-        });
-        if let Some(name) = insert_skill {
-            self.draft = format!("/{name} {}", self.draft.trim_start());
-        }
+        self.slash_menu(&slash);
+        self.slash_suggestions(ui, c, true);
 
         let folder_r = Rect::from_center_size(pos2(c.left() + 82., y), vec2(26., 26.));
         let folder =

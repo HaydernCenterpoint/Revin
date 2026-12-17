@@ -22,6 +22,7 @@ mod motion;
 mod platform;
 mod rail;
 mod sessions;
+mod slash_menu;
 mod store;
 mod tools_view;
 mod voice;
@@ -342,6 +343,8 @@ struct App {
     attachments: Vec<(String, String)>,
     /// Workspace files and folders for the composer's + menu.
     context: add_menu::ContextIndex,
+    /// Search and selection state for the composer's / menu.
+    slash: slash_menu::SlashState,
     search: String,
     folder: PathBuf,
     notice: String,
@@ -1617,6 +1620,7 @@ fn main() -> eframe::Result {
                 draft: String::new(),
                 attachments: Vec::new(),
                 context: Default::default(),
+                slash: Default::default(),
                 search: String::new(),
                 folder,
                 notice: if history.read_only {

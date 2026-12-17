@@ -334,6 +334,7 @@ pub struct RuleItem {
 #[derive(Clone, Debug)]
 pub struct SkillItem {
     pub name: String,
+    pub display_name: String,
     pub description: String,
     pub path: String,
     pub scope: String,
@@ -467,6 +468,8 @@ pub struct Hub {
     pub mcp_servers: Vec<McpServer>,
     pub rules: Vec<RuleItem>,
     pub skills: Vec<SkillItem>,
+    /// Cached non-skill slash commands learned from a local ACP session.
+    pub commands: Vec<SlashCommand>,
     pub plugins: Vec<PluginItem>,
     pub last_error: String,
     mcp_toggle_rx: Option<Receiver<io::Result<String>>>,
@@ -517,6 +520,7 @@ impl Default for Hub {
             mcp_servers: Vec::new(),
             rules: Vec::new(),
             skills: Vec::new(),
+            commands: Vec::new(),
             plugins: Vec::new(),
             last_error: String::new(),
             mcp_toggle_rx: None,
@@ -784,8 +788,15 @@ impl Hub {
                     self.skills = arr
                         .iter()
                         .filter_map(|s| {
+                            let name = s["name"].as_str()?.to_string();
+                            let display_name = s["displayName"]
+                                .as_str()
+                                .filter(|d| !d.is_empty())
+                                .unwrap_or(&name)
+                                .to_string();
                             Some(SkillItem {
-                                name: s["name"].as_str()?.to_string(),
+                                name,
+                                display_name,
                                 description: s["description"]
                                     .as_str()
                                     .unwrap_or_default()
@@ -1175,6 +1186,57 @@ pub struct SlashCommand {
     pub name: String,
     pub description: String,
     pub hint: String,
+    pub is_skill: bool,
+    pub display_name: String,
+    pub namespace: String,
+    pub source_path: String,
+    pub aliases: Vec<String>,
+    pub icon: String,
+}
+
+pub fn parse_available_commands(cmds: &[Value]) -> Vec<SlashCommand> {
+    let mut seen = std::collections::HashSet::new();
+    cmds.iter()
+        .filter_map(|c| {
+            let name = c["name"].as_str().filter(|n| !n.is_empty())?.to_string();
+            if !seen.insert(name.clone()) {
+                return None;
+            }
+            let meta = &c["_meta"];
+            let is_skill = meta["cognition.ai/category"].as_str() == Some("Skills");
+            let aliases = meta["cognition.ai/aliases"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(SlashCommand {
+                name,
+                description: c["description"].as_str().unwrap_or_default().to_string(),
+                hint: c["input"]["hint"].as_str().unwrap_or_default().to_string(),
+                is_skill,
+                display_name: meta["cognition.ai/displayName"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                namespace: meta["cognition.ai/namespace"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                source_path: meta["cognition.ai/sourcePath"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                aliases,
+                icon: meta["cognition.ai/icon"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -1664,19 +1726,7 @@ impl Chat {
             }
             "available_commands_update" => {
                 if let Some(cmds) = u["availableCommands"].as_array() {
-                    self.commands = cmds
-                        .iter()
-                        .filter_map(|c| {
-                            Some(SlashCommand {
-                                name: c["name"].as_str()?.to_string(),
-                                description: c["description"]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                hint: c["input"]["hint"].as_str().unwrap_or_default().to_string(),
-                            })
-                        })
-                        .collect();
+                    self.commands = parse_available_commands(cmds);
                 }
             }
             "current_mode_update" => {

@@ -168,6 +168,19 @@ impl App {
     pub fn poll_tabs(&mut self) {
         let mut updates = Vec::new();
         let changes = self.chat.receive(&mut self.transport, &self.folder);
+        if !self.chat.is_cloud
+            && !self.chat.is_aicore
+            && !self.chat.commands.is_empty()
+            && self.hub.commands.is_empty()
+        {
+            self.hub.commands = self
+                .chat
+                .commands
+                .iter()
+                .filter(|c| !c.is_skill)
+                .cloned()
+                .collect();
+        }
         if changes.failed && self.transport.is_none() {
             self.end_call();
         }
@@ -580,6 +593,10 @@ impl App {
     }
 
     pub fn start_child(&mut self) {
+        self.start_child_with(String::new(), vec![]);
+    }
+
+    pub fn start_child_with(&mut self, prompt: String, files: Vec<(String, String)>) {
         if !self.chatting || self.chat.id.is_none() {
             return;
         }
@@ -589,18 +606,22 @@ impl App {
         let title = format!("Child of {}", short(&self.chat.title, 40));
         if let Some(remote) = self.chat.remote.clone() {
             match self.remote_session(remote, None) {
-                Ok(()) => self.chat.parent = Some(parent),
+                Ok(()) => {
+                    self.chat.parent = Some(parent);
+                    self.chat.pending = prompt;
+                    self.chat.pending_attachments = files;
+                }
                 Err(e) => self.notice = e.to_string(),
             }
             return;
         }
         self.park_chat();
         if core {
-            self.connect_aicore_session(None, title, String::new(), vec![]);
+            self.connect_aicore_session(None, title, prompt, files);
         } else if cloud {
-            self.connect_cloud_session(None, title, String::new(), vec![]);
+            self.connect_cloud_session(None, title, prompt, files);
         } else {
-            self.connect_session(None, title, String::new(), vec![]);
+            self.connect_session(None, title, prompt, files);
         }
         if self.chatting {
             self.chat.parent = Some(parent);

@@ -46,8 +46,23 @@ pub fn hover_fill(ctx: &Context, resp: &Response, alpha: u8) -> Color32 {
 
 /// Dropdown menu that fades, drops and grows into place each time it opens.
 pub fn menu<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    menu_with(anchor, width, PopupCloseBehavior::CloseOnClick, add)
+}
+
+/// Like [`menu`], but stays open on clicks inside (for menus with a search box).
+pub fn menu_stay_open<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    menu_with(anchor, width, PopupCloseBehavior::CloseOnClickOutside, add)
+}
+
+fn menu_with<R>(
+    anchor: &Response,
+    width: f32,
+    close_behavior: PopupCloseBehavior,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     Popup::menu(anchor)
         .width(width)
+        .close_behavior(close_behavior)
         .show(|ui| {
             let t = appear(ui.ctx(), ui.scope_id().with("menu_open"), 0.18);
             let scale = 0.94 + 0.06 * t;

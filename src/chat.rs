@@ -1110,42 +1110,7 @@ impl App {
             }
         });
 
-        if let Some(typed) = self.slash_suffix()
-            && !self.chat.commands.is_empty()
-        {
-            let start = self.draft.len() - typed.len() - 1;
-            let typed = typed.to_lowercase();
-            let bar = rect(pos2(c.left(), c.top() - 40.), c.width(), 34.);
-            self.art.panel(ui, bar, 10);
-            let mut suggestions = child(ui, bar.shrink2(vec2(8., 5.)), "slash_cmds");
-            let mut pick = None;
-            suggestions.horizontal(|ui| {
-                for cmd in self
-                    .chat
-                    .commands
-                    .iter()
-                    .filter(|cmd| cmd.name.to_lowercase().contains(&typed))
-                    .take(6)
-                {
-                    let tip = if cmd.hint.is_empty() {
-                        cmd.description.clone()
-                    } else {
-                        format!("{} — {}", cmd.hint, cmd.description)
-                    };
-                    if ui
-                        .small_button(format!("/{}", cmd.name))
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        pick = Some(format!("/{} ", cmd.name));
-                    }
-                }
-            });
-            if let Some(cmd) = pick {
-                self.draft.replace_range(start.., &cmd);
-                self.focus_prompt = true;
-            }
-        }
+        self.slash_suggestions(ui, c, false);
 
         let y = c.bottom() - 22.;
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
@@ -1154,29 +1119,9 @@ impl App {
         art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
 
         let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
-        let slash = hit(ui, slash_r, "chat_commands").on_hover_text("Commands");
+        let slash = hit(ui, slash_r, "chat_slash").on_hover_text("Commands and skills");
         art::slash_box_icon(&p, slash_r.center(), FG2);
-        let mut insert = None;
-        motion::menu(&slash, 280., |ui| {
-            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                if self.chat.commands.is_empty() {
-                    ui.label(RichText::new("No commands available").color(SUB));
-                }
-                for cmd in &self.chat.commands {
-                    if ui
-                        .button(format!("/{}", cmd.name))
-                        .on_hover_text(&cmd.description)
-                        .clicked()
-                    {
-                        insert = Some(cmd.name.clone());
-                    }
-                }
-            });
-        });
-        if let Some(name) = insert {
-            self.draft = format!("/{name} ");
-            self.focus_prompt = true;
-        }
+        self.slash_menu(&slash);
 
         let modes = if self.chat.config_modes.is_empty() {
             &self.hub.modes
@@ -1238,15 +1183,32 @@ impl App {
             if send_resp.on_hover_text(tip).clicked() {
                 self.stop();
             }
-            if self.prefs.desktop.queue && !self.draft.trim().is_empty() && !self.chat.stopped {
+            let shortcut = !self.draft.trim().is_empty()
+                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+            if shortcut
+                && self.chat.id.is_some()
+                && let Some(slash_menu::ClientSlash::SideChat(rest)) =
+                    slash_menu::parse_client_slash(&self.draft)
+            {
+                let rest = rest.to_owned();
+                self.draft.clear();
+                let atts = std::mem::take(&mut self.attachments);
+                self.start_child_with(rest, atts);
+            } else if self.prefs.desktop.queue && !self.draft.trim().is_empty() && !self.chat.stopped
+            {
                 let queue = rect(pos2(c.right() - 88., c.top() + 5.), 72., 23.);
-                if ui.place(queue, Button::new("Queue")).clicked()
-                    || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter))
-                {
-                    self.chat.queue.push_back(sessions::FollowUp {
-                        text: std::mem::take(&mut self.draft),
-                        files: std::mem::take(&mut self.attachments),
-                    });
+                if ui.place(queue, Button::new("Queue")).clicked() || shortcut {
+                    let raw = std::mem::take(&mut self.draft);
+                    let text = match slash_menu::parse_client_slash(&raw) {
+                        Some(slash_menu::ClientSlash::Queue(rest)) => rest.to_owned(),
+                        _ => raw,
+                    };
+                    if !text.trim().is_empty() {
+                        self.chat.queue.push_back(sessions::FollowUp {
+                            text,
+                            files: std::mem::take(&mut self.attachments),
+                        });
+                    }
                 }
             }
         } else {
@@ -1258,9 +1220,24 @@ impl App {
             if clicked && !self.draft.trim().is_empty() {
                 let prompt = std::mem::take(&mut self.draft);
                 let atts = std::mem::take(&mut self.attachments);
-                let request = self.chat.prompt(prompt, &atts);
-                if let Some(t) = &self.transport {
-                    t.send(request);
+                match slash_menu::parse_client_slash(&prompt) {
+                    Some(slash_menu::ClientSlash::SideChat(rest)) if self.chat.id.is_some() => {
+                        self.start_child_with(rest.to_owned(), atts);
+                    }
+                    Some(slash_menu::ClientSlash::Queue(rest)) => {
+                        if !rest.is_empty() {
+                            let request = self.chat.prompt(rest.to_owned(), &atts);
+                            if let Some(t) = &self.transport {
+                                t.send(request);
+                            }
+                        }
+                    }
+                    _ => {
+                        let request = self.chat.prompt(prompt, &atts);
+                        if let Some(t) = &self.transport {
+                            t.send(request);
+                        }
+                    }
                 }
             }
         }
@@ -1428,13 +1405,6 @@ impl App {
         }
     }
 
-    fn slash_suffix(&self) -> Option<&str> {
-        self.draft
-            .rsplit(char::is_whitespace)
-            .next()?
-            .strip_prefix('/')
-    }
-
     pub fn conversation(&mut self, ui: &mut Ui, area: Rect) {
         self.mark_read();
         self.backdrop(ui, area);
@@ -1461,7 +1431,7 @@ impl App {
             };
         let composer = rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h);
         let mut transcript_bottom = composer.top()
-            - if self.slash_suffix().is_some() {
+            - if slash_menu::draft_slash_token(&self.draft).is_some() {
                 48.
             } else {
                 10.
