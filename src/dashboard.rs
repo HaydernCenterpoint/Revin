@@ -258,7 +258,7 @@ impl App {
             None => {}
         }
 
-        let mode_value = self.active_mode();
+        let mode_value = self.mode_for(self.aicore_mode);
         let mode_list = if self.aicore_mode {
             byom::AicorePrefs::mode_choices()
         } else {
@@ -393,7 +393,7 @@ impl App {
             self.submit(true);
         }
 
-        let model_value = self.active_model();
+        let model_value = self.model_for(self.aicore_mode);
         let model_name = if self.aicore_mode {
             model_value.clone()
         } else {

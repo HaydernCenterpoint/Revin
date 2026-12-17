@@ -454,8 +454,8 @@ impl App {
         }
     }
 
-    pub fn active_mode(&self) -> String {
-        if self.aicore_mode {
+    pub fn mode_for(&self, aicore: bool) -> String {
+        if aicore {
             self.prefs.aicore.effective_mode().id().to_string()
         } else if !self.prefs.mode.is_empty() {
             self.prefs.mode.clone()
@@ -466,8 +466,8 @@ impl App {
         }
     }
 
-    pub fn active_model(&self) -> String {
-        if self.aicore_mode {
+    pub fn model_for(&self, aicore: bool) -> String {
+        if aicore {
             self.prefs.aicore.effective_model()
         } else if !self.prefs.model.is_empty() {
             self.prefs.model.clone()

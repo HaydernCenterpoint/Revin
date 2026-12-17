@@ -157,7 +157,7 @@ impl App {
         pending: String,
         attachments: Vec<(String, String)>,
     ) {
-        let model = self.active_model();
+        let model = self.model_for(false);
         let model_opt = if session_id.is_none() && !model.is_empty() {
             Some(model.as_str())
         } else {
@@ -172,7 +172,7 @@ impl App {
                     false,
                     pending,
                     attachments,
-                    self.active_mode(),
+                    self.mode_for(false),
                     model,
                 );
                 self.notice.clear();
@@ -205,8 +205,8 @@ impl App {
             true,
             pending,
             attachments,
-            self.active_mode(),
-            self.active_model(),
+            self.mode_for(false),
+            self.model_for(false),
         );
         self.notice.clear();
         self.chatting = true;
@@ -1094,7 +1094,7 @@ impl App {
             &self.chat.config_modes
         };
         let cur_mode = if self.chat.current_mode.is_empty() {
-            self.active_mode()
+            self.mode_for(self.chat.is_aicore)
         } else {
             self.chat.current_mode.clone()
         };
@@ -1187,7 +1187,7 @@ impl App {
             &self.chat.config_models
         };
         let cur_model = if self.chat.current_model.is_empty() {
-            self.active_model()
+            self.model_for(self.chat.is_aicore)
         } else {
             self.chat.current_model.clone()
         };
