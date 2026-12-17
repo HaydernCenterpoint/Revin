@@ -423,6 +423,9 @@ impl App {
             &model,
             &mut self.model_picker_state,
             active_models,
+            &self.catalog.models,
+            &self.prefs.pinned_models,
+            &self.prefs.recent_models,
             &model_value,
             &self.hub.default_model,
             &self.hub.thought_levels,
@@ -439,6 +442,9 @@ impl App {
         }
         if let Some(s) = outcome.speed {
             self.remember_speed(s);
+        }
+        if let Some(pin) = outcome.toggle_pin {
+            self.toggle_pin_model(pin);
         }
         if outcome.manage && self.aicore_mode {
             self.open_settings(account::SettingsTab::Harness);

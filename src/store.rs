@@ -33,6 +33,10 @@ pub struct Prefs {
     #[serde(default)]
     pub speed: String,
     #[serde(default)]
+    pub pinned_models: Vec<String>,
+    #[serde(default)]
+    pub recent_models: Vec<String>,
+    #[serde(default)]
     pub recent_folders: Vec<PathBuf>,
     /// Devin organization picked in Settings; empty means the primary one.
     #[serde(default)]

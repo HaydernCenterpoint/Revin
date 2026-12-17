@@ -102,6 +102,9 @@ pub enum Icon {
     Gauge,
     SlashBox,
     Waveform,
+    Pin,
+    Signpost,
+    Sliders,
 }
 
 const BELL: IconDef = IconDef {
@@ -714,6 +717,40 @@ const WAVEFORM: IconDef = IconDef {
     motion: Motion::Wave,
 };
 
+const PIN: IconDef = IconDef {
+    paths: &[
+    StrokePath { pts: &[[12.00, 16.00], [12.00, 22.50]], closed: false, part: 0 },
+    StrokePath { pts: &[[9.00, 2.00], [15.00, 2.00], [15.27, 2.02], [15.53, 2.07], [15.78, 2.16], [16.01, 2.27], [16.22, 2.42], [16.41, 2.59], [16.58, 2.78], [16.73, 2.99], [16.84, 3.22], [16.93, 3.47], [16.98, 3.73], [17.00, 4.00], [16.98, 4.27], [16.93, 4.53], [16.84, 4.78], [16.73, 5.01], [16.58, 5.22], [16.41, 5.41], [16.22, 5.58], [16.01, 5.73], [15.78, 5.84], [15.53, 5.93], [15.27, 5.98], [15.00, 6.00], [9.00, 6.00], [8.73, 5.98], [8.47, 5.93], [8.22, 5.84], [7.99, 5.73], [7.78, 5.58], [7.59, 5.41], [7.42, 5.22], [7.27, 5.01], [7.16, 4.78], [7.07, 4.53], [7.02, 4.27], [7.00, 4.00], [7.02, 3.73], [7.07, 3.47], [7.16, 3.22], [7.27, 2.99], [7.42, 2.78], [7.59, 2.59], [7.78, 2.42], [7.99, 2.27], [8.22, 2.16], [8.47, 2.07], [8.73, 2.02]], closed: true, part: 0 },
+    StrokePath { pts: &[[8.50, 6.00], [9.20, 11.50], [9.20, 11.88], [9.14, 12.25], [9.04, 12.62], [8.90, 13.00], [8.72, 13.37], [8.51, 13.75], [8.28, 14.12], [8.04, 14.50], [7.78, 14.88], [7.52, 15.25], [7.26, 15.62], [7.00, 16.00], [17.00, 16.00], [16.74, 15.62], [16.48, 15.25], [16.22, 14.88], [15.96, 14.50], [15.72, 14.12], [15.49, 13.75], [15.28, 13.38], [15.10, 13.00], [14.96, 12.62], [14.86, 12.25], [14.80, 11.88], [14.80, 11.50], [15.50, 6.00]], closed: true, part: 0 },
+    ],
+    dots: &[
+    ],
+    motion: Motion::Bounce,
+};
+
+const SIGNPOST: IconDef = IconDef {
+    paths: &[
+    StrokePath { pts: &[[12.00, 3.00], [12.00, 21.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[6.50, 5.00], [17.50, 5.00], [20.20, 7.20], [17.50, 9.40], [6.50, 9.40]], closed: true, part: 0 },
+    StrokePath { pts: &[[17.50, 11.80], [6.50, 11.80], [3.80, 14.00], [6.50, 16.20], [17.50, 16.20]], closed: true, part: 0 },
+    ],
+    dots: &[
+    ],
+    motion: Motion::Tilt,
+};
+
+const SLIDERS: IconDef = IconDef {
+    paths: &[
+    StrokePath { pts: &[[4.00, 8.00], [20.00, 8.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[9.00, 5.00], [9.00, 11.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[4.00, 16.00], [20.00, 16.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[15.00, 13.00], [15.00, 19.00]], closed: false, part: 0 },
+    ],
+    dots: &[
+    ],
+    motion: Motion::Pulse,
+};
+
 pub fn icon_def(icon: Icon) -> &'static IconDef {
     match icon {
         Icon::Bell => &BELL,
@@ -772,5 +809,8 @@ pub fn icon_def(icon: Icon) -> &'static IconDef {
         Icon::Gauge => &GAUGE,
         Icon::SlashBox => &SLASHBOX,
         Icon::Waveform => &WAVEFORM,
+        Icon::Pin => &PIN,
+        Icon::Signpost => &SIGNPOST,
+        Icon::Sliders => &SLIDERS,
     }
 }

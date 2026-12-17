@@ -328,7 +328,24 @@ impl App {
         if aicore {
             self.prefs.aicore.model = model;
         } else {
+            self.prefs.recent_models.retain(|m| m != &model);
+            self.prefs.recent_models.insert(0, model.clone());
+            self.prefs.recent_models.truncate(6);
             self.prefs.model = model;
+        }
+        self.save_prefs();
+    }
+
+    pub fn toggle_pin_model(&mut self, base_name: String) {
+        if let Some(i) = self
+            .prefs
+            .pinned_models
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(&base_name))
+        {
+            self.prefs.pinned_models.remove(i);
+        } else {
+            self.prefs.pinned_models.push(base_name);
         }
         self.save_prefs();
     }
@@ -1300,6 +1317,9 @@ impl App {
             &model,
             &mut self.model_picker_state,
             models,
+            &self.catalog.models,
+            &self.prefs.pinned_models,
+            &self.prefs.recent_models,
             &cur_model,
             &cur_model,
             live_thoughts,
@@ -1331,6 +1351,9 @@ impl App {
             {
                 t.send(req);
             }
+        }
+        if let Some(pin) = outcome.toggle_pin {
+            self.toggle_pin_model(pin);
         }
         if outcome.manage && self.chat.is_aicore {
             self.open_settings(account::SettingsTab::Harness);

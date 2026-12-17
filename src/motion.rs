@@ -54,6 +54,24 @@ pub fn menu_stay_open<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui
     menu_with(anchor, width, PopupCloseBehavior::CloseOnClickOutside, add)
 }
 
+/// Frameless popup for multi-card menus (such as the two-pane model picker) that draw their own
+/// rounded cards and stay open while interacting with controls inside.
+pub fn menu_frameless<R>(anchor: &Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    Popup::menu(anchor)
+        .frame(Frame::NONE)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let t = appear(ui.ctx(), ui.scope_id().with("menu_open"), 0.18);
+            let scale = 0.96 + 0.04 * t;
+            let origin = ui.max_rect().center_top().to_vec2();
+            let offset = origin * (1. - scale) + vec2(0., -6. * (1. - t));
+            ui.ctx()
+                .set_transform_layer(ui.layer_id(), TSTransform::new(offset, scale));
+            ui.multiply_opacity(t);
+            add(ui)
+        })
+        .map(|shown| shown.inner)
+}
 fn menu_with<R>(
     anchor: &Response,
     width: f32,

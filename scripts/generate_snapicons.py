@@ -392,6 +392,9 @@ ICONS = [
     ("Gauge", "gauge-icon", "GaugeSweep", lambda i: 1 if i == 1 else 0),
     ("SlashBox", "slash_box", "Tilt", lambda i: 1 if i == 1 else 0),
     ("Waveform", "audio-waveform-icon", "Wave", lambda i: 0),
+    ("Pin", "pin-icon", "Bounce", lambda i: 0),
+    ("Signpost", "signpost-split", "Tilt", lambda i: 0),
+    ("Sliders", "sliders-icon", "Pulse", lambda i: 0),
 ]
 
 
