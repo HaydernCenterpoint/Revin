@@ -159,7 +159,7 @@ impl App {
                     ("Ctrl+F", "Find in editor"),
                     ("Ctrl+H", "Replace in editor"),
                 ] {
-                    ui.monospace(key);
+                    ui.monospace(key.replace("Ctrl+", platform::SHORTCUT));
                     ui.label(label);
                     ui.end_row();
                 }
@@ -279,7 +279,9 @@ impl App {
                 format!("{DEVIN_WEB}/settings/connections"),
             );
         } else {
-            ui.label("Hosted settings open in the Browser pane. Access depends on your organization and plan.");
+            ui.label(
+                "Hosted settings open in a browser. Access depends on your organization and plan.",
+            );
             ui.add(
                 TextEdit::singleline(&mut self.desktop.filter).hint_text("Filter cloud settings"),
             );
@@ -312,7 +314,7 @@ impl App {
         if ctx.memory(|m| m.top_modal_layer().is_some()) || !self.chat.permissions.is_empty() {
             return;
         }
-        let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, k));
+        let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
         if key(Key::K) {
             self.desktop.palette = true;
             self.desktop.query.clear();
@@ -346,7 +348,14 @@ impl App {
             ("New session", Action::New),
             ("Sessions", Action::View(View::Sessions)),
             ("Open folder", Action::Folder),
-            ("Git worktree, WSL or SSH session", Action::Workspaces),
+            (
+                if cfg!(windows) {
+                    "Git worktree, WSL or SSH session"
+                } else {
+                    "Git worktree or SSH session"
+                },
+                Action::Workspaces,
+            ),
             ("Toggle sidebar", Action::Sidebar),
             ("Toggle terminal", Action::Terminal),
             ("Editor", Action::View(View::Editor)),

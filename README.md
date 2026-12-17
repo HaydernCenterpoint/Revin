@@ -26,6 +26,61 @@ files, Ctrl+S to save, Refresh after external changes and Terminal for a Windows
 command prompt in the selected folder. Tabs keep their original absolute paths
 when switching folders. Only UTF-8 text up to 2 MB is supported.
 
+## macOS and Linux
+
+The same app builds on macOS and Linux with `./build.sh` (`./build.sh build --release`,
+`./build.sh test`). Linux needs `pkg-config libasound2-dev libssl-dev libgtk-3-dev
+libxkbcommon-dev libwayland-dev`. GitHub Actions (`.github/workflows/build.yml`) builds and
+tests all three systems on every push and uploads `devin-rust.exe`, `Devin Rust.app` (zipped,
+ad-hoc signed, not notarized) and a Linux tarball as artifacts.
+
+What differs per system lives in `src/platform.rs`:
+
+- Devin's files are read from the per-user config folder: `%APPDATA%\Devin`,
+  `~/Library/Application Support/Devin` or `~/.config/Devin`. The `devin` agent is found in the
+  Devin desktop app bundle, a standalone install, `~/.local/bin` or on `PATH`.
+- macOS keeps its native traffic lights and window resizing; Windows and Linux use the app's own
+  caption buttons. Shortcuts use Cmd on macOS and Ctrl elsewhere.
+- Without Segoe MDL2 Assets (Windows only), icons use similar symbols from egui's bundled fonts.
+- The browser pane uses WebView2 on Windows and WebKit on macOS. Linux opens pages in
+  the default browser and can attach a URL to a draft. WSL sessions require Windows.
+- Devin Cloud WebSockets use WinHTTP on Windows and tungstenite over native TLS elsewhere; voice
+  call audio uses winmm on Windows and cpal (CoreAudio, ALSA) elsewhere.
+- Replies are read aloud with Windows speech, `say` on macOS, or eSpeak / speech-dispatcher on
+  Linux. Local voice calls and the mic dictation button rely on Windows speech, so on macOS and
+  Linux call a Devin Cloud session instead (the mic button explains the system alternative).
+
+## Your own model (aicore)
+
+Besides Devin, sessions can run on **aicore**, the agent core in [core/](core/).
+It runs inside this app and talks to any Anthropic Messages or OpenAI-compatible API.
+No Devin account is needed: on the sign-in screen, choose **Use your own model
+instead (aicore)**.
+
+1. **Settings > Harness > aicore · your own model**: pick the API type and set the
+   base URL and model. **Test connection** lists the provider's models. The API key
+   comes from an environment variable (`AICORE_API_KEY`, or `ANTHROPIC_API_KEY` /
+   `OPENAI_API_KEY`) and is never saved. MCP servers can come from Claude Desktop's
+   config or from any `mcpServers` JSON file.
+2. In the composer, open the send button's chevron and choose **Run with aicore
+   (your model)**. The model picker then lists your aicore models.
+3. aicore asks before file edits and commands in **Ask** mode, using the same
+   permission dialog as Devin. Saved conversations appear in the session list
+   marked "aicore", and opening one replays it.
+
+How it fits: aicore implements the Agent Client Protocol, the same protocol
+`devin acp` speaks. `Transport::aicore` (`src/agent.rs`) runs it on a thread and
+passes the JSON messages over channels, so `Chat::handle` and the whole chat UI
+work unchanged. App-side settings live in `src/byom.rs`. Transcripts are kept in
+`%LOCALAPPDATA%\aicore\sessions`.
+
+Tests: `.\build.cmd test` includes an offline handshake test. A live test needs a
+model gateway:
+
+```powershell
+$env:AICORE_TEST_BASE_URL="http://127.0.0.1:10100"; $env:AICORE_TEST_MODEL="devin/claude-haiku-5-5"; .\build.cmd test aicore_tests -- --ignored
+```
+
 ## Research and implementation plan
 
 - [eframe App](https://docs.rs/eframe/0.38.1/eframe/trait.App.html) provides a native

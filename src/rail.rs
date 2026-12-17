@@ -119,7 +119,7 @@ impl App {
                 ui,
                 pos2(x, r.top() + 226.),
                 '\u{e756}',
-                "Command palette (Ctrl+K)",
+                &format!("Command palette ({}K)", platform::SHORTCUT),
                 false,
             )
             .clicked()

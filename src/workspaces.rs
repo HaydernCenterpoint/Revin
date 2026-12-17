@@ -1,6 +1,7 @@
 //! Create a local Git worktree or launch Devin ACP on a configured SSH/WSL host.
 use super::*;
 use std::io;
+use std::process::Command;
 use std::sync::mpsc;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -51,7 +52,7 @@ impl Remote {
                 cmd
             }
             Host::Ssh => {
-                let mut cmd = Command::new("ssh.exe");
+                let mut cmd = Command::new("ssh");
                 cmd.args([
                     "-T",
                     "-o",
@@ -66,7 +67,7 @@ impl Remote {
             }
             Host::Local => return Err(io::Error::other("Choose a remote host.")),
         };
-        cmd.creation_flags(0x08000000);
+        platform::background(&mut cmd);
         Ok(cmd)
     }
 
@@ -95,15 +96,15 @@ fn create_worktree(repo: PathBuf, remote: Remote, branch: String) -> Result<Dest
         return Err("Use letters, numbers, dashes, dots or underscores for the new branch.".into());
     }
     let (mut cmd, destination) = if remote.host == Host::Local {
-        let root = local().join("DevinRust").join("worktrees");
+        let root = platform::data_dir().join("DevinRust").join("worktrees");
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let target = root.join(&branch);
         let mut cmd = Command::new("git");
-        cmd.current_dir(repo)
+        platform::background(&mut cmd)
+            .current_dir(repo)
             .args(["worktree", "add", "-b", &branch, "--"])
             .arg(&target)
-            .arg("HEAD")
-            .creation_flags(0x08000000);
+            .arg("HEAD");
         (cmd, Destination::Local(target))
     } else {
         let target = format!("{}-{}", remote.cwd.trim_end_matches('/'), branch);
@@ -179,7 +180,7 @@ impl App {
             if state.task.is_some() { ui.spinner(); return; }
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut state.remote.host,Host::Local,"Local Git");
-                ui.selectable_value(&mut state.remote.host,Host::Wsl,"WSL");
+                if cfg!(windows) { ui.selectable_value(&mut state.remote.host,Host::Wsl,"WSL"); }
                 ui.selectable_value(&mut state.remote.host,Host::Ssh,"SSH");
             });
             let local = state.remote.host == Host::Local;
@@ -196,7 +197,11 @@ impl App {
             if create {
                 ui.label("New branch from HEAD");
                 ui.text_edit_singleline(&mut state.branch);
-                ui.small(if local { "Stored under %LOCALAPPDATA%\\DevinRust\\worktrees" } else { "Created beside the remote project directory." });
+                if local {
+                    ui.small(format!("Stored under {}", platform::data_dir().join("DevinRust/worktrees").display()));
+                } else {
+                    ui.small("Created beside the remote project directory.");
+                }
             }
             if !state.error.is_empty() { ui.colored_label(AMBER,&state.error); }
             ui.horizontal(|ui| {

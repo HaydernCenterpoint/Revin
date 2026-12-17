@@ -1,4 +1,4 @@
-//! Native WebView2 child window. Page content is only added to a draft on request.
+//! Native browser child window. Page content is only added to a draft on request.
 use super::*;
 use std::sync::mpsc;
 use wry::{
@@ -94,7 +94,8 @@ impl Browser {
         }
         let (tx, rx) = mpsc::channel();
         let repaint = ctx.clone();
-        let mut profile = wry::WebContext::new(Some(local().join("DevinRust").join("Browser")));
+        let mut profile =
+            wry::WebContext::new(Some(platform::data_dir().join("DevinRust").join("Browser")));
         let view = WebViewBuilder::new_with_web_context(&mut profile)
             .with_url(&self.address)
             .with_bounds(bounds)
@@ -104,9 +105,7 @@ impl Browser {
                 repaint.request_repaint();
             })
             .build_as_child(frame)
-            .map_err(|e| {
-                format!("WebView2 could not open. Check the Microsoft Edge WebView2 Runtime. {e}")
-            })?;
+            .map_err(|e| format!("Could not open the embedded browser. {e}"))?;
         self.view = Some(view);
         self.visible = true;
         self.location = Some(rx);

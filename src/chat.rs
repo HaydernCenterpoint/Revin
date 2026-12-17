@@ -971,7 +971,7 @@ impl App {
             chips.horizontal(|ui| {
                 for (i, (name, _)) in self.attachments.iter().enumerate() {
                     if ui
-                        .small_button(format!("{name}  \u{e711}"))
+                        .small_button(format!("{name}  {}", art::icon('\u{e711}')))
                         .on_hover_text("Remove attachment")
                         .clicked()
                     {
@@ -1155,7 +1155,7 @@ impl App {
             if self.prefs.desktop.queue && !self.draft.trim().is_empty() && !self.chat.stopped {
                 let queue = rect(pos2(c.right() - 88., c.top() + 5.), 72., 23.);
                 if ui.place(queue, Button::new("Queue")).clicked()
-                    || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter))
+                    || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter))
                 {
                     self.chat.queue.push_back(sessions::FollowUp {
                         text: std::mem::take(&mut self.draft),
@@ -1165,8 +1165,10 @@ impl App {
             }
         } else {
             art::arrow_up(&p, send.center(), ink);
-            let clicked = send_resp.on_hover_text("Send (Ctrl+Enter)").clicked()
-                || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter));
+            let clicked = send_resp
+                .on_hover_text(format!("Send ({}Enter)", platform::SHORTCUT))
+                .clicked()
+                || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             if clicked && !self.draft.trim().is_empty() {
                 let prompt = std::mem::take(&mut self.draft);
                 let atts = std::mem::take(&mut self.attachments);

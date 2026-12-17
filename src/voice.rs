@@ -3,7 +3,6 @@ use eframe::egui::Context;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
-    os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -14,23 +13,69 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const VK_LWIN: u8 = 0x5B;
-const VK_H: u8 = 0x48;
-const KEYEVENTF_KEYUP: u32 = 0x0002;
+use crate::platform::background;
 
+#[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {
     fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
 }
 
+pub const DICTATION_TIP: &str = if cfg!(windows) {
+    "Dictate with Windows voice typing"
+} else if cfg!(target_os = "macos") {
+    "Dictate with macOS Dictation"
+} else {
+    "Dictation"
+};
+
 /// Opens Windows voice typing (Win+H), which types dictated speech into the focused text field.
-pub fn start_dictation() {
+#[cfg(windows)]
+pub fn start_dictation() -> Result<(), &'static str> {
+    const VK_LWIN: u8 = 0x5B;
+    const VK_H: u8 = 0x48;
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
     unsafe {
         keybd_event(VK_LWIN, 0, 0, 0);
         keybd_event(VK_H, 0, 0, 0);
         keybd_event(VK_H, 0, KEYEVENTF_KEYUP, 0);
         keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0);
+    }
+    Ok(())
+}
+
+/// macOS Dictation and Linux have no API an app can trigger, so this explains what to do instead.
+#[cfg(not(windows))]
+pub fn start_dictation() -> Result<(), &'static str> {
+    Err(if cfg!(target_os = "macos") {
+        "Press Fn twice (or your Dictation shortcut) to dictate into the prompt."
+    } else {
+        "Linux has no built-in dictation. Type your prompt, or start a voice call from a Devin Cloud session."
+    })
+}
+
+/// Text-to-speech programs that read stdin aloud: Windows speech, `say` on macOS, eSpeak or
+/// speech-dispatcher on Linux. The first one that starts is used.
+fn speech_commands() -> Vec<Command> {
+    let command = |program: &str, args: &[&str]| {
+        let mut cmd = Command::new(program);
+        cmd.args(args);
+        cmd
+    };
+    if cfg!(windows) {
+        let script = "[Console]::InputEncoding = [Text.Encoding]::UTF8; \
+            Add-Type -AssemblyName System.Speech; \
+            $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+            $s.Speak([Console]::In.ReadToEnd())";
+        vec![command("powershell", &["-NoProfile", "-NonInteractive", "-Command", script])]
+    } else if cfg!(target_os = "macos") {
+        vec![command("say", &["-f", "-"])]
+    } else {
+        vec![
+            command("espeak-ng", &["--stdin"]),
+            command("espeak", &["--stdin"]),
+            command("spd-say", &["-w", "-e"]),
+        ]
     }
 }
 
@@ -59,7 +104,7 @@ pub fn speakable(text: &str) -> String {
     out.trim().chars().take(1500).collect()
 }
 
-/// Reads text aloud with the built-in Windows speech synthesizer.
+/// Reads text aloud with the system speech synthesizer.
 #[derive(Default)]
 pub struct Speaker {
     child: Option<Child>,
@@ -71,21 +116,18 @@ impl Speaker {
         if text.is_empty() {
             return;
         }
-        let script = "[Console]::InputEncoding = [Text.Encoding]::UTF8; \
-            Add-Type -AssemblyName System.Speech; \
-            $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-            $s.Speak([Console]::In.ReadToEnd())";
-        let Ok(mut child) = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
+        let spawned = speech_commands().into_iter().find_map(|mut cmd| {
+            background(&mut cmd)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()
+        });
+        let Some(mut child) = spawned else {
             return;
         };
-        // Written on a thread so a slow PowerShell start never blocks the UI on a full pipe.
+        // Written on a thread so a slow speech program start never blocks the UI on a full pipe.
         if let Some(mut stdin) = child.stdin.take() {
             let text = text.to_owned();
             thread::spawn(move || {
@@ -227,8 +269,16 @@ impl Call {
     }
 
     /// Listens with Windows speech recognition. Recognized phrases collect in `heard`.
+    /// macOS and Linux have no speech recognition a desktop app can drive from the command line,
+    /// so there the call ends right away with a hint to call a Devin Cloud session instead.
     pub fn local(ctx: Context) -> Self {
         let (mut call, tx) = Self::new(CallKind::Local);
+        if !cfg!(windows) {
+            call.ended = Some(Some(
+                "Local voice calls use Windows speech recognition. On macOS and Linux, start the call from a Devin Cloud session.".into(),
+            ));
+            return call;
+        }
         let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
             Add-Type -AssemblyName System.Speech; \
             $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; \
@@ -246,9 +296,7 @@ impl Call {
               }; \
               Start-Sleep -Milliseconds 80 \
             }";
-        let spawned = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
+        let spawned = background(Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

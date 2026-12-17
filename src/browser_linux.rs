@@ -1,0 +1,54 @@
+//! Use the default browser on Linux, including native Wayland sessions.
+use super::*;
+
+#[derive(Default)]
+pub struct Browser {
+    pub split: bool,
+    address: String,
+}
+
+impl App {
+    pub fn browse(&mut self, url: &str) {
+        if url.is_empty() {
+            self.desktop.browser.split = self.chatting;
+            self.goto_view(View::Browser);
+        } else {
+            platform::open_url(url);
+        }
+    }
+}
+
+impl Browser {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        _frame: &eframe::Frame,
+        area: Rect,
+        chatting: bool,
+    ) -> Option<String> {
+        let mut panel = child(ui, area.shrink(12.), "browser");
+        panel.heading("Open in your default browser");
+        let address = panel.add(
+            TextEdit::singleline(&mut self.address)
+                .desired_width(f32::INFINITY)
+                .hint_text("https:// or http://localhost:port"),
+        );
+        let url = self.address.trim();
+        let valid = url.starts_with("https://") || url.starts_with("http://");
+        if panel.add_enabled(valid, Button::new("Open")).clicked()
+            || (valid && address.lost_focus() && panel.input(|i| i.key_pressed(Key::Enter)))
+        {
+            platform::open_url(url);
+        }
+        if chatting {
+            panel.toggle_value(&mut self.split, "Side by side");
+            if panel
+                .add_enabled(valid, Button::new("Attach URL to draft"))
+                .clicked()
+            {
+                return Some(url.to_owned());
+            }
+        }
+        None
+    }
+}

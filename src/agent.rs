@@ -1,10 +1,8 @@
-use crate::local;
 use eframe::egui::Context;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader, Write},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
@@ -12,24 +10,11 @@ use std::{
     time::Instant,
 };
 
-const CREATE_NO_WINDOW: u32 = 0x08000000;
-
-pub fn devin_binary() -> PathBuf {
-    let base = local();
-    let bundled = base.join("Programs/Devin/resources/app/extensions/windsurf/devin/bin/devin.exe");
-    if bundled.is_file() {
-        return bundled;
-    }
-    let standalone = base.join("devin/cli/bin/devin.exe");
-    if standalone.is_file() {
-        return standalone;
-    }
-    PathBuf::from("devin.exe")
-}
+pub use crate::platform::devin_binary;
 
 pub fn devin_cmd() -> Command {
     let mut cmd = Command::new(devin_binary());
-    cmd.creation_flags(CREATE_NO_WINDOW).env("NO_COLOR", "1");
+    crate::platform::background(&mut cmd).env("NO_COLOR", "1");
     cmd
 }
 
@@ -138,8 +123,7 @@ pub enum Auth {
 /// Optionally runs `devin auth login` (opens the browser), then reads `devin auth status`.
 fn auth_status(login: bool) -> io::Result<AccountInfo> {
     if login {
-        let status = devin_cmd()
-            .creation_flags(0x10)
+        let status = crate::platform::own_console(&mut devin_cmd())
             .args(["auth", "login"])
             .status()?;
         if !status.success() {

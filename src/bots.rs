@@ -40,7 +40,7 @@ impl App {
     pub fn local_bots(&mut self, ui: &mut Ui) {
         let mut open = None;
         account::section(ui, "Local bots · aicore", |ui| {
-            ui.label("Bots send prompts and saved memory to your aicore provider. This Windows profile stores their settings and transcripts.");
+            ui.label("Bots send prompts and saved memory to your aicore provider. Settings and transcripts are saved in your local profile.");
             ui.horizontal(|ui| {
                 if ui.button("+ New bot").clicked() {
                     self.desktop.bot = LocalBot {

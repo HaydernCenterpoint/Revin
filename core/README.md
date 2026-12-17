@@ -14,7 +14,7 @@ looks like" below).
 
 ```powershell
 .\build.cmd                 # release build -> target\release\aicore.exe
-.\build.cmd test            # 23 unit tests
+.\build.cmd test            # 26 unit tests
 ```
 
 `build.cmd` uses the same GNU toolchain + Zig dlltool setup as the parent
@@ -97,10 +97,24 @@ Commands (client → core):
 `scripts/serve_smoke.py` is a complete client in about 60 lines. It denies every
 permission request. `scripts/echo_mcp.py` is a minimal MCP server for testing.
 
+## Agent Client Protocol (`aicore acp`, `aicore::acp`)
+
+aicore is also an ACP agent: `initialize`, `session/new` (including ACP
+`mcpServers`), `session/load` (replays the saved transcript), `session/prompt`
+with streamed `session/update` (message and thought chunks, `tool_call` /
+`tool_call_update` with diffs for file edits), `session/request_permission`,
+`session/cancel`, `session/set_mode`, `session/set_model` and
+`session/set_config_option` (mode and model selects).
+
+- Over stdio: `aicore --model ID acp`. Use this for editors that run ACP agents, such as Zed.
+- In-process: `aicore::acp::run(config, receiver, outbox)` runs it on channels.
+  The Devin Rust app does this in `Transport::aicore`.
+
 ## Architecture
 
 ```
-main.rs        hosts: terminal (TtyHost), NDJSON (NdjsonHost), CLI parsing
+main.rs        hosts: terminal (TtyHost), NDJSON (NdjsonHost), ACP over stdio, CLI parsing
+acp.rs         ACP agent (sessions, streaming updates, permission requests, replay)
 engine.rs      Session: user turn → stream → tool calls → gate → results → repeat
 permission.rs  Gate: mode × risk → allow / deny / ask the host
 tools.rs       Tool trait, registry, built-in workspace tools

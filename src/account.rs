@@ -1123,7 +1123,7 @@ impl App {
     }
 
     fn settings_about(&mut self, ui: &mut Ui) {
-        let desktop = local().join("Programs/Devin/Devin.exe");
+        let desktop = platform::devin_desktop_app();
         section(ui, "Devin Rust", |ui| {
             Grid::new("about_paths")
                 .num_columns(2)
@@ -1139,13 +1139,13 @@ impl App {
                     kv(
                         ui,
                         "Data folder",
-                        &local().join("DevinRust").display().to_string(),
+                        &platform::data_dir().join("DevinRust").display().to_string(),
                     );
                 });
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 if ui.button("Open Devin desktop app").clicked() {
-                    self.notice = match Command::new(&desktop).spawn() {
+                    self.notice = match platform::open_devin_desktop() {
                         Ok(_) => "Opening the Devin desktop app".into(),
                         Err(e) => format!("Could not open the Devin desktop app: {e}"),
                     };

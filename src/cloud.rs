@@ -2,16 +2,12 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use eframe::egui::Context;
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    fs,
     io::Write,
-    os::windows::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc::{self, Receiver},
     thread,
 };
-
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Clone, Debug, Default)]
 pub struct Credentials {
@@ -24,11 +20,12 @@ pub struct Credentials {
 
 impl Credentials {
     pub fn load() -> Option<Self> {
-        let appdata = PathBuf::from(env::var_os("APPDATA")?);
-        let cred_path = appdata.join("Devin/credentials.toml");
+        // Written by the Devin desktop app and `devin auth login` in the per-user config folder.
+        let devin_dir = crate::platform::config_dir().join("Devin");
+        let cred_path = devin_dir.join("credentials.toml");
         let raw = fs::read_to_string(&cred_path).ok()?;
         let mut creds = parse_credentials_toml(&raw)?;
-        let cfg_path = appdata.join("Devin/config.json");
+        let cfg_path = devin_dir.join("config.json");
         if let Ok(cfg_raw) = fs::read_to_string(&cfg_path)
             && let Ok(v) = serde_json::from_str::<Value>(&cfg_raw)
             && let Some(oid) = v["devin"]["org_id"].as_str()
@@ -189,7 +186,7 @@ pub struct CloudSnapshot {
     pub bots: Vec<Bot>,
 }
 
-// Calls curl.exe with -K - on stdin so Authorization tokens never appear on the command line.
+// Calls curl with -K - on stdin so Authorization tokens never appear on the command line.
 pub fn curl_json(
     method: &str,
     url: &str,
@@ -216,15 +213,8 @@ pub fn curl_json(
         None
     };
 
-    let curl_path = Path::new("C:/Windows/System32/curl.exe");
-    let bin = if curl_path.is_file() {
-        curl_path.as_os_str()
-    } else {
-        std::ffi::OsStr::new("curl.exe")
-    };
-    let mut child = Command::new(bin)
+    let mut child = crate::platform::curl()
         .args(["-sS", "-w", "\n%{http_code}", "-K", "-"])
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -901,12 +891,7 @@ impl CloudState {
 }
 
 pub fn open_url(url: &str) {
-    if url.starts_with("https://") || url.starts_with("http://") {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-    }
+    crate::platform::open_url(url);
 }
 
 #[cfg(test)]

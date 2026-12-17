@@ -128,7 +128,7 @@ impl App {
             chips.horizontal(|ui| {
                 for (i, (name, _)) in self.attachments.iter().enumerate() {
                     if ui
-                        .small_button(format!("{name}  \u{e711}"))
+                        .small_button(format!("{name}  {}", art::icon('\u{e711}')))
                         .on_hover_text("Remove attachment")
                         .clicked()
                     {
@@ -221,7 +221,14 @@ impl App {
             if ui.button("Choose folder...").clicked() {
                 folder_action = Some(None);
             }
-            if ui.button("Worktree, WSL or SSH...").clicked() {
+            if ui
+                .button(if cfg!(windows) {
+                    "Worktree, WSL or SSH..."
+                } else {
+                    "Worktree or SSH..."
+                })
+                .clicked()
+            {
                 self.desktop.workspaces.open = true;
             }
             if ui.button("Open in editor").clicked() {
@@ -288,12 +295,13 @@ impl App {
         let send_main = rect(send.min, 32., 26.);
         let send_more = Rect::from_min_max(pos2(send.left() + 32., send.top()), send.max);
         let run_tip = if self.aicore_mode {
-            "Run with aicore and your model (Ctrl+Enter)"
+            "Run with aicore and your model"
         } else if self.cloud_mode {
-            "Run in Devin Cloud (Ctrl+Enter)"
+            "Run in Devin Cloud"
         } else {
-            "Run locally (Ctrl+Enter)"
+            "Run locally"
         };
+        let run_tip = format!("{run_tip} ({}Enter)", platform::SHORTCUT);
         let main_resp = ui
             .interact(
                 send_main,
@@ -380,7 +388,7 @@ impl App {
         if save_draft {
             self.submit(false);
         } else if main_resp.clicked()
-            || ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Enter))
+            || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter))
         {
             self.submit(true);
         }

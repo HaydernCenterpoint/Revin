@@ -1,14 +1,11 @@
 use eframe::egui::Context;
 use std::{
     fs,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver},
     thread,
 };
-
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Clone, Debug, Default)]
 pub struct ChangedFile {
@@ -41,10 +38,7 @@ pub struct GitState {
 }
 
 fn run_cmd(bin: &str, args: &[&str], dir: &Path) -> Option<String> {
-    let out = Command::new(bin)
-        .args(args)
-        .current_dir(dir)
-        .creation_flags(CREATE_NO_WINDOW)
+    let out = crate::platform::background(Command::new(bin).args(args).current_dir(dir))
         .output()
         .ok()?;
     if !out.status.success() {

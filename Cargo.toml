@@ -11,7 +11,18 @@ rfd = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
 wry = { version = "0.57", default-features = false }
 
 [profile.dev]
 debug = 0
+
+# macOS and Linux: WebSockets over TLS and audio, which the Windows build gets from WinHTTP and winmm.
+[target."cfg(not(windows))".dependencies]
+cpal = "0.18.2"
+native-tls = "0.2.18"
+tungstenite = { version = "0.30.0", features = ["native-tls"] }
+
+[target."cfg(target_os = \"linux\")".dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
