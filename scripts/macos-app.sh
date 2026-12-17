@@ -12,6 +12,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/devin-rust"
 cp "$(dirname "$0")/../assets/models/LICENSE" "$app/Contents/Resources/LICENSE-models.txt"
+cp "$(dirname "$0")/../assets/FLUENT-ICONS-LICENSE" "$app/Contents/Resources/LICENSE-fluent-icons.txt"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -30,6 +31,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+plutil -lint "$app/Contents/Info.plist"
 # Ad-hoc signature so Apple Silicon Macs run it; the app is not notarized.
 codesign --force --deep --sign - "$app"
+codesign --verify --strict "$app"
 echo "Built $app"

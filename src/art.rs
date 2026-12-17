@@ -123,55 +123,8 @@ impl Horizon {
     }
 }
 
-/// The UI's icons are Segoe MDL2 Assets codepoints. Windows draws them with that font; macOS and
-/// Linux don't have it, so each one maps to a similar symbol from egui's bundled fonts.
-pub fn icon(ch: char) -> char {
-    if cfg!(windows) {
-        return ch;
-    }
-    match ch {
-        '\u{e70f}' => '✏',
-        '\u{e710}' => '➕',
-        '\u{e711}' | '\u{e8bb}' => '×',
-        '\u{e712}' => '…',
-        '\u{e713}' => '⚙',
-        '\u{e720}' | '\u{ec54}' => '🎤',
-        '\u{e721}' => '🔍',
-        '\u{e72c}' => '⟳',
-        '\u{e72d}' | '\u{e8a7}' => '↗',
-        '\u{e73e}' => '✔',
-        '\u{e74d}' => '🗑',
-        '\u{e74f}' => '🔇',
-        '\u{e753}' => '☁',
-        '\u{e767}' => '🔊',
-        '\u{e774}' => '🌐',
-        '\u{e778}' => '📞',
-        '\u{e77b}' => '👤',
-        '\u{e787}' => '📅',
-        '\u{e7a7}' => '⟲',
-        '\u{e80f}' => '🏠',
-        '\u{e81c}' | '\u{e823}' => '🕓',
-        '\u{e895}' => '🔁',
-        '\u{e897}' => '❓',
-        '\u{e8a1}' => '👁',
-        '\u{e8b7}' => '📁',
-        '\u{e8bd}' => '💬',
-        '\u{e8c8}' => '📋',
-        '\u{e8f1}' => '📚',
-        '\u{e902}' => '👥',
-        '\u{e921}' => '—',
-        '\u{e922}' | '\u{e923}' => '☐',
-        '\u{e930}' => '☑',
-        '\u{e943}' => '💻',
-        '\u{e99a}' => '🤖',
-        '\u{ea18}' => '🛡',
-        '\u{ebe8}' => '🐛',
-        other => other,
-    }
-}
-
 pub fn glyph(p: &Painter, center: Pos2, ch: char, size: f32, color: Color32) {
-    p.text(center, Align2::CENTER_CENTER, icon(ch), FontId::proportional(size), color);
+    p.text(center, Align2::CENTER_CENTER, ch, FontId::proportional(size), color);
 }
 
 pub fn panel_icon(p: &Painter, c: Pos2, color: Color32) {

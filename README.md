@@ -46,7 +46,10 @@ What differs per system lives in `src/platform.rs`:
   Devin desktop app bundle, a standalone install, `~/.local/bin` or on `PATH`.
 - macOS keeps its native traffic lights and window resizing; Windows and Linux use the app's own
   caption buttons. Shortcuts use Cmd on macOS and Ctrl elsewhere.
-- Without Segoe MDL2 Assets (Windows only), icons use similar symbols from egui's bundled fonts.
+- Windows draws icons with Segoe MDL2 Assets. macOS and Linux use `assets/devin-icons.ttf`, a
+  subset of Fluent UI System Icons (MIT, `assets/FLUENT-ICONS-LICENSE`) at the same code points.
+  `scripts/subset_fluent_icons.py` regenerates it when the UI uses a new icon.
+- CI starts the Linux build under Xvfb with `scripts/smoke-linux.sh` to check that the window opens.
 - The browser pane uses WebView2 on Windows and WebKit on macOS. Linux opens pages in
   the default browser and can attach a URL to a draft. WSL sessions require Windows.
 - Devin Cloud WebSockets use WinHTTP on Windows and tungstenite over native TLS elsewhere; voice

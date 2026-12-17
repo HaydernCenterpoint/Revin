@@ -1477,11 +1477,7 @@ fn main() -> eframe::Result {
             for (name, bytes, proportional) in [
                 ("UI", first_readable(regular), true),
                 ("UISemi", first_readable(semibold), false),
-                (
-                    "Icons",
-                    platform::icon_font().and_then(|path| fs::read(path).ok()),
-                    true,
-                ),
+                ("Icons", platform::icon_font(), true),
             ] {
                 let Some(bytes) = bytes else {
                     continue;

@@ -1062,7 +1062,7 @@ impl App {
             chips.horizontal(|ui| {
                 for (i, (name, _)) in self.attachments.iter().enumerate() {
                     if ui
-                        .small_button(format!("{name}  {}", art::icon('\u{e711}')))
+                        .small_button(format!("{name}  \u{e711}"))
                         .on_hover_text("Remove attachment")
                         .clicked()
                     {

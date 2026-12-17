@@ -1,7 +1,7 @@
 //! Everything that differs between Windows, macOS and Linux: folders, launching other
 //! programs, fonts and keyboard labels. The rest of the app calls these instead of OS APIs.
 use std::{
-    env, io,
+    env, fs, io,
     path::PathBuf,
     process::{Command, Stdio},
 };
@@ -227,9 +227,12 @@ pub fn ui_fonts() -> (Vec<PathBuf>, Vec<PathBuf>) {
     }
 }
 
-/// Segoe MDL2 Assets, the icon font the UI's glyphs come from. Only Windows has it; elsewhere
-/// `art::glyph` swaps each icon for a matching symbol from egui's bundled fonts.
-pub fn icon_font() -> Option<PathBuf> {
-    let path = PathBuf::from("C:/Windows/Fonts/segmdl2.ttf");
-    (cfg!(windows) && path.is_file()).then_some(path)
+/// The UI's icons are Segoe MDL2 Assets codepoints. Windows draws them with that font. macOS and
+/// Linux use the bundled Fluent UI subset at the same codepoints (see scripts/subset_fluent_icons.py).
+pub fn icon_font() -> Option<Vec<u8>> {
+    if cfg!(windows) {
+        fs::read("C:/Windows/Fonts/segmdl2.ttf").ok()
+    } else {
+        Some(include_bytes!("../assets/devin-icons.ttf").to_vec())
+    }
 }
