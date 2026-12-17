@@ -30,13 +30,28 @@ impl App {
             };
         let card_h = ((area.height() - comp_h - 96. - GAP - 64.) / 2.).clamp(150., 190.);
         let block_h = 38. + comp_h + 58. + card_h * 2. + GAP;
-        let top = area.top() + ((area.height() - block_h) / 2.).max(20.);
-        let composer = rect(
-            pos2(area.center().x - comp_w / 2., top + 38.),
-            comp_w,
-            comp_h,
-        );
+        let top_margin = ((area.height() - block_h) / 2.).max(20.);
+        let mut dashboard = child(ui, area, "dashboard");
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(&mut dashboard, |ui| {
+                let (content, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), top_margin + block_h + 20.),
+                    Sense::hover(),
+                );
+                let composer = rect(
+                    pos2(
+                        content.center().x - comp_w / 2.,
+                        content.top() + top_margin + 38.,
+                    ),
+                    comp_w,
+                    comp_h,
+                );
+                self.home_content(ui, content, composer, grid_w, card_h);
+            });
+    }
 
+    fn home_content(&mut self, ui: &mut Ui, area: Rect, composer: Rect, grid_w: f32, card_h: f32) {
         // The logo and composer rise in first, then the cards follow one after another.
         let t = self.reveal(ui, 0.);
         let composer = composer.translate(vec2(0., (1. - t) * 16.));
