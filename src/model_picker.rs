@@ -87,6 +87,32 @@ fn identify(id: &str, name: &str, family: &str) -> Option<Brand> {
     None
 }
 
+/// Narrow composers give the two pickers their own row above the action buttons.
+pub fn extra_height(width: f32) -> f32 {
+    if width < 540. { 32. } else { 0. }
+}
+
+pub fn mode_rect(composer: Rect, left_offset: f32, width: f32) -> Rect {
+    let extra = extra_height(composer.width());
+    let left = composer.left() + if extra > 0. { 12. } else { left_offset };
+    rect(
+        pos2(left, composer.bottom() - 35. - extra),
+        width.min(154.).min(composer.width() * 0.38),
+        26.,
+    )
+}
+
+pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Rect {
+    let right = if extra_height(composer.width()) > 0. {
+        composer.right() - 12.
+    } else {
+        voice_left - 6.
+    };
+    // Keep room for the cloud or aicore indicator between the two buttons.
+    let width = width.min(right - mode.right() - 26.);
+    rect(pos2(right - width, mode.top()), width, 26.)
+}
+
 pub fn button(ui: &mut Ui, rect: Rect, salt: &str, id: &str, name: &str) -> Response {
     let response = hit(ui, rect, salt);
     let brand = identify(id, name, "");
@@ -244,6 +270,20 @@ pub fn choices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_models_leave_the_mode_picker_clickable() {
+        for width in [300., 366., 539., 540., 685.] {
+            let composer = rect(pos2(50., 80.), width, 120. + extra_height(width));
+            for (left, right) in [(98., 132.), (70., 110.)] {
+                let mode = mode_rect(composer, left, 200.);
+                let model = model_rect(composer, mode, composer.right() - right, 214.);
+                assert!(model.left() >= mode.right() + 25.);
+                assert!(model.width() >= 100.);
+                assert!(composer.contains_rect(model));
+            }
+        }
+    }
 
     #[test]
     fn recognizes_models_and_decodes_both_marks() {

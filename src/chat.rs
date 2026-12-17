@@ -993,7 +993,10 @@ impl App {
             ui,
             Rect::from_min_max(
                 pos2(c.left() + 18., text_top),
-                pos2(c.right() - 18. - queue_space, c.bottom() - 40.),
+                pos2(
+                    c.right() - 18. - queue_space,
+                    c.bottom() - 40. - model_picker::extra_height(c.width()),
+                ),
             ),
             "reply",
         );
@@ -1103,11 +1106,7 @@ impl App {
             .find(|m| m.value == cur_mode)
             .map(|m| m.name.clone())
             .unwrap_or_else(|| cur_mode.clone());
-        let mode_r = rect(
-            pos2(c.left() + 70., y - 13.),
-            label_w(ui, &mode_name, 140.),
-            26.,
-        );
+        let mode_r = model_picker::mode_rect(c, 70., label_w(ui, &mode_name, 140.));
         let mode = label_button(ui, mode_r, &mode_name, "chat_mode").on_hover_text("Session mode");
         let mut next_mode = None;
         motion::menu(&mode, 240., |ui| {
@@ -1202,13 +1201,8 @@ impl App {
                     cur_model.clone()
                 }
             });
-        let model_width = (label_w(ui, &model_name, 168.) + 32.)
-            .min((voice_left - mode_r.right() - 14.).max(54.));
-        let model_r = rect(
-            pos2(voice_left - 6. - model_width, y - 13.),
-            model_width,
-            26.,
-        );
+        let model_width = label_w(ui, &model_name, 168.) + 32.;
+        let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
         let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
         let mut next_model = None;
         let mut all_models = false;
@@ -1372,11 +1366,12 @@ impl App {
             );
             top += plan_h + 18.;
         }
-        let comp_h = if self.attachments.is_empty() {
-            112.
-        } else {
-            140.
-        };
+        let comp_h = model_picker::extra_height(col_w)
+            + if self.attachments.is_empty() {
+                112.
+            } else {
+                140.
+            };
         let composer = rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h);
         let mut transcript_bottom = composer.top()
             - if self.slash_suffix().is_some() {

@@ -22,11 +22,12 @@ impl App {
         self.art.background(ui, area);
         let grid_w = (area.width() - 64.).clamp(480., 900.);
         let comp_w = grid_w * 0.763;
-        let comp_h = if self.attachments.is_empty() {
-            120.
-        } else {
-            148.
-        };
+        let comp_h = model_picker::extra_height(comp_w)
+            + if self.attachments.is_empty() {
+                120.
+            } else {
+                148.
+            };
         let card_h = ((area.height() - comp_h - 96. - GAP - 64.) / 2.).clamp(150., 190.);
         let block_h = 38. + comp_h + 58. + card_h * 2. + GAP;
         let top = area.top() + ((area.height() - block_h) / 2.).max(20.);
@@ -146,7 +147,10 @@ impl App {
             ui,
             Rect::from_min_max(
                 pos2(c.left() + 18., text_top),
-                pos2(c.right() - 18., c.bottom() - 40.),
+                pos2(
+                    c.right() - 18.,
+                    c.bottom() - 40. - model_picker::extra_height(c.width()),
+                ),
             ),
             "prompt",
         );
@@ -269,8 +273,7 @@ impl App {
             .find(|m| m.value == mode_value)
             .map(|m| m.name.clone())
             .unwrap_or_else(|| "Code".into());
-        let mode_w = text_width(ui, &mode_name, FontId::proportional(13.5));
-        let mode_r = rect(pos2(c.left() + 98., y - 13.), mode_w + 14., 26.);
+        let mode_r = model_picker::mode_rect(c, 98., label_w(ui, &mode_name, 140.));
         let mode =
             label_button(ui, mode_r, &mode_name, "composer_mode").on_hover_text("Session mode");
         let mut next_mode = None;
@@ -420,12 +423,13 @@ impl App {
         };
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
         let model_w = label_w(ui, &model_name, 168.) + 32.;
-        let model_r = rect(pos2(voice_left - 6. - model_w, y - 13.), model_w, 26.);
+        let model_r = model_picker::model_rect(c, mode_r, voice_left, model_w);
         let model = model_picker::button(ui, model_r, "composer_model", &model_value, &model_name);
+        let indicator = pos2(model_r.left() - 12., model_r.center().y);
         if self.aicore_mode {
-            art::glyph(&p, pos2(model_r.left() - 12., y), '\u{e99a}', 12.5, PURPLE);
+            art::glyph(&p, indicator, '\u{e99a}', 12.5, PURPLE);
         } else if self.cloud_mode {
-            art::glyph(&p, pos2(model_r.left() - 12., y), '\u{e774}', 12.5, BLUE);
+            art::glyph(&p, indicator, '\u{e774}', 12.5, BLUE);
         }
         let mut next_model = None;
         let mut all_models = false;
