@@ -37,7 +37,7 @@ pub struct GitState {
     rx: Option<Receiver<RepoInfo>>,
 }
 
-fn run_cmd(bin: &str, args: &[&str], dir: &Path) -> Option<String> {
+pub fn run_cmd(bin: &str, args: &[&str], dir: &Path) -> Option<String> {
     let out = crate::platform::background(Command::new(bin).args(args).current_dir(dir))
         .output()
         .ok()?;

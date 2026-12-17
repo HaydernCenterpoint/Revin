@@ -1,0 +1,344 @@
+//! The composer's + menu, like the Devin app's: attach files, or add workspace files, folders,
+//! Git changes, MCP servers, skills, earlier conversations and terminal output as context.
+use super::*;
+use containers::menu::{MenuConfig, SubMenuButton};
+use std::{path::Path, time::Instant};
+use tools_view::ToolsTab;
+
+/// Attachments are text context, so each one stays under this size.
+const MAX_ATTACHMENT: usize = 200_000;
+/// Rows shown in the Files and Directories lists.
+const MAX_ROWS: usize = 60;
+
+/// Workspace files and folders, refreshed when the folder changes or the list is a few seconds old.
+#[derive(Default)]
+pub struct ContextIndex {
+    folder: PathBuf,
+    built: Option<Instant>,
+    files: Vec<String>,
+    dirs: Vec<String>,
+    pub query: String,
+}
+
+impl ContextIndex {
+    fn refresh(&mut self, folder: &Path) {
+        let fresh = self.built.is_some_and(|t| t.elapsed().as_secs() < 15);
+        if fresh && self.folder == folder {
+            return;
+        }
+        self.folder = folder.to_path_buf();
+        self.built = Some(Instant::now());
+        self.files = git::run_cmd(
+            "git",
+            &["ls-files", "--cached", "--others", "--exclude-standard"],
+            folder,
+        )
+        .map(|out| out.lines().map(str::to_owned).collect())
+        .unwrap_or_else(|| walk(folder));
+        self.dirs = self
+            .files
+            .iter()
+            .filter_map(|f| f.rsplit_once('/').map(|(dir, _)| dir.to_owned()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+
+    fn matching<'a>(&self, list: &'a [String]) -> Vec<&'a String> {
+        let query = self.query.to_lowercase();
+        list.iter()
+            .filter(|path| path.to_lowercase().contains(&query))
+            .take(MAX_ROWS)
+            .collect()
+    }
+}
+
+/// Files under `root` outside Git: a few levels deep, skipping hidden and build folders.
+fn walk(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pending = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "target" || name == "node_modules" {
+                continue;
+            }
+            if path.is_dir() {
+                if depth < 4 {
+                    pending.push((path, depth + 1));
+                }
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+            if out.len() >= 5000 {
+                return out;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Keeps the end of long text (the newest terminal output) within the attachment limit.
+fn tail(text: &str) -> String {
+    let mut start = text.len().saturating_sub(MAX_ATTACHMENT);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
+}
+
+/// Keeps the start of long text (a diff or commit) within the attachment limit.
+fn head(text: &str) -> String {
+    let mut end = text.len().min(MAX_ATTACHMENT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+fn row(icon: char, label: &str) -> RichText {
+    RichText::new(format!("{icon}   {label}")).size(13.5)
+}
+
+/// What the user picked in the + menu. Applied after the menu closes.
+enum Pick {
+    AttachFiles,
+    File(String),
+    Directory(String),
+    WorkingChanges,
+    Commit(String, String),
+    Mention(String),
+    Skill(String),
+    ManageMcp,
+    Conversation(Entry),
+    Terminal,
+}
+
+impl App {
+    /// The + button's menu. `anchor` is the button's response.
+    pub fn add_menu(&mut self, anchor: &Response) {
+        // Lists keep the menu open while typing in their search box and close it on a pick.
+        let searchable = || {
+            MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        };
+        let mut pick = None;
+        motion::menu(anchor, 230., |ui| {
+            if ui.button(row('\u{e723}', "Attach files")).clicked() {
+                pick = Some(Pick::AttachFiles);
+            }
+            ui.separator();
+            SubMenuButton::new(row('\u{e8a5}', "Files"))
+                .config(searchable())
+                .ui(ui, |ui| {
+                    self.context.refresh(&self.folder);
+                    let files = self.context.files.clone();
+                    pick = pick.take().or(self.path_list(ui, &files, Pick::File));
+                });
+            SubMenuButton::new(row('\u{e8b7}', "Directories"))
+                .config(searchable())
+                .ui(ui, |ui| {
+                    self.context.refresh(&self.folder);
+                    let dirs = self.context.dirs.clone();
+                    pick = pick.take().or(self.path_list(ui, &dirs, Pick::Directory));
+                });
+            ui.menu_button(row('\u{f8f0}', "Git"), |ui| {
+                if !self.git.info.is_repo {
+                    ui.label(RichText::new("Not a Git repository").color(SUB));
+                    return;
+                }
+                if ui.button("Working changes").clicked() {
+                    pick = Some(Pick::WorkingChanges);
+                }
+                if !self.git.info.commits.is_empty() {
+                    ui.separator();
+                }
+                ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                    for commit in self.git.info.commits.iter().take(20) {
+                        let label = format!("{}  {}", commit.hash, commit.subject);
+                        if ui
+                            .add(Button::new(label).truncate())
+                            .on_hover_text(&commit.when)
+                            .clicked()
+                        {
+                            pick = Some(Pick::Commit(commit.hash.clone(), commit.subject.clone()));
+                        }
+                    }
+                });
+            });
+            ui.menu_button(row('\u{e90f}', "MCP servers"), |ui| {
+                if self.hub.mcp_servers.is_empty() {
+                    ui.label(RichText::new("No MCP servers").color(SUB));
+                }
+                for server in &self.hub.mcp_servers {
+                    if ui.button(&server.id).on_hover_text(&server.status).clicked() {
+                        pick = Some(Pick::Mention(format!("Use the `{}` MCP server.", server.id)));
+                    }
+                }
+                ui.separator();
+                if ui.button("Manage MCP servers...").clicked() {
+                    pick = Some(Pick::ManageMcp);
+                }
+            });
+            ui.menu_button(row('\u{e8b7}', "Skills"), |ui| {
+                if self.hub.skills.is_empty() {
+                    ui.label(RichText::new("No skills found").color(SUB));
+                }
+                ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                    for skill in &self.hub.skills {
+                        if ui
+                            .button(format!("/{}", skill.name))
+                            .on_hover_text(&skill.description)
+                            .clicked()
+                        {
+                            pick = Some(Pick::Skill(skill.name.clone()));
+                        }
+                    }
+                });
+            });
+            ui.menu_button(row('\u{e8bd}', "Conversations"), |ui| {
+                let earlier: Vec<Entry> = self
+                    .entries()
+                    .into_iter()
+                    .filter(|e| !matches!(e.sel, Selection::Draft(_)))
+                    .take(20)
+                    .collect();
+                if earlier.is_empty() {
+                    ui.label(RichText::new("No conversations yet").color(SUB));
+                }
+                ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                    for entry in earlier {
+                        if ui
+                            .add(Button::new(&entry.title).truncate())
+                            .on_hover_text(&entry.when)
+                            .clicked()
+                        {
+                            pick = Some(Pick::Conversation(entry));
+                        }
+                    }
+                });
+            });
+            if ui.button(row('\u{e756}', "Terminal")).clicked() {
+                pick = Some(Pick::Terminal);
+            }
+            if pick.is_some() {
+                ui.close();
+            }
+        });
+        if let Some(pick) = pick {
+            self.apply_pick(pick);
+        }
+    }
+
+    /// Search box and matching paths for the Files and Directories submenus.
+    fn path_list(&mut self, ui: &mut Ui, list: &[String], make: fn(String) -> Pick) -> Option<Pick> {
+        ui.set_min_width(300.);
+        ui.add(
+            TextEdit::singleline(&mut self.context.query)
+                .hint_text("Search")
+                .desired_width(f32::INFINITY),
+        )
+        .request_focus();
+        let matches = self.context.matching(list);
+        if matches.is_empty() {
+            ui.label(RichText::new("No matches").color(SUB));
+        }
+        let mut picked = None;
+        ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+            for path in matches {
+                if ui.add(Button::new(path.as_str()).truncate()).clicked() {
+                    picked = Some(make(path.clone()));
+                }
+            }
+        });
+        picked
+    }
+
+    fn apply_pick(&mut self, pick: Pick) {
+        self.context.query.clear();
+        match pick {
+            Pick::AttachFiles => self.attach_file(),
+            Pick::File(rel) => self.attach_path(&self.folder.join(&rel), rel),
+            Pick::Directory(dir) => {
+                let prefix = format!("{dir}/");
+                let listing: Vec<&str> = self
+                    .context
+                    .files
+                    .iter()
+                    .filter(|f| f.starts_with(&prefix))
+                    .map(String::as_str)
+                    .collect();
+                let body = format!(
+                    "Directory {prefix} in {}:\n{}",
+                    self.folder.display(),
+                    listing.join("\n")
+                );
+                self.attachments.push((prefix, head(&body)));
+            }
+            Pick::WorkingChanges => {
+                match git::run_cmd("git", &["diff", "HEAD"], &self.folder) {
+                    Some(diff) if !diff.trim().is_empty() => {
+                        self.attachments.push(("git diff".into(), head(&diff)))
+                    }
+                    _ => self.notice = "No uncommitted changes".into(),
+                }
+            }
+            Pick::Commit(hash, subject) => {
+                match git::run_cmd("git", &["show", "--stat", "--patch", &hash], &self.folder) {
+                    Some(show) => self
+                        .attachments
+                        .push((format!("commit {hash} {subject}"), head(&show))),
+                    None => self.notice = format!("Could not read commit {hash}"),
+                }
+            }
+            Pick::Mention(text) => {
+                if !self.draft.is_empty() && !self.draft.ends_with(char::is_whitespace) {
+                    self.draft.push(' ');
+                }
+                self.draft.push_str(&text);
+                self.focus_prompt = true;
+            }
+            Pick::Skill(name) => {
+                self.draft = format!("/{name} {}", self.draft.trim_start());
+                self.focus_prompt = true;
+            }
+            Pick::ManageMcp => self.open_tools(ToolsTab::Mcp),
+            Pick::Conversation(entry) => {
+                let id = match &entry.sel {
+                    Selection::Remote(id) | Selection::Cloud(id) | Selection::Aicore(id) => id.clone(),
+                    Selection::Draft(_) => String::new(),
+                };
+                let body = format!(
+                    "Earlier Devin session\nTitle: {}\nSession ID: {id}\nFolder: {}\nLast activity: {}\n{}",
+                    entry.title,
+                    entry.cwd.display(),
+                    entry.when,
+                    entry.hint
+                );
+                self.attachments.push((format!("conversation: {}", entry.title), body));
+            }
+            Pick::Terminal => {
+                if self.terminal.output.trim().is_empty() {
+                    self.terminal.open = true;
+                    self.notice = "Run a command in the terminal, then attach its output.".into();
+                } else {
+                    self.attachments
+                        .push(("terminal output".into(), tail(&self.terminal.output)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn clips_long_text_on_char_boundaries() {
+    let text = "é".repeat(MAX_ATTACHMENT);
+    assert!(head(&text).len() <= MAX_ATTACHMENT && tail(&text).len() <= MAX_ATTACHMENT);
+    assert_eq!(head("short"), "short");
+    assert_eq!(tail("short"), "short");
+}
+

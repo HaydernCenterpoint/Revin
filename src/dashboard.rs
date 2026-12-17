@@ -193,12 +193,8 @@ impl App {
 
         let y = c.bottom() - 22.;
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
-        if hit(ui, add_r, "composer_add")
-            .on_hover_text("Attach a file")
-            .clicked()
-        {
-            self.attach_file();
-        }
+        let add = hit(ui, add_r, "composer_add").on_hover_text("Add context");
+        self.add_menu(&add);
         art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
 
         let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));

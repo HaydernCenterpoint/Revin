@@ -227,12 +227,13 @@ pub fn ui_fonts() -> (Vec<PathBuf>, Vec<PathBuf>) {
     }
 }
 
-/// The UI's icons are Segoe MDL2 Assets codepoints. Windows draws them with that font. macOS and
-/// Linux use the bundled Fluent UI subset at the same codepoints (see scripts/subset_fluent_icons.py).
+/// The UI's icons are Segoe MDL2 Assets codepoints, drawn with that font on Windows. Every system
+/// also loads assets/devin-icons.ttf after it: the same codepoints from Fluent UI System Icons, plus
+/// icons Segoe lacks (see scripts/subset_fluent_icons.py).
 pub fn icon_font() -> Option<Vec<u8>> {
     if cfg!(windows) {
         fs::read("C:/Windows/Fonts/segmdl2.ttf").ok()
     } else {
-        Some(include_bytes!("../assets/devin-icons.ttf").to_vec())
+        None
     }
 }

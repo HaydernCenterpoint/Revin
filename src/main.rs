@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod account;
+mod add_menu;
 mod agent;
 mod art;
 mod audio;
@@ -339,6 +340,8 @@ struct App {
     selected: Option<Selection>,
     draft: String,
     attachments: Vec<(String, String)>,
+    /// Workspace files and folders for the composer's + menu.
+    context: add_menu::ContextIndex,
     search: String,
     folder: PathBuf,
     notice: String,
@@ -509,24 +512,25 @@ impl App {
             .set_directory(&self.folder)
             .pick_file()
         {
-            match fs::metadata(&path) {
-                Ok(m) if m.len() <= 200_000 => match fs::read_to_string(&path) {
-                    Ok(content) if !content.contains('\0') => {
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        self.attachments.push((name, content));
-                    }
-                    Ok(_) => {
-                        self.notice = "Binary files cannot be attached as text context.".into()
-                    }
-                    Err(e) => self.notice = format!("Could not read file: {e}"),
-                },
-                Ok(_) => self.notice = "Attach text files up to 200 KB.".into(),
-                Err(e) => self.notice = e.to_string(),
-            }
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            self.attach_path(&path, name);
+        }
+    }
+
+    /// Attaches a text file up to 200 KB as context named `name`.
+    pub fn attach_path(&mut self, path: &std::path::Path, name: String) {
+        match fs::metadata(path) {
+            Ok(m) if m.len() <= 200_000 => match fs::read_to_string(path) {
+                Ok(content) if !content.contains('\0') => self.attachments.push((name, content)),
+                Ok(_) => self.notice = "Binary files cannot be attached as text context.".into(),
+                Err(e) => self.notice = format!("Could not read file: {e}"),
+            },
+            Ok(_) => self.notice = "Attach text files up to 200 KB.".into(),
+            Err(e) => self.notice = e.to_string(),
         }
     }
 
@@ -1474,10 +1478,13 @@ fn main() -> eframe::Result {
                 |paths: Vec<PathBuf>| paths.into_iter().find_map(|path| fs::read(path).ok());
             let (regular, semibold) = platform::ui_fonts();
             let mut semi_family = Vec::new();
-            for (name, bytes, proportional) in [
-                ("UI", first_readable(regular), true),
-                ("UISemi", first_readable(semibold), false),
-                ("Icons", platform::icon_font(), true),
+            let bundled_icons = include_bytes!("../assets/devin-icons.ttf").to_vec();
+            // Position in the proportional family, so icons fall back from Segoe to the bundled font.
+            for (name, bytes, position) in [
+                ("UI", first_readable(regular), Some(0)),
+                ("UISemi", first_readable(semibold), None),
+                ("Icons", platform::icon_font(), Some(1)),
+                ("BundledIcons", Some(bundled_icons), Some(2)),
             ] {
                 let Some(bytes) = bytes else {
                     continue;
@@ -1485,10 +1492,9 @@ fn main() -> eframe::Result {
                 fonts
                     .font_data
                     .insert(name.into(), FontData::from_owned(bytes).into());
-                if proportional {
+                if let Some(position) = position {
                     let list = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
-                    let at = list.len().min(if name == "UI" { 0 } else { 1 });
-                    list.insert(at, name.into());
+                    list.insert(position.min(list.len()), name.into());
                 }
                 semi_family.push(name.to_string());
             }
@@ -1610,6 +1616,7 @@ fn main() -> eframe::Result {
                 selected: None,
                 draft: String::new(),
                 attachments: Vec::new(),
+                context: Default::default(),
                 search: String::new(),
                 folder,
                 notice: if history.read_only {
