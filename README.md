@@ -7,7 +7,9 @@ for DLL import libraries if present. With a working MSVC linker and Windows SDK,
 
 Create an optimized build with `.\build.cmd build --release --locked`, then
 run `.\install.cmd` to install Devin Rust for the current Windows user and add
-it to the Start menu.
+it to the Start menu. If you have both builds, choose `install.cmd gnu` or
+`install.cmd msvc`. For a packaged release, extract the full Windows ZIP
+and run `install.cmd` in the extracted folder.
 
 1. Click **Sign in with Devin**. Complete the CLI's browser login and wait
    for **Devin connected**. The app does not ask for passwords or store tokens.
@@ -33,7 +35,8 @@ when switching folders. Only UTF-8 text up to 2 MB is supported.
 The same app builds on macOS and Linux with `./build.sh` (`./build.sh build --release`,
 `./build.sh test`). Linux needs `pkg-config libasound2-dev libssl-dev libgtk-3-dev
 libxkbcommon-dev libwayland-dev`. GitHub Actions (`.github/workflows/build.yml`) builds and
-tests all three systems on every push and uploads `devin-rust.exe`, `Devin Rust.app` (zipped,
+tests all three systems on every push and uploads a Windows installer ZIP,
+`devin-rust.exe`, `Devin Rust.app` (zipped,
 ad-hoc signed, not notarized) and a Linux tarball as artifacts.
 
 What differs per system lives in `src/platform.rs`:

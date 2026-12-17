@@ -39,12 +39,23 @@ jobs:
       - name: Test
         run: cargo test --locked
 
-      - name: Package Windows
+      - name: Package and verify Windows installer
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          mkdir dist
-          cp target/release/devin-rust.exe dist/
+          New-Item -ItemType Directory -Path dist, package/target/msvc/release, package/assets/models -Force
+          Copy-Item target/release/devin-rust.exe dist/
+          Copy-Item target/release/devin-rust.exe package/target/msvc/release/
+          Copy-Item install.cmd, install.ps1 package/
+          Copy-Item assets/models/LICENSE package/assets/models/
+          Compress-Archive package/* dist/Devin-Rust-Windows.zip
+          Expand-Archive dist/Devin-Rust-Windows.zip verify
+          .\verify\install.cmd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs/Devin Rust/Devin Rust.exe'
+          if ((Get-FileHash $installed).Hash -ne (Get-FileHash target/release/devin-rust.exe).Hash) {
+            throw 'Installed executable differs from release'
+          }
 
       - name: Package macOS app
         if: runner.os == 'macOS'
@@ -58,7 +69,8 @@ jobs:
           mkdir dist
           cp target/release/devin-rust dist/
           cp scripts/devin-rust.desktop dist/
-          tar -czf dist/Devin-Rust-Linux.tar.gz -C dist devin-rust devin-rust.desktop
+          cp assets/models/LICENSE dist/LICENSE-models.txt
+          tar -czf dist/Devin-Rust-Linux.tar.gz -C dist devin-rust devin-rust.desktop LICENSE-models.txt
 
       - uses: actions/upload-artifact@v4
         with:

@@ -3,10 +3,11 @@ setlocal
 cd /d "%~dp0"
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 for /f "delims=" %%i in ('rustc --print sysroot') do set "PATH=%%i\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained;%PATH%"
-set "CARGO_TARGET_DIR=%~dp0target\gnu"
+set "CARGO_TARGET_DIR=%~dp0target\msvc"
 set "ZIG_EXE=%LOCALAPPDATA%\SkylerTools\zig\zig.exe"
-rustc -vV | findstr /c:"host: x86_64-pc-windows-gnu" >nul
-if errorlevel 1 goto cargo
+rustc -vV | findstr /c:"-windows-msvc" >nul
+if not errorlevel 1 goto cargo
+set "CARGO_TARGET_DIR=%~dp0target\gnu"
 if exist "%ZIG_EXE%" (
   if not exist target mkdir target
   if not exist target\zig-dlltool.exe rustc zig_dlltool.rs -o target\zig-dlltool.exe || exit /b 1
