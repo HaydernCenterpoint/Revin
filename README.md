@@ -16,7 +16,9 @@ it to the Start menu.
 3. **Send** starts a real agent turn using your Devin account. Save or
    Ctrl+Enter on the dashboard stores a local prompt without sending it.
 4. Review permission requests in the chat. Send or queue follow-ups with
-   Ctrl+Enter. Stop requests cancellation. Session tabs can keep local, cloud,
+   Ctrl+Enter. Stopping a turn, a failed turn or a disconnect pauses queued
+   messages in that tab. **Send next** resumes the queue. New text and voice
+   messages leave it paused. Session tabs can keep local, cloud,
    aicore, child, SSH and WSL conversations running in the background.
 5. Select a saved conversation to reload it via Devin. Drafts have no agent
    session until sent. Session history lists work started from this app.

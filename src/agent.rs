@@ -1183,6 +1183,8 @@ pub struct Chat {
     pub tab_id: u64,
     pub parent: Option<u64>,
     pub queue: std::collections::VecDeque<crate::sessions::FollowUp>,
+    /// Unlike a turn's stop flag, this survives unrelated text and voice prompts.
+    pub queue_paused: bool,
     pub servers: Vec<Value>,
     pub id: Option<String>,
     pub title: String,

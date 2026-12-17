@@ -44,6 +44,33 @@ struct Changes {
 }
 
 impl Chat {
+    pub fn pause_queue(&mut self) {
+        self.queue_paused = !self.queue.is_empty();
+    }
+
+    fn remove_next(&mut self) {
+        self.queue.pop_front();
+        if self.queue.is_empty() {
+            self.queue_paused = false;
+        }
+    }
+
+    fn can_send_next(&self) -> bool {
+        self.connected && !self.waiting && self.permissions.is_empty()
+    }
+
+    fn send_next(&mut self, transport: &Transport) -> bool {
+        if !self.can_send_next() {
+            return false;
+        }
+        let Some(next) = self.queue.pop_front() else {
+            return false;
+        };
+        self.queue_paused = false;
+        transport.send(self.prompt(next.text, &next.files));
+        true
+    }
+
     pub fn has_unsent(&self, draft: &str, attachments: &[(String, String)]) -> bool {
         !draft.is_empty()
             || !attachments.is_empty()
@@ -104,6 +131,7 @@ impl Chat {
             let replies = match event.and_then(|msg| self.handle(msg, folder)) {
                 Ok(replies) => replies,
                 Err(e) => {
+                    self.pause_queue();
                     self.connected = false;
                     self.waiting = false;
                     self.permissions.clear();
@@ -117,18 +145,17 @@ impl Chat {
                 t.send(reply);
             }
             changes.connected |= !was_connected && self.connected;
+            if was_connected && !self.connected {
+                self.pause_queue();
+            }
             changes.permission |= !had_permission && !self.permissions.is_empty();
             if waiting && !self.waiting && was_connected {
                 self.stopped |= interrupted;
                 changes.failed |= failed;
-                if !failed
-                    && !self.stopped
-                    && self.connected
-                    && self.permissions.is_empty()
-                    && let Some(next) = self.queue.pop_front()
-                {
-                    t.send(self.prompt(next.text, &next.files));
-                } else {
+                if failed || self.stopped {
+                    self.pause_queue();
+                }
+                if self.queue_paused || !self.send_next(t) {
                     changes.finished = true;
                 }
             }
@@ -369,6 +396,7 @@ impl App {
                 files: old.pending_attachments,
             });
         }
+        self.chat.pause_queue();
         self.goto_view(View::Sessions);
     }
 
@@ -533,20 +561,20 @@ impl App {
             let Some(front) = self.chat.queue.front() else {
                 return;
             };
-            ui.label(format!(
-                "{} queued · {}",
-                self.chat.queue.len(),
-                short(&front.text, 28)
-            ))
-            .on_hover_text(&front.text);
-            if ui.small_button("Remove").clicked() {
-                self.chat.queue.pop_front();
-            } else if !self.chat.waiting
-                && self.chat.connected
-                && ui.small_button("Send next").clicked()
-                && let (Some(t), Some(next)) = (&self.transport, self.chat.queue.pop_front())
-            {
-                t.send(self.chat.prompt(next.text, &next.files));
+            let status = if self.chat.queue_paused {
+                "paused"
+            } else {
+                "queued"
+            };
+            ui.label(format!("{} {status}", self.chat.queue.len()));
+            let remove = ui.small_button("Remove").clicked();
+            let send = self.chat.can_send_next() && ui.small_button("Send next").clicked();
+            ui.add(Label::new(short(&front.text, 28)).truncate())
+                .on_hover_text(&front.text);
+            if remove {
+                self.chat.remove_next();
+            } else if send && let Some(t) = &self.transport {
+                self.chat.send_next(t);
             }
         });
     }
@@ -677,6 +705,9 @@ mod tests {
         assert!(!chat.waiting);
         assert!(outgoing.try_recv().is_err());
         assert_eq!(chat.queue.front().unwrap().text, "third");
+        assert!(chat.queue_paused);
+        chat.remove_next();
+        assert!(!chat.queue_paused);
     }
 
     #[test]
@@ -699,5 +730,79 @@ mod tests {
         assert!(chat.stopped);
         assert_eq!(chat.queue.len(), 1);
         assert!(outgoing.try_recv().is_err());
+
+        let unrelated = chat.prompt("different question".into(), &[]);
+        incoming
+            .send(Ok(
+                json!({"id":unrelated["id"],"result":{"stopReason":"end_turn"}}),
+            ))
+            .unwrap();
+        chat.receive(&mut transport, Path::new("."));
+        assert!(
+            outgoing.try_recv().is_err(),
+            "a fresh prompt must not release the queue"
+        );
+        assert_eq!(chat.queue.len(), 1);
+
+        chat.queue.push_back(FollowUp {
+            text: "last".into(),
+            files: vec![],
+        });
+        assert!(chat.send_next(transport.as_ref().unwrap()));
+        let resumed = outgoing.try_recv().unwrap();
+        assert_eq!(resumed["params"]["prompt"][0]["text"], "next");
+        assert!(!chat.send_next(transport.as_ref().unwrap()));
+        incoming
+            .send(Ok(
+                json!({"id":resumed["id"],"result":{"stopReason":"end_turn"}}),
+            ))
+            .unwrap();
+        chat.receive(&mut transport, Path::new("."));
+        assert_eq!(
+            outgoing.try_recv().unwrap()["params"]["prompt"][0]["text"],
+            "last"
+        );
+        assert!(chat.queue.is_empty());
+    }
+
+    #[test]
+    fn cloud_reconnect_keeps_queued_files_paused() {
+        let (transport, incoming, outgoing) = Transport::simulated();
+        let mut transport = Some(transport);
+        let mut chat = Chat::draft("Cloud".into());
+        chat.is_cloud = true;
+        chat.connected = true;
+        chat.id = Some("session".into());
+        chat.prompt("starting".into(), &[]);
+        chat.queue.push_back(FollowUp {
+            text: "review".into(),
+            files: vec![("notes".into(), "attached text".into())],
+        });
+        for event in [
+            json!({"method":"_devin_rust/reconnecting"}),
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{}}),
+        ] {
+            incoming.send(Ok(event)).unwrap();
+        }
+        chat.receive(&mut transport, Path::new("."));
+        assert_eq!(outgoing.try_recv().unwrap()["method"], "session/load");
+        assert!(chat.connected && chat.queue_paused);
+        let voice = chat.prompt("voice transcript".into(), &[]);
+        incoming
+            .send(Ok(
+                json!({"id":voice["id"],"result":{"stopReason":"end_turn"}}),
+            ))
+            .unwrap();
+        chat.receive(&mut transport, Path::new("."));
+        assert!(outgoing.try_recv().is_err());
+        assert!(chat.send_next(transport.as_ref().unwrap()));
+        let sent = outgoing.try_recv().unwrap();
+        assert!(
+            sent["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("attached text")
+        );
     }
 }

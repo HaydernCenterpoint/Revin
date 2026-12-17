@@ -397,6 +397,7 @@ impl App {
     }
 
     fn stop(&mut self) {
+        self.chat.pause_queue();
         if self.chat.stopped || !self.chat.connected {
             self.disconnect("Stopped by you.".into());
         } else if let Some(t) = &self.transport {
