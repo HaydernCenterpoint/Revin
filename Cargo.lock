@@ -966,6 +966,7 @@ dependencies = [
  "eframe",
  "image",
  "native-tls",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",

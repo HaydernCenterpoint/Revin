@@ -16,6 +16,9 @@ tempfile = "3"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 wry = { version = "0.57", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
 [profile.dev]
 debug = 0
 

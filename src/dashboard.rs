@@ -130,7 +130,7 @@ impl App {
         motion::progress(ui.ctx(), now - self.screen_since - delay as f64, 0.45)
     }
 
-    fn composer(&mut self, ui: &mut Ui, c: Rect) {
+    pub(crate) fn composer(&mut self, ui: &mut Ui, c: Rect) {
         self.art.panel(ui, c, 14);
         let p = ui.painter().clone();
         let mut text_top = c.top() + 14.;
@@ -237,9 +237,6 @@ impl App {
 
         // Split send button: arrow runs the prompt, chevron picks local / cloud / draft.
         let send = rect(pos2(c.right() - 16. - 56., y - 13.), 56., 26.);
-        p.rect_filled(send, 13, Color32::from_gray(204));
-        let send_main = rect(send.min, 32., 26.);
-        let send_more = Rect::from_min_max(pos2(send.left() + 32., send.top()), send.max);
         let run_tip = if self.aicore_mode {
             "Run with aicore and your model"
         } else if self.cloud_mode {
@@ -248,95 +245,46 @@ impl App {
             "Run locally"
         };
         let run_tip = format!("{run_tip} ({}Enter)", platform::SHORTCUT);
-        let main_resp = ui
-            .interact(
-                send_main,
-                ui.scope_id().with("composer_send"),
-                Sense::click(),
-            )
-            .on_hover_text(run_tip)
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let more_resp = ui
-            .interact(
-                send_more,
-                ui.scope_id().with("composer_send_more"),
-                Sense::click(),
-            )
-            .on_hover_text("Where to run")
-            .on_hover_cursor(CursorIcon::PointingHand);
-        let shade = |resp: &Response| {
-            Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8)
+        let (main_resp, more_resp) =
+            model_picker::send_split_button(ui, send, "composer_send", false, &run_tip);
+        let target = if self.aicore_mode {
+            model_picker::SendTarget::Aicore
+        } else if self.cloud_mode {
+            model_picker::SendTarget::Cloud
+        } else {
+            model_picker::SendTarget::Local
         };
-        p.rect_filled(
-            send_main,
-            CornerRadius {
-                nw: 13,
-                sw: 13,
-                ne: 0,
-                se: 0,
-            },
-            shade(&main_resp),
+        let send_action = model_picker::show_home_send_menu(
+            &more_resp,
+            !self.draft.trim().is_empty(),
+            target,
         );
-        p.rect_filled(
-            send_more,
-            CornerRadius {
-                nw: 0,
-                sw: 0,
-                ne: 13,
-                se: 13,
-            },
-            shade(&more_resp),
-        );
-        let ink = Color32::from_gray(28);
-        art::arrow_up(&p, send_main.center() + vec2(1., 0.), ink);
-        p.line_segment(
-            [
-                pos2(send.left() + 32., send.top() + 6.),
-                pos2(send.left() + 32., send.bottom() - 6.),
-            ],
-            Stroke::new(1., Color32::from_gray(150)),
-        );
-        art::chevron(&p, send_more.center() + vec2(-1., 0.), vec2(0., 1.), ink);
-        let mut save_draft = false;
-        motion::menu(&more_resp, 200., |ui| {
-            let mut target = None;
-            if ui
-                .selectable_label(!self.cloud_mode && !self.aicore_mode, "Run locally")
-                .clicked()
-            {
-                target = Some((false, false));
-            }
-            if ui
-                .selectable_label(self.cloud_mode && !self.aicore_mode, "Run in Devin Cloud")
-                .clicked()
-            {
-                target = Some((true, false));
-            }
-            if ui
-                .selectable_label(self.aicore_mode, "Run with aicore (your model)")
-                .on_hover_text("Built-in agent core talking to your own model API. Configure it in Settings > Harness.")
-                .clicked()
-            {
-                target = Some((false, true));
-            }
-            if let Some((cloud, aicore)) = target {
+        let bg_shortcut = ui.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter)
+        });
+        let run_shortcut = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        match send_action {
+            Some(model_picker::HomeSendAction::StartBackground) => self.submit_background(),
+            Some(model_picker::HomeSendAction::SaveDraft) => self.submit(false),
+            Some(model_picker::HomeSendAction::Target(next)) => {
+                let (cloud, aicore) = match next {
+                    model_picker::SendTarget::Local => (false, false),
+                    model_picker::SendTarget::Cloud => (true, false),
+                    model_picker::SendTarget::Aicore => (false, true),
+                };
                 self.cloud_mode = cloud;
                 self.aicore_mode = aicore;
                 self.prefs.run_in_cloud = cloud;
                 self.prefs.run_with_aicore = aicore;
                 self.save_prefs();
             }
-            ui.separator();
-            if ui.button("Save as draft").clicked() {
-                save_draft = true;
+            None => {
+                if bg_shortcut {
+                    self.submit_background();
+                } else if main_resp.clicked() || run_shortcut {
+                    self.submit(true);
+                }
             }
-        });
-        if save_draft {
-            self.submit(false);
-        } else if main_resp.clicked()
-            || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter))
-        {
-            self.submit(true);
         }
 
         let model_value = self.model_for(self.aicore_mode);

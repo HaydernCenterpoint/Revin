@@ -893,6 +893,383 @@ pub fn show_folder_menu(
     action
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendTarget {
+    Local,
+    Cloud,
+    Aicore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeSendAction {
+    StartBackground,
+    SaveDraft,
+    Target(SendTarget),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatSendAction {
+    SendNow,
+    Queue,
+    SideChat,
+    Stop,
+    NewSession,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendShortcutKind {
+    Send,
+    Background,
+    Stop,
+}
+
+/// Platform keycap labels matching Devin's send dropdown shortcut badges.
+pub fn send_keys(kind: SendShortcutKind) -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        match kind {
+            SendShortcutKind::Send => &["⌘", "↵"],
+            SendShortcutKind::Background => &["⌘", "⇧", "↵"],
+            SendShortcutKind::Stop => &["⌘", "⇧", "⌫"],
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match kind {
+            SendShortcutKind::Send => &["Ctrl", "Enter"],
+            SendShortcutKind::Background => &["Ctrl", "Shift", "Enter"],
+            SendShortcutKind::Stop => &["Ctrl", "Shift", "Backspace"],
+        }
+    }
+}
+
+/// Split send pill (56×26) matching the Devin app: primary action on the left (arrow up or stop
+/// square) and dropdown chevron ("More send options") on the right.
+pub fn send_split_button(
+    ui: &mut Ui,
+    r: Rect,
+    salt: &str,
+    stop: bool,
+    primary_tip: &str,
+) -> (Response, Response) {
+    let p = ui.painter().clone();
+    let main_r = rect(r.min, 32., r.height());
+    let more_r = Rect::from_min_max(pos2(r.left() + 32., r.top()), r.max);
+    let main_resp = ui
+        .interact(main_r, ui.scope_id().with((salt, "main")), Sense::click())
+        .on_hover_text(primary_tip)
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let more_resp = ui
+        .interact(more_r, ui.scope_id().with((salt, "more")), Sense::click())
+        .on_hover_text("More send options")
+        .on_hover_cursor(CursorIcon::PointingHand);
+
+    let radius = (r.height() * 0.5).round() as u8;
+    p.rect_filled(r, radius, Color32::from_gray(204));
+    let shade = |resp: &Response| {
+        Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8)
+    };
+    p.rect_filled(
+        main_r,
+        CornerRadius {
+            nw: radius,
+            sw: radius,
+            ne: 0,
+            se: 0,
+        },
+        shade(&main_resp),
+    );
+    p.rect_filled(
+        more_r,
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: radius,
+            se: radius,
+        },
+        shade(&more_resp),
+    );
+    let ink = Color32::from_gray(28);
+    if stop {
+        art::stop_icon(&p, main_r.center() + vec2(1., 0.), ink);
+    } else {
+        art::arrow_up(&p, main_r.center() + vec2(1., 0.), ink);
+    }
+    p.line_segment(
+        [
+            pos2(r.left() + 32., r.top() + 6.),
+            pos2(r.left() + 32., r.bottom() - 6.),
+        ],
+        Stroke::new(1., Color32::from_gray(150)),
+    );
+    art::chevron(&p, more_r.center() + vec2(-1., 0.), Vec2::DOWN, ink);
+    (main_resp, more_resp)
+}
+
+fn paint_keycaps(ui: &Ui, right_x: f32, center_y: f32, keys: &[&str], fg: Color32) -> f32 {
+    if keys.is_empty() {
+        return 0.;
+    }
+    let font = FontId::proportional(11.);
+    let mut cursor = right_x;
+    let mut total = 0.;
+    for key in keys.iter().rev() {
+        let galley = ui.painter().layout_no_wrap((*key).to_owned(), font.clone(), fg);
+        let w = (galley.size().x + 10.).max(18.);
+        let cap = rect(pos2(cursor - w, center_y - 9.), w, 18.);
+        ui.painter()
+            .rect_filled(cap, 4, Color32::from_white_alpha(12));
+        ui.painter().rect_stroke(
+            cap,
+            4,
+            Stroke::new(1., Color32::from_white_alpha(22)),
+            StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(cap.center().x - galley.size().x * 0.5, cap.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+        cursor -= w + 3.;
+        total += w + 3.;
+    }
+    total
+}
+
+fn send_menu_row(
+    ui: &mut Ui,
+    icon: snapicon::Icon,
+    label: &str,
+    keys: &[&str],
+    checked: bool,
+    enabled: bool,
+    danger: bool,
+    hover_tip: Option<&str>,
+) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (r, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), sense);
+    let fill = if checked {
+        Color32::from_white_alpha(14)
+    } else if enabled {
+        if danger {
+            RED.gamma_multiply(motion::hover(ui.ctx(), &resp) * 0.16)
+        } else {
+            motion::hover_fill(ui.ctx(), &resp, 14)
+        }
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(r, 7, fill);
+    let text_col = if !enabled {
+        SUB.gamma_multiply(0.55)
+    } else if danger {
+        RED
+    } else {
+        FG
+    };
+    let icon_col = if !enabled {
+        SUB.gamma_multiply(0.55)
+    } else if danger {
+        RED
+    } else if checked || resp.hovered() {
+        FG
+    } else {
+        FG2
+    };
+    snapicon::paint_resp(ui, pos2(r.left() + 17., r.center().y), icon, 13., icon_col, &resp);
+    let right_used = if checked {
+        art::glyph(ui.painter(), pos2(r.right() - 14., r.center().y), '', 12., FG);
+        28.
+    } else {
+        let cap_col = if enabled { SUB } else { SUB.gamma_multiply(0.55) };
+        paint_keycaps(ui, r.right() - 8., r.center().y, keys, cap_col) + 12.
+    };
+    let label_w = (r.width() - 34. - right_used).max(60.);
+    let font = if checked { semi(13.5) } else { FontId::proportional(13.5) };
+    let mut job = eframe::egui::text::LayoutJob::single_section(
+        label.to_owned(),
+        TextFormat::simple(font, text_col),
+    );
+    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(label_w);
+    let galley = ui.painter().layout_job(job);
+    ui.painter()
+        .galley(pos2(r.left() + 34., r.center().y - galley.size().y * 0.5), galley, text_col);
+    if let Some(tip) = hover_tip {
+        resp = resp.on_hover_text(tip);
+    }
+    if enabled {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    enabled && resp.clicked()
+}
+
+/// Right-aligned send dropdown for the home composer matching Devin's send options menu.
+pub fn show_home_send_menu(
+    anchor: &Response,
+    has_draft: bool,
+    target: SendTarget,
+) -> Option<HomeSendAction> {
+    let mut action = None;
+    let empty_tip = (!has_draft).then_some("Type a prompt first");
+    motion::menu_end(anchor, 354., |ui| {
+        if send_menu_row(
+            ui,
+            snapicon::Icon::ExternalLink,
+            "Start session in background",
+            send_keys(SendShortcutKind::Background),
+            false,
+            has_draft,
+            false,
+            empty_tip,
+        ) {
+            action = Some(HomeSendAction::StartBackground);
+            ui.close();
+        }
+        if send_menu_row(
+            ui,
+            snapicon::Icon::FileText,
+            "Save as draft",
+            &[],
+            false,
+            has_draft,
+            false,
+            empty_tip,
+        ) {
+            action = Some(HomeSendAction::SaveDraft);
+            ui.close();
+        }
+        ui.add_space(3.);
+        ui.separator();
+        section_header(ui, "Where to run");
+        for (t, icon, label, tip) in [
+            (SendTarget::Local, snapicon::Icon::Monitor, "Local", None),
+            (SendTarget::Cloud, snapicon::Icon::Cloud, "Devin Cloud", None),
+            (
+                SendTarget::Aicore,
+                snapicon::Icon::Bot,
+                "aicore (your model)",
+                Some("Built-in agent core talking to your own model API. Configure it in Settings > Harness."),
+            ),
+        ] {
+            if send_menu_row(ui, icon, label, &[], target == t, true, false, tip) {
+                action = Some(HomeSendAction::Target(t));
+                ui.close();
+            }
+        }
+    });
+    action
+}
+
+/// Right-aligned send dropdown for the chat composer matching Devin's follow-up / stop menu.
+pub fn show_chat_send_menu(
+    anchor: &Response,
+    waiting: bool,
+    stopped: bool,
+    has_draft: bool,
+    can_queue: bool,
+    can_side_chat: bool,
+) -> Option<ChatSendAction> {
+    let mut action = None;
+    let empty_tip = (!has_draft).then_some("Type a message first");
+    motion::menu_end(anchor, 294., |ui| {
+        if waiting {
+            if can_queue && !stopped
+                && send_menu_row(
+                    ui,
+                    snapicon::Icon::Plus,
+                    "Add to queue",
+                    send_keys(SendShortcutKind::Send),
+                    false,
+                    has_draft,
+                    false,
+                    empty_tip,
+                )
+            {
+                action = Some(ChatSendAction::Queue);
+                ui.close();
+            }
+            if can_side_chat
+                && send_menu_row(
+                    ui,
+                    snapicon::Icon::MessageCircle,
+                    "Ask in side chat",
+                    &[],
+                    false,
+                    true,
+                    false,
+                    None,
+                )
+            {
+                action = Some(ChatSendAction::SideChat);
+                ui.close();
+            }
+            ui.add_space(3.);
+            ui.separator();
+            ui.add_space(2.);
+            let stop_label = if stopped { "Disconnect" } else { "Stop Devin" };
+            if send_menu_row(
+                ui,
+                snapicon::Icon::Close,
+                stop_label,
+                send_keys(SendShortcutKind::Stop),
+                false,
+                true,
+                true,
+                None,
+            ) {
+                action = Some(ChatSendAction::Stop);
+                ui.close();
+            }
+        } else {
+            if send_menu_row(
+                ui,
+                snapicon::Icon::Zap,
+                "Send now",
+                send_keys(SendShortcutKind::Send),
+                false,
+                has_draft,
+                false,
+                empty_tip,
+            ) {
+                action = Some(ChatSendAction::SendNow);
+                ui.close();
+            }
+            if can_side_chat
+                && send_menu_row(
+                    ui,
+                    snapicon::Icon::MessageCircle,
+                    "Ask in side chat",
+                    &[],
+                    false,
+                    true,
+                    false,
+                    None,
+                )
+            {
+                action = Some(ChatSendAction::SideChat);
+                ui.close();
+            }
+            ui.add_space(3.);
+            ui.separator();
+            ui.add_space(2.);
+            if send_menu_row(
+                ui,
+                snapicon::Icon::Plus,
+                "New session",
+                &[],
+                false,
+                true,
+                false,
+                None,
+            ) {
+                action = Some(ChatSendAction::NewSession);
+                ui.close();
+            }
+        }
+    });
+    action
+}
+
 pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Rect {
     let right = if extra_height(composer.width()) > 0. {
         composer.right() - 12.
@@ -1985,6 +2362,14 @@ mod tests {
         let abbr = short_path(&home_child);
         assert!(abbr.starts_with('~'));
         assert_eq!(folder_name(&home_child), "demo");
+    }
+
+    #[test]
+    fn send_shortcut_keycaps_are_non_empty_and_distinct() {
+        assert_eq!(send_keys(SendShortcutKind::Send).len(), 2);
+        assert_eq!(send_keys(SendShortcutKind::Background).len(), 3);
+        assert_eq!(send_keys(SendShortcutKind::Stop).len(), 3);
+        assert_ne!(send_keys(SendShortcutKind::Background), send_keys(SendShortcutKind::Stop));
     }
 }
 

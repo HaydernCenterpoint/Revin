@@ -1,0 +1,89 @@
+{
+  "name": "devin-ai-bridge",
+  "displayName": "Devin AI Bridge",
+  "description": "Connects RSCode IDE view to Devin Rust AI panel (active file, selection, diagnostics, and quick AI commands).",
+  "publisher": "devin",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "*"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "devinAi.askSelection",
+        "title": "Ask about Selection",
+        "category": "Devin"
+      },
+      {
+        "command": "devinAi.explainSelection",
+        "title": "Explain Selection",
+        "category": "Devin"
+      },
+      {
+        "command": "devinAi.fixSelection",
+        "title": "Fix with Devin",
+        "category": "Devin"
+      },
+      {
+        "command": "devinAi.reviewFile",
+        "title": "Review Active File",
+        "category": "Devin"
+      },
+      {
+        "command": "devinAi.addContext",
+        "title": "Add Selection to Context",
+        "category": "Devin"
+      },
+      {
+        "command": "devinAi.togglePanel",
+        "title": "Toggle AI Sidebar",
+        "category": "Devin"
+      },
+      {
+        "command": "devinAi.switchToAgents",
+        "title": "Switch to Agents View",
+        "category": "Devin"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "devinAi.askSelection",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "devinAi.togglePanel",
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+d"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "devinAi.askSelection",
+          "group": "1_devin@1"
+        },
+        {
+          "command": "devinAi.explainSelection",
+          "group": "1_devin@2"
+        },
+        {
+          "command": "devinAi.fixSelection",
+          "group": "1_devin@3"
+        },
+        {
+          "command": "devinAi.addContext",
+          "group": "1_devin@4"
+        }
+      ]
+    }
+  }
+}

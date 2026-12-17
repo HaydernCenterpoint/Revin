@@ -17,6 +17,11 @@ mod directory;
 mod editor;
 mod git;
 mod github;
+mod ide;
+#[cfg(not(windows))]
+mod ide_unix;
+#[cfg(windows)]
+mod ide_win;
 mod model_picker;
 mod motion;
 mod platform;
@@ -333,6 +338,7 @@ struct App {
     speaker: voice::Speaker,
     focus_prompt: bool,
     editor: editor::Editor,
+    ide: ide::IdeState,
     terminal: editor::TerminalPane,
     art: art::Horizon,
     path: PathBuf,
@@ -515,6 +521,7 @@ impl App {
 
     pub fn set_folder(&mut self, dir: PathBuf) {
         self.folder = dir.clone();
+        self.ide.open_folder(&dir);
         self.prefs.recent_folders.retain(|f| f != &dir);
         self.prefs.recent_folders.insert(0, dir.clone());
         self.prefs.recent_folders.truncate(8);
@@ -820,6 +827,15 @@ impl App {
         }
     }
 
+    fn submit_background(&mut self) {
+        self.submit(true);
+        if self.chatting {
+            let title = self.chat.title.clone();
+            self.park_chat();
+            self.notice = format!("Started \"{}\" in background", short(&title, 48));
+        }
+    }
+
     pub fn open_terminal(&mut self) {
         self.notice = match platform::open_terminal(&self.folder) {
             Ok(()) => "Opened in a new terminal".into(),
@@ -843,8 +859,8 @@ impl App {
         let mut action = None;
         motion::menu(anchor, 200., |ui| {
             for (view, label) in [
-                (View::Sessions, "Sessions"),
-                (View::Editor, "Editor"),
+                (View::Sessions, "Agents view"),
+                (View::Editor, "IDE view (RSCode)"),
                 (View::Split, "Split view"),
                 (View::Browser, "Browser"),
                 (View::Tools, "Tools & billing"),
@@ -997,9 +1013,119 @@ impl App {
             if fwd_ok { FG2 } else { Color32::from_gray(90) },
         );
 
+        // Mode switcher matching Devin Desktop: Agents <-> IDE (RSCode + Devin AI).
+        let in_ide = self.view == View::Editor;
+        let mode_label = if in_ide { "IDE" } else { "Agents" };
+        let mode_w = text_width(ui, mode_label, semi(13.)) + 32.;
+        let mode_r = rect(pos2(nav.right() + 8., y - 14.), mode_w, 28.);
+        let mode_btn = hit(ui, mode_r, "tb_mode").on_hover_text(format!(
+            "Switch between Agents view and IDE view ({}E)",
+            platform::SHORTCUT
+        ));
+        if in_ide || mode_btn.hovered() {
+            pill(ui, mode_r);
+        }
+        p.text(
+            pos2(mode_r.left() + 10., y),
+            Align2::LEFT_CENTER,
+            mode_label,
+            semi(13.),
+            if in_ide || mode_btn.hovered() { FG } else { FG2 },
+        );
+        art::chevron(
+            &p,
+            pos2(mode_r.right() - 12., y),
+            vec2(0., 1.),
+            if in_ide || mode_btn.hovered() { FG } else { SUB },
+        );
+        let mut mode_pick = None;
+        motion::menu(&mode_btn, 226., |ui| {
+            for (idx, icon, label, active) in [
+                (0u8, snapicon::Icon::Bot, "Agents view", !in_ide),
+                (1u8, snapicon::Icon::Code, "IDE view", in_ide),
+            ] {
+                let (r, resp) = hover_row(ui, 32.);
+                if active {
+                    ui.painter().rect_filled(r, 7, Color32::from_white_alpha(14));
+                }
+                snapicon::paint_resp(
+                    ui,
+                    pos2(r.left() + 16., r.center().y),
+                    icon,
+                    13.5,
+                    if active || resp.hovered() { FG } else { FG2 },
+                    &resp,
+                );
+                ui.painter().text(
+                    pos2(r.left() + 34., r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    if active { semi(13.5) } else { FontId::proportional(13.5) },
+                    FG,
+                );
+                if active {
+                    art::glyph(ui.painter(), pos2(r.right() - 14., r.center().y), '', 12., FG);
+                }
+                if resp.clicked() {
+                    mode_pick = Some(idx);
+                    ui.close();
+                }
+            }
+            ui.add_space(3.);
+            ui.separator();
+            ui.add_space(2.);
+            for (idx, icon, label) in [
+                (2u8, snapicon::Icon::FileText, "Built-in Rust editor"),
+                (3u8, snapicon::Icon::Globe, "Browser preview"),
+                (4u8, snapicon::Icon::Wrench, "Tools & billing"),
+            ] {
+                let (r, resp) = hover_row(ui, 30.);
+                snapicon::paint_resp(
+                    ui,
+                    pos2(r.left() + 16., r.center().y),
+                    icon,
+                    13.,
+                    if resp.hovered() { FG } else { FG2 },
+                    &resp,
+                );
+                ui.painter().text(
+                    pos2(r.left() + 34., r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.),
+                    FG2,
+                );
+                if resp.clicked() {
+                    mode_pick = Some(idx);
+                    ui.close();
+                }
+            }
+        });
+        match mode_pick {
+            Some(0) => self.goto_view(View::Sessions),
+            Some(1) => {
+                self.ide.engine = ide::IdeEngine::RsCode;
+                self.goto_view(View::Editor);
+            }
+            Some(2) => {
+                self.ide.engine = ide::IdeEngine::BuiltIn;
+                self.goto_view(View::Editor);
+            }
+            Some(3) => self.goto_view(View::Browser),
+            Some(4) => self.goto_view(View::Tools),
+            _ => {}
+        }
+
         // Search across sessions, centered on the window.
-        let search_w = (screen.width() - 560.).clamp(160., 600.);
-        let search = Rect::from_center_size(pos2(bar.center().x, y), vec2(search_w, 28.));
+        let search_min_left = mode_r.right() + 12.;
+        let search_max_right = bar.right() - caption_w - 112.;
+        let avail_search = (search_max_right - search_min_left).max(140.);
+        let search_w = (screen.width() - 580.).clamp(140., 580.).min(avail_search);
+        let search_cx = bar
+            .center()
+            .x
+            .clamp(search_min_left + search_w * 0.5, search_max_right - search_w * 0.5);
+        let search = Rect::from_center_size(pos2(search_cx, y), vec2(search_w, 28.));
         pill(ui, search);
         art::glyph(&p, pos2(search.left() + 16., y), '\u{e721}', 12., SUB);
         let search_resp = ui.place(
@@ -1352,7 +1478,7 @@ impl eframe::App for App {
                         self.home(ui, area);
                     }
                 }
-                View::Editor => self.workspace(ui, area),
+                View::Editor => self.ide_screen(ui, frame, area),
                 View::Browser => {
                     let mut page = area;
                     if self.desktop.browser.split && self.chatting {
@@ -1421,6 +1547,15 @@ impl eframe::App for App {
                 && !self.desktop.workspaces.open
                 && self.chat.permissions.is_empty()
                 && !ctx.memory(|m| m.top_modal_layer().is_some()),
+        );
+        self.ide.sync_visibility(
+            &ctx,
+            signed_in
+                && self.view == View::Editor
+                && !self.desktop.palette
+                && !self.desktop.inbox
+                && !self.desktop.workspaces.open
+                && self.chat.permissions.is_empty(),
         );
         self.editor.guard_exit(ui.ctx());
         if !self.notice.is_empty() {
@@ -1623,6 +1758,7 @@ fn main() -> eframe::Result {
                 speaker: voice::Speaker::default(),
                 focus_prompt: false,
                 editor: Default::default(),
+                ide: Default::default(),
                 terminal: Default::default(),
                 art: art::Horizon::new(ctx),
                 path,

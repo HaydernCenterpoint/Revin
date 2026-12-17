@@ -1,0 +1,1414 @@
+//! IDE view wrapping RSCode (VS Code rebuilt in Rust) alongside the live Devin AI panel,
+//! with a two-way loopback bridge for active file/selection context, diagnostics, and quick AI actions.
+use super::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[cfg(windows)]
+use crate::ide_win::Host as PlatformHost;
+#[cfg(not(windows))]
+use crate::ide_unix::Host as PlatformHost;
+
+const EXT_PACKAGE_JSON: &str = include_str!("../assets/rscode-devin-ai/package.json");
+const EXT_JS: &str = include_str!("../assets/rscode-devin-ai/extension.js");
+const RSCODE_RELEASES_API: &str = "https://api.github.com/repos/rokartur/rscode/releases/latest";
+const MAX_HTTP_BODY: usize = 256 * 1024;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IdeEngine {
+    #[default]
+    RsCode,
+    BuiltIn,
+}
+
+#[derive(Default, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeContext {
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub relative_path: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub start_line: usize,
+    #[serde(default)]
+    pub end_line: usize,
+    #[serde(default)]
+    pub selection: String,
+    #[serde(default)]
+    pub diagnostics_count: usize,
+    #[serde(default)]
+    pub diagnostics_summary: String,
+}
+
+impl IdeContext {
+    pub fn label(&self) -> String {
+        let name = if !self.relative_path.is_empty() {
+            self.relative_path.as_str()
+        } else {
+            Path::new(&self.file)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+        };
+        if name.is_empty() {
+            return String::new();
+        }
+        if self.start_line > 0 && self.end_line > self.start_line {
+            format!("{name}:{}-{}", self.start_line, self.end_line)
+        } else if self.start_line > 0 {
+            format!("{name}:{}", self.start_line)
+        } else {
+            name.to_owned()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdeAction {
+    Ask,
+    Explain,
+    Fix,
+    Review,
+    Attach,
+    ToggleAi,
+    SwitchAgents,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum BridgeCommand {
+    OpenFile {
+        path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<usize>,
+    },
+    OpenFolder {
+        path: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum BridgeEvent {
+    Context(IdeContext),
+    Action(IdeAction, IdeContext),
+}
+
+#[derive(Deserialize)]
+struct ActionPayload {
+    action: String,
+    #[serde(default)]
+    context: IdeContext,
+}
+
+fn make_token() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let pid = std::process::id() as u128;
+    let addr = (&nanos as *const u128) as u128;
+    let mix = nanos.wrapping_mul(6364136223846793005) ^ (pid << 40) ^ (addr << 12);
+    format!("{mix:032x}")
+}
+
+fn constant_eq(a: &str, b: &str) -> bool {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    if ab.len() != bb.len() {
+        return false;
+    }
+    ab.iter()
+        .zip(bb.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+pub struct IdeBridge {
+    port: u16,
+    token: String,
+    stop: Arc<AtomicBool>,
+    events: Arc<Mutex<VecDeque<BridgeEvent>>>,
+    commands: Arc<Mutex<VecDeque<BridgeCommand>>>,
+}
+
+impl IdeBridge {
+    pub fn start(ctx: Option<Context>) -> io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        listener.set_nonblocking(true)?;
+        let token = make_token();
+        let stop = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(VecDeque::new()));
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+
+        let stop_t = Arc::clone(&stop);
+        let events_t = Arc::clone(&events);
+        let commands_t = Arc::clone(&commands);
+        let token_t = token.clone();
+        thread::spawn(move || {
+            while !stop_t.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        handle_http(stream, &token_t, &events_t, &commands_t, ctx.as_ref());
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            port,
+            token,
+            stop,
+            events,
+            commands,
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn queue_open_file(&self, path: &Path, line: Option<usize>) {
+        if let Ok(mut q) = self.commands.lock() {
+            q.push_back(BridgeCommand::OpenFile {
+                path: path.display().to_string(),
+                line,
+            });
+        }
+    }
+
+    pub fn queue_open_folder(&self, path: &Path) {
+        if let Ok(mut q) = self.commands.lock() {
+            q.push_back(BridgeCommand::OpenFolder {
+                path: path.display().to_string(),
+            });
+        }
+    }
+
+    fn drain_events(&self) -> Vec<BridgeEvent> {
+        self.events
+            .lock()
+            .map(|mut q| q.drain(..).collect())
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for IdeBridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn write_http(stream: &mut TcpStream, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_http(
+    mut stream: TcpStream,
+    expected_token: &str,
+    events: &Arc<Mutex<VecDeque<BridgeEvent>>>,
+    commands: &Arc<Mutex<VecDeque<BridgeCommand>>>,
+    ctx: Option<&Context>,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let Ok(reader_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(reader_stream);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+
+    let mut content_len: usize = 0;
+    let mut supplied_token = String::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                content_len = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("x-devin-token") {
+                supplied_token = v.trim().to_owned();
+            }
+        }
+    }
+
+    if !constant_eq(&supplied_token, expected_token) {
+        write_http(&mut stream, "401 Unauthorized", r#"{"error":"unauthorized"}"#);
+        return;
+    }
+    if content_len > MAX_HTTP_BODY {
+        write_http(&mut stream, "413 Payload Too Large", r#"{"error":"too_large"}"#);
+        return;
+    }
+    let mut body = vec![0u8; content_len];
+    if content_len > 0 && reader.read_exact(&mut body).is_err() {
+        write_http(&mut stream, "400 Bad Request", r#"{"error":"bad_body"}"#);
+        return;
+    }
+
+    match (method, path) {
+        ("GET", "/health") => write_http(&mut stream, "200 OK", r#"{"ok":true}"#),
+        ("GET", "/poll") => {
+            let cmds: Vec<BridgeCommand> = commands
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
+            let payload = serde_json::json!({ "commands": cmds }).to_string();
+            write_http(&mut stream, "200 OK", &payload);
+        }
+        ("POST", "/context") => {
+            if let Ok(ic) = serde_json::from_slice::<IdeContext>(&body) {
+                if let Ok(mut q) = events.lock() {
+                    q.push_back(BridgeEvent::Context(ic));
+                }
+                if let Some(c) = ctx {
+                    c.request_repaint();
+                }
+                write_http(&mut stream, "200 OK", r#"{"ok":true}"#);
+            } else {
+                write_http(&mut stream, "400 Bad Request", r#"{"error":"invalid_json"}"#);
+            }
+        }
+        ("POST", "/action") => {
+            if let Ok(payload) = serde_json::from_slice::<ActionPayload>(&body) {
+                let action = match payload.action.as_str() {
+                    "ask" => Some(IdeAction::Ask),
+                    "explain" => Some(IdeAction::Explain),
+                    "fix" => Some(IdeAction::Fix),
+                    "review" => Some(IdeAction::Review),
+                    "attach" => Some(IdeAction::Attach),
+                    "toggle_ai" => Some(IdeAction::ToggleAi),
+                    "switch_agents" => Some(IdeAction::SwitchAgents),
+                    _ => None,
+                };
+                if let Some(act) = action {
+                    if let Ok(mut q) = events.lock() {
+                        q.push_back(BridgeEvent::Action(act, payload.context));
+                    }
+                    if let Some(c) = ctx {
+                        c.request_repaint();
+                    }
+                }
+                write_http(&mut stream, "200 OK", r#"{"ok":true}"#);
+            } else {
+                write_http(&mut stream, "400 Bad Request", r#"{"error":"invalid_json"}"#);
+            }
+        }
+        _ => write_http(&mut stream, "404 Not Found", r#"{"error":"not_found"}"#),
+    }
+}
+
+pub fn rscode_base_dir() -> PathBuf {
+    platform::data_dir().join("DevinRust")
+}
+
+fn find_rscode_in_dir(dir: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let candidates = [dir.join("rscode.exe"), dir.join("bin").join("rscode.exe")];
+    #[cfg(target_os = "macos")]
+    let candidates = [
+        dir.join("RSCode.app/Contents/MacOS/rscode"),
+        dir.join("rscode"),
+    ];
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let candidates = [dir.join("rscode"), dir.join("bin/rscode")];
+
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                #[cfg(windows)]
+                let sub = p.join("rscode.exe");
+                #[cfg(target_os = "macos")]
+                let sub = if p.extension().is_some_and(|e| e == "app") {
+                    p.join("Contents/MacOS/rscode")
+                } else {
+                    p.join("RSCode.app/Contents/MacOS/rscode")
+                };
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                let sub = p.join("rscode");
+                if sub.is_file() {
+                    return Some(sub);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn find_rscode_binary() -> Option<PathBuf> {
+    if let Some(env_bin) = std::env::var_os("DEVIN_RUST_RSCODE_BIN") {
+        let p = PathBuf::from(env_bin);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && let Some(found) = find_rscode_in_dir(&dir.join("rscode"))
+    {
+        return Some(found);
+    }
+    if let Some(found) = find_rscode_in_dir(&rscode_base_dir().join("rscode")) {
+        return Some(found);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local).join("Programs/RSCode/rscode.exe");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let scoop = platform::home().join("scoop/apps/rscode/current/rscode.exe");
+        if scoop.is_file() {
+            return Some(scoop);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for p in [
+            PathBuf::from("/Applications/RSCode.app/Contents/MacOS/rscode"),
+            platform::home().join("Applications/RSCode.app/Contents/MacOS/rscode"),
+        ] {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        for p in [
+            PathBuf::from("/usr/bin/rscode"),
+            PathBuf::from("/usr/local/bin/rscode"),
+            platform::home().join(".local/bin/rscode"),
+        ] {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let bin_name = if cfg!(windows) { "rscode.exe" } else { "rscode" };
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(bin_name))
+            .find(|p| p.is_file())
+    })
+}
+
+pub fn seed_rscode_settings(user_data: &Path) -> io::Result<()> {
+    let user_dir = user_data.join("User");
+    fs::create_dir_all(&user_dir)?;
+    let file = user_dir.join("settings.json");
+    let mut obj = fs::read_to_string(&file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let defaults: [(&str, Value); 8] = [
+        ("window.titleBarStyle", json!("native")),
+        ("window.menuBarVisibility", json!("hidden")),
+        ("window.commandCenter", json!(false)),
+        ("workbench.layoutControl.enabled", json!(false)),
+        ("workbench.colorTheme", json!("Default Dark Modern")),
+        ("security.workspace.trust.enabled", json!(false)),
+        ("workbench.startupEditor", json!("none")),
+        (
+            "workbench.colorCustomizations",
+            json!({
+                "editor.background": "#121212",
+                "sideBar.background": "#161616",
+                "activityBar.background": "#141414",
+                "statusBar.background": "#141414",
+                "statusBar.noFolderBackground": "#141414",
+                "editorGroupHeader.tabsBackground": "#161616",
+                "tab.activeBackground": "#121212",
+                "tab.inactiveBackground": "#161616",
+                "panel.background": "#141414"
+            }),
+        ),
+    ];
+    let mut changed = !file.exists();
+    for (k, v) in defaults {
+        if !obj.contains_key(k) {
+            obj.insert(k.to_owned(), v);
+            changed = true;
+        }
+    }
+    if changed {
+        let pretty = serde_json::to_string_pretty(&Value::Object(obj))
+            .unwrap_or_else(|_| "{}".into());
+        fs::write(&file, pretty)?;
+    }
+    Ok(())
+}
+
+fn file_uri_json(path: &Path) -> Value {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let uri_path = if raw.starts_with('/') {
+        raw
+    } else {
+        format!("/{raw}")
+    };
+    json!({
+        "$mid": 1,
+        "scheme": "file",
+        "authority": "",
+        "path": uri_path,
+        "query": "",
+        "fragment": ""
+    })
+}
+
+pub fn materialize_devin_extension(extensions_dir: &Path) -> io::Result<()> {
+    let folder_name = "devin.devin-ai-bridge-0.1.0";
+    let ext_dir = extensions_dir.join(folder_name);
+    fs::create_dir_all(&ext_dir)?;
+    let pkg = ext_dir.join("package.json");
+    if fs::read_to_string(&pkg).ok().as_deref() != Some(EXT_PACKAGE_JSON) {
+        fs::write(&pkg, EXT_PACKAGE_JSON)?;
+    }
+    let js = ext_dir.join("extension.js");
+    if fs::read_to_string(&js).ok().as_deref() != Some(EXT_JS) {
+        fs::write(&js, EXT_JS)?;
+    }
+    let profile_path = extensions_dir.join("extensions.json");
+    if profile_path.is_file()
+        && let Ok(text) = fs::read_to_string(&profile_path)
+        && let Ok(mut list) = serde_json::from_str::<Vec<Value>>(&text)
+    {
+        let has = list.iter().any(|e| {
+            e["identifier"]["id"]
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case("devin.devin-ai-bridge"))
+        });
+        if !has {
+            list.push(json!({
+                "identifier": { "id": "devin.devin-ai-bridge" },
+                "version": "0.1.0",
+                "location": file_uri_json(&ext_dir),
+                "relativeLocation": folder_name
+            }));
+            if let Ok(pretty) = serde_json::to_string_pretty(&list) {
+                let _ = fs::write(&profile_path, pretty);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn release_asset_suffix() -> &'static str {
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "win32-arm64.zip"
+    }
+    #[cfg(all(target_os = "windows", not(target_arch = "aarch64")))]
+    {
+        "win32-x64.zip"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "darwin-arm64.zip"
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        "darwin-x64.zip"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-arm64.tar.gz"
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+    {
+        "linux-x64.tar.gz"
+    }
+}
+
+fn download_and_install_rscode() -> Result<PathBuf, String> {
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let meta = std::process::Command::new(curl)
+        .args([
+            "-fsSL",
+            "-H",
+            "User-Agent: Devin-Rust",
+            "-H",
+            "Accept: application/vnd.github+json",
+            RSCODE_RELEASES_API,
+        ])
+        .output()
+        .map_err(|e| format!("Could not query RSCode releases: {e}"))?;
+    if !meta.status.success() {
+        return Err(format!(
+            "RSCode release lookup failed: {}",
+            String::from_utf8_lossy(&meta.stderr).trim()
+        ));
+    }
+    let parsed: Value = serde_json::from_slice(&meta.stdout)
+        .map_err(|e| format!("Could not parse RSCode release metadata: {e}"))?;
+    let suffix = release_asset_suffix();
+    let url = parsed["assets"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter().find_map(|a| {
+                let name = a["name"].as_str()?;
+                name.ends_with(suffix)
+                    .then(|| a["browser_download_url"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+        })
+        .ok_or_else(|| format!("No RSCode release asset ending with {suffix}"))?;
+
+    let dest = rscode_base_dir().join("rscode");
+    fs::create_dir_all(&dest).map_err(|e| format!("Could not create RSCode directory: {e}"))?;
+    let archive = std::env::temp_dir().join(format!("devin-rust-rscode-{suffix}"));
+    let dl = std::process::Command::new(curl)
+        .args(["-fsSL", "-o"])
+        .arg(&archive)
+        .arg(&url)
+        .output()
+        .map_err(|e| format!("Failed downloading RSCode: {e}"))?;
+    if !dl.status.success() {
+        return Err(format!(
+            "RSCode download failed: {}",
+            String::from_utf8_lossy(&dl.stderr).trim()
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    let extract = std::process::Command::new("ditto")
+        .args(["-x", "-k"])
+        .arg(&archive)
+        .arg(&dest)
+        .output();
+    #[cfg(not(target_os = "macos"))]
+    let extract = {
+        let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
+        std::process::Command::new(tar)
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&dest)
+            .output()
+    };
+    let _ = fs::remove_file(&archive);
+    let extract = extract.map_err(|e| format!("Could not extract RSCode archive: {e}"))?;
+    if !extract.status.success() {
+        return Err(format!(
+            "RSCode extract failed: {}",
+            String::from_utf8_lossy(&extract.stderr).trim()
+        ));
+    }
+    find_rscode_in_dir(&dest)
+        .ok_or_else(|| format!("RSCode extracted to {}, but binary was not found.", dest.display()))
+}
+
+pub struct IdeState {
+    pub engine: IdeEngine,
+    pub ai_open: bool,
+    pub split_ratio: f32,
+    pub rscode_bin: Option<PathBuf>,
+    pub context: IdeContext,
+    pub viewport: Option<Rect>,
+    pub error: String,
+    pub installing: bool,
+    install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    bridge: Option<IdeBridge>,
+    host: PlatformHost,
+    last_folder: PathBuf,
+}
+
+impl Default for IdeState {
+    fn default() -> Self {
+        Self {
+            engine: IdeEngine::RsCode,
+            ai_open: true,
+            split_ratio: 0.64,
+            rscode_bin: find_rscode_binary(),
+            context: IdeContext::default(),
+            viewport: None,
+            error: String::new(),
+            installing: false,
+            install_rx: None,
+            bridge: None,
+            host: PlatformHost::default(),
+            last_folder: PathBuf::new(),
+        }
+    }
+}
+
+impl IdeState {
+    pub fn start_install(&mut self, ctx: Context) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        self.error.clear();
+        let (tx, rx) = mpsc::channel();
+        self.install_rx = Some(rx);
+        thread::spawn(move || {
+            let res = download_and_install_rscode();
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+    }
+
+    fn ensure_started(&mut self, ctx: &Context, folder: &Path) {
+        if self.host.is_running() {
+            return;
+        }
+        let Some(bin) = self.rscode_bin.clone() else {
+            return;
+        };
+        let base = rscode_base_dir();
+        let user_data = base.join("rscode-data");
+        let ext_dir = base.join("rscode-extensions");
+        if let Err(e) = seed_rscode_settings(&user_data) {
+            self.error = format!("Could not prepare RSCode settings: {e}");
+            return;
+        }
+        if let Err(e) = materialize_devin_extension(&ext_dir) {
+            self.error = format!("Could not prepare Devin AI bridge extension: {e}");
+            return;
+        }
+        if self.bridge.is_none() {
+            match IdeBridge::start(Some(ctx.clone())) {
+                Ok(b) => self.bridge = Some(b),
+                Err(e) => {
+                    self.error = format!("Could not start IDE bridge: {e}");
+                    return;
+                }
+            }
+        }
+        let (port, token) = match &self.bridge {
+            Some(b) => (b.port(), b.token().to_owned()),
+            None => (0, String::new()),
+        };
+        match self
+            .host
+            .launch(&bin, &user_data, &ext_dir, folder, port, &token)
+        {
+            Ok(()) => {
+                self.error.clear();
+                self.last_folder = folder.to_path_buf();
+            }
+            Err(e) => self.error = e,
+        }
+    }
+
+    pub fn restart(&mut self, ctx: &Context, folder: &Path) {
+        self.host.stop();
+        self.rscode_bin = find_rscode_binary();
+        self.ensure_started(ctx, folder);
+    }
+
+    pub fn open_folder(&mut self, folder: &Path) {
+        if self.last_folder == folder {
+            return;
+        }
+        self.last_folder = folder.to_path_buf();
+        if let Some(b) = &self.bridge
+            && self.host.is_running()
+        {
+            b.queue_open_folder(folder);
+        }
+    }
+
+    pub fn open_file(&mut self, path: &Path, line: Option<usize>) {
+        if let Some(b) = &self.bridge
+            && self.host.is_running()
+        {
+            b.queue_open_file(path, line);
+        }
+    }
+
+    pub fn sync_visibility(&mut self, ctx: &Context, active: bool) {
+        let show = active
+            && self.engine == IdeEngine::RsCode
+            && self.viewport.is_some_and(|vp| !overlay_intersects(ctx, vp));
+        self.host.set_visible(show);
+    }
+}
+
+fn overlay_intersects(ctx: &Context, viewport: Rect) -> bool {
+    if ctx.memory(|m| m.top_modal_layer().is_some()) {
+        return true;
+    }
+    if !Popup::is_any_open(ctx) {
+        return false;
+    }
+    ctx.memory(|m| {
+        m.layer_ids().any(|layer| {
+            matches!(layer.order, Order::Foreground | Order::Middle)
+                && m.area_rect(layer.id)
+                    .is_some_and(|r| r.intersects(viewport))
+        })
+    })
+}
+
+impl App {
+    pub fn poll_ide(&mut self) {
+        if let Some(rx) = &self.ide.install_rx
+            && let Ok(res) = rx.try_recv()
+        {
+            self.ide.installing = false;
+            self.ide.install_rx = None;
+            match res {
+                Ok(bin) => {
+                    self.ide.rscode_bin = Some(bin);
+                    self.ide.error.clear();
+                    self.notice = "RSCode engine installed and ready.".into();
+                }
+                Err(e) => {
+                    self.ide.error = e.clone();
+                    self.notice = e;
+                }
+            }
+        }
+        let events = self
+            .ide
+            .bridge
+            .as_ref()
+            .map(IdeBridge::drain_events)
+            .unwrap_or_default();
+        for ev in events {
+            match ev {
+                BridgeEvent::Context(ic) => self.ide.context = ic,
+                BridgeEvent::Action(act, ic) => {
+                    if !ic.file.is_empty() {
+                        self.ide.context = ic.clone();
+                    }
+                    self.handle_ide_action(act, ic);
+                }
+            }
+        }
+    }
+
+    fn attach_ide_context(&mut self, ic: &IdeContext) {
+        let label = ic.label();
+        if label.is_empty() {
+            return;
+        }
+        let fence = "```";
+        let body = if !ic.selection.trim().is_empty() {
+            format!(
+                "File: {}\nLines: {}-{}\n\n{fence}{}\n{}\n{fence}",
+                ic.relative_path, ic.start_line, ic.end_line, ic.language, ic.selection
+            )
+        } else if !ic.file.is_empty() {
+            fs::read_to_string(&ic.file)
+                .map(|s| {
+                    let clipped: String = s.chars().take(16000).collect();
+                    format!("File: {}\n\n{fence}{}\n{}\n{fence}", ic.relative_path, ic.language, clipped)
+                })
+                .unwrap_or_else(|_| format!("File: {}", ic.file))
+        } else {
+            return;
+        };
+        self.attachments.retain(|(n, _)| n != &label);
+        self.attachments.push((label, body));
+    }
+
+    fn send_ide_prompt(&mut self, prompt: String, ic: &IdeContext) {
+        self.ide.ai_open = true;
+        if !ic.file.is_empty() {
+            self.attach_ide_context(ic);
+        }
+        if self.chatting && self.transport.is_some() && !self.chat.waiting {
+            let atts = std::mem::take(&mut self.attachments);
+            let req = self.chat.prompt(prompt, &atts);
+            if let Some(t) = &self.transport {
+                t.send(req);
+            }
+        } else {
+            self.draft = prompt;
+            if !self.chatting {
+                self.submit(true);
+            } else {
+                self.focus_prompt = true;
+            }
+        }
+    }
+
+    fn handle_ide_action(&mut self, action: IdeAction, ic: IdeContext) {
+        match action {
+            IdeAction::Ask => {
+                self.ide.ai_open = true;
+                self.attach_ide_context(&ic);
+                self.focus_prompt = true;
+            }
+            IdeAction::Explain => {
+                let target = ic.label();
+                let prompt = if target.is_empty() {
+                    "Explain the current file and how it fits into this workspace.".into()
+                } else {
+                    format!("Explain {target} clearly, including its purpose and any edge cases.")
+                };
+                self.send_ide_prompt(prompt, &ic);
+            }
+            IdeAction::Fix => {
+                let target = ic.label();
+                let prompt = if !ic.diagnostics_summary.is_empty() {
+                    format!("Fix the errors in {target}:\n{}", ic.diagnostics_summary)
+                } else if !target.is_empty() {
+                    format!("Inspect and fix any bugs or issues in {target}.")
+                } else {
+                    "Check the workspace for compiler or lint errors and fix them.".into()
+                };
+                self.send_ide_prompt(prompt, &ic);
+            }
+            IdeAction::Review => {
+                let target = ic.label();
+                let prompt = if target.is_empty() {
+                    "Review my uncommitted git changes and highlight any bugs or improvements.".into()
+                } else {
+                    format!("Review {target} for correctness, edge cases, and readability.")
+                };
+                self.send_ide_prompt(prompt, &ic);
+            }
+            IdeAction::Attach => {
+                self.ide.ai_open = true;
+                self.attach_ide_context(&ic);
+                let label = ic.label();
+                if !label.is_empty() {
+                    self.notice = format!("Attached {label} to Devin context");
+                }
+            }
+            IdeAction::ToggleAi => {
+                self.ide.ai_open = !self.ide.ai_open;
+            }
+            IdeAction::SwitchAgents => {
+                self.goto_view(View::Sessions);
+            }
+        }
+    }
+
+    pub fn ide_screen(&mut self, ui: &mut Ui, frame: &eframe::Frame, area: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(area, 0, Color32::from_rgb(18, 18, 18));
+
+        // Sleek 34px IDE toolbar below the main title bar.
+        let bar = rect(area.min, area.width(), 34.);
+        p.rect_filled(bar, 0, Color32::from_rgb(20, 20, 20));
+        p.line_segment(
+            [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
+            Stroke::new(1., Color32::from_white_alpha(12)),
+        );
+        let cy = bar.center().y;
+        let mut x = bar.left() + 12.;
+
+        // Engine status badge.
+        let running = self.ide.host.is_running();
+        let (dot_col, status_txt) = match self.ide.engine {
+            IdeEngine::BuiltIn => (BLUE, "Built-in Rust Editor"),
+            IdeEngine::RsCode if self.ide.installing => (AMBER, "Installing RSCode..."),
+            IdeEngine::RsCode if running && self.ide.host.is_embedded() => (GREEN, "RSCode"),
+            IdeEngine::RsCode if running => (GREEN, "RSCode · linked"),
+            IdeEngine::RsCode if self.ide.rscode_bin.is_some() => (AMBER, "Starting RSCode..."),
+            IdeEngine::RsCode => (SUB, "RSCode not installed"),
+        };
+        p.circle_filled(pos2(x + 4., cy), 3.5, dot_col);
+        x += 14.;
+        let st_w = text_width(ui, status_txt, semi(12.5));
+        p.text(pos2(x, cy), Align2::LEFT_CENTER, status_txt, semi(12.5), FG);
+        x += st_w + 12.;
+
+        // Active folder switcher chip.
+        let fname = model_picker::folder_name(&self.folder);
+        let fw = (text_width(ui, &fname, FontId::proportional(12.5)) + 30.).min(160.);
+        let folder_r = rect(pos2(x, cy - 11.), fw, 22.);
+        let folder_btn = hit(ui, folder_r, "ide_folder").on_hover_text(self.folder.display().to_string());
+        p.rect_filled(folder_r, 6, Color32::from_white_alpha(8));
+        art::icon_resp(ui, pos2(folder_r.left() + 12., cy), snapicon::Icon::Folder, 12., FG2, &folder_btn);
+        text_fit(ui, pos2(folder_r.left() + 24., cy - 8.), &fname, 12.5, FG2, fw - 28.);
+        if folder_btn.clicked() {
+            self.pick_folder();
+        }
+        x += fw + 10.;
+
+        // Right-side toolbar controls (laid out right-to-left).
+        let mut rx = bar.right() - 10.;
+
+        // Toggle Devin AI sidebar button.
+        let ai_w = 88.;
+        let ai_r = rect(pos2(rx - ai_w, cy - 11.), ai_w, 22.);
+        let ai_btn = hit(ui, ai_r, "ide_toggle_ai").on_hover_text("Toggle Devin AI sidebar (Ctrl+Alt+D)");
+        p.rect_filled(
+            ai_r,
+            6,
+            if self.ide.ai_open {
+                BLUE.gamma_multiply(0.22)
+            } else {
+                Color32::from_white_alpha(10)
+            },
+        );
+        p.rect_stroke(
+            ai_r,
+            6,
+            Stroke::new(
+                1.,
+                if self.ide.ai_open {
+                    BLUE.gamma_multiply(0.5)
+                } else {
+                    Color32::from_white_alpha(18)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        art::icon_resp(
+            ui,
+            pos2(ai_r.left() + 14., cy),
+            snapicon::Icon::Sparkles,
+            12.,
+            if self.ide.ai_open { BLUE } else { FG2 },
+            &ai_btn,
+        );
+        p.text(
+            pos2(ai_r.left() + 25., cy),
+            Align2::LEFT_CENTER,
+            "Devin AI",
+            semi(12.),
+            if self.ide.ai_open { FG } else { FG2 },
+        );
+        if ai_btn.clicked() {
+            self.ide.ai_open = !self.ide.ai_open;
+        }
+        rx = ai_r.left() - 6.;
+
+        // Restart RSCode button (when using RSCode).
+        if self.ide.engine == IdeEngine::RsCode && self.ide.rscode_bin.is_some() {
+            let rr = rect(pos2(rx - 24., cy - 11.), 24., 22.);
+            let rb = hit(ui, rr, "ide_restart").on_hover_text("Restart RSCode engine");
+            p.rect_filled(rr, 6, Color32::from_white_alpha(8));
+            art::icon_resp(ui, rr.center(), snapicon::Icon::Refresh, 12., FG2, &rb);
+            if rb.clicked() {
+                let folder = self.folder.clone();
+                self.ide.restart(&self.ctx, &folder);
+            }
+            rx = rr.left() - 6.;
+        }
+
+        // Engine switcher pill: RSCode / Built-in.
+        let eng_label = match self.ide.engine {
+            IdeEngine::RsCode => "Built-in editor",
+            IdeEngine::BuiltIn => "RSCode IDE",
+        };
+        let eng_w = text_width(ui, eng_label, FontId::proportional(12.)) + 18.;
+        let eng_r = rect(pos2(rx - eng_w, cy - 11.), eng_w, 22.);
+        let eng_btn = hit(ui, eng_r, "ide_engine_toggle").on_hover_text("Switch between RSCode and the built-in Rust editor");
+        p.rect_filled(eng_r, 6, Color32::from_white_alpha(8));
+        p.text(eng_r.center(), Align2::CENTER_CENTER, eng_label, FontId::proportional(12.), FG2);
+        if eng_btn.clicked() {
+            self.ide.engine = match self.ide.engine {
+                IdeEngine::RsCode => IdeEngine::BuiltIn,
+                IdeEngine::BuiltIn => IdeEngine::RsCode,
+            };
+        }
+        rx = eng_r.left() - 10.;
+
+        // Active file context pill in the middle if space allows.
+        let ctx_label = self.ide.context.label();
+        if !ctx_label.is_empty() && rx - x > 140. {
+            let max_w = (rx - x - 12.).min(260.);
+            let chip_r = rect(pos2(x, cy - 11.), max_w, 22.);
+            let chip_btn = hit(ui, chip_r, "ide_ctx_chip")
+                .on_hover_text("Click to attach active RSCode file/selection to Devin AI");
+            p.rect_filled(chip_r, 6, Color32::from_white_alpha(8));
+            art::icon_resp(ui, pos2(chip_r.left() + 12., cy), snapicon::Icon::FileText, 11.5, BLUE, &chip_btn);
+            let badge = if self.ide.context.diagnostics_count > 0 {
+                format!("{ctx_label} · {} issues", self.ide.context.diagnostics_count)
+            } else {
+                ctx_label
+            };
+            text_fit(ui, pos2(chip_r.left() + 24., cy - 8.), &badge, 12., FG2, max_w - 30.);
+            if chip_btn.clicked() {
+                let ic = self.ide.context.clone();
+                self.handle_ide_action(IdeAction::Attach, ic);
+            }
+        }
+
+        // Body split: RSCode / Built-in IDE on the left, live Devin AI sidebar on the right.
+        let body = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
+        let (ide_pane, ai_pane) = if self.ide.ai_open && body.width() >= 680. {
+            let min_ai = 340.0_f32;
+            let min_ide = 320.0_f32;
+            let split_x = (body.left() + body.width() * self.ide.split_ratio)
+                .clamp(body.left() + min_ide, body.right() - min_ai);
+            let splitter = rect(pos2(split_x - 3., body.top()), 6., body.height());
+            let drag = ui
+                .interact(splitter, ui.scope_id().with("ide_splitter"), Sense::drag())
+                .on_hover_cursor(CursorIcon::ResizeHorizontal);
+            if drag.dragged() {
+                let next_x = (split_x + drag.drag_delta().x)
+                    .clamp(body.left() + min_ide, body.right() - min_ai);
+                self.ide.split_ratio = ((next_x - body.left()) / body.width()).clamp(0.35, 0.80);
+            }
+            let line_col = if drag.hovered() || drag.dragged() {
+                BLUE.gamma_multiply(0.7)
+            } else {
+                Color32::from_white_alpha(16)
+            };
+            p.line_segment(
+                [pos2(split_x, body.top()), pos2(split_x, body.bottom())],
+                Stroke::new(if drag.hovered() || drag.dragged() { 2. } else { 1. }, line_col),
+            );
+            (
+                Rect::from_min_max(body.min, pos2(split_x - 1., body.max.y)),
+                Some(Rect::from_min_max(pos2(split_x + 1., body.min.y), body.max)),
+            )
+        } else {
+            (body, None)
+        };
+
+        match self.ide.engine {
+            IdeEngine::BuiltIn => {
+                self.ide.viewport = None;
+                self.workspace(ui, ide_pane);
+            }
+            IdeEngine::RsCode => {
+                if self.ide.rscode_bin.is_some() {
+                    self.ide.viewport = Some(ide_pane);
+                    let folder = self.folder.clone();
+                    let ctx = self.ctx.clone();
+                    self.ide.ensure_started(&ctx, &folder);
+                    self.ide.host.sync_bounds(frame, ui.ctx(), ide_pane);
+                    self.rscode_backdrop(ui, ide_pane);
+                } else {
+                    self.ide.viewport = None;
+                    self.rscode_setup_card(ui, ide_pane);
+                }
+            }
+        }
+
+        if let Some(ai_r) = ai_pane {
+            self.ide_ai_sidebar(ui, ai_r);
+        }
+    }
+
+    fn rscode_backdrop(&mut self, ui: &mut Ui, r: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(r, 0, Color32::from_rgb(18, 18, 18));
+        let msg = if !self.ide.error.is_empty() {
+            self.ide.error.as_str()
+        } else if cfg!(windows) {
+            "Starting RSCode IDE engine..."
+        } else {
+            "RSCode is running in a linked window with Devin AI bridge active."
+        };
+        p.text(
+            pos2(r.center().x, r.center().y - 14.),
+            Align2::CENTER_CENTER,
+            msg,
+            FontId::proportional(13.5),
+            SUB,
+        );
+        if !cfg!(windows) || !self.ide.error.is_empty() {
+            let btn_r = Rect::from_center_size(pos2(r.center().x - 74., r.center().y + 22.), vec2(138., 30.));
+            if ui.place(btn_r, Button::new("Relaunch RSCode")).clicked() {
+                let folder = self.folder.clone();
+                self.ide.restart(&self.ctx, &folder);
+            }
+            let fb_r = Rect::from_center_size(pos2(r.center().x + 74., r.center().y + 22.), vec2(138., 30.));
+            if ui.place(fb_r, Button::new("Built-in editor")).clicked() {
+                self.ide.engine = IdeEngine::BuiltIn;
+            }
+        }
+    }
+
+    fn rscode_setup_card(&mut self, ui: &mut Ui, r: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(r, 0, Color32::from_rgb(18, 18, 18));
+        let card = Rect::from_center_size(r.center(), vec2(r.width().min(460.) - 40., 230.));
+        p.rect_filled(card, 12, Color32::from_rgb(26, 26, 28));
+        p.rect_stroke(card, 12, Stroke::new(1., Color32::from_white_alpha(18)), StrokeKind::Inside);
+        let mut inner = child(ui, card.shrink(22.), "rscode_setup");
+        inner.vertical(|ui| {
+            ui.label(RichText::new("RSCode IDE Engine").font(semi(16.)).color(FG));
+            ui.add_space(6.);
+            ui.label(
+                RichText::new(
+                    "Wrap RSCode (VS Code rebuilt in Rust) inside Devin Rust's IDE view alongside Devin AI, extensions, Git, and terminal.",
+                )
+                .size(13.)
+                .color(SUB),
+            );
+            if !self.ide.error.is_empty() {
+                ui.add_space(8.);
+                ui.label(RichText::new(&self.ide.error).size(12.).color(RED));
+            }
+            ui.add_space(16.);
+            ui.horizontal(|ui| {
+                if self.ide.installing {
+                    ui.spinner();
+                    ui.label(RichText::new("Downloading and extracting RSCode...").color(FG2));
+                } else {
+                    if ui.button("Install RSCode Engine").clicked() {
+                        self.ide.start_install(self.ctx.clone());
+                    }
+                    if ui.button("Use Built-in Rust Editor").clicked() {
+                        self.ide.engine = IdeEngine::BuiltIn;
+                    }
+                    if ui.button("Re-scan").clicked() {
+                        self.ide.rscode_bin = find_rscode_binary();
+                    }
+                }
+            });
+        });
+    }
+
+    fn ide_ai_sidebar(&mut self, ui: &mut Ui, r: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(r, 0, Color32::from_rgb(20, 20, 22));
+
+        // Top 36px Devin AI panel header.
+        let hdr = rect(r.min, r.width(), 36.);
+        p.line_segment(
+            [pos2(hdr.left(), hdr.bottom()), pos2(hdr.right(), hdr.bottom())],
+            Stroke::new(1., Color32::from_white_alpha(12)),
+        );
+        let cy = hdr.center().y;
+        snapicon::paint(&p, pos2(hdr.left() + 18., cy), snapicon::Icon::Sparkles, 13.5, BLUE, 0.);
+        p.text(pos2(hdr.left() + 32., cy), Align2::LEFT_CENTER, "Devin AI", semi(13.5), FG);
+
+        let pop_r = Rect::from_center_size(pos2(hdr.right() - 20., cy), vec2(24., 24.));
+        let pop = hit(ui, pop_r, "ide_ai_expand").on_hover_text("Open in full Agents view");
+        art::icon_resp(ui, pop_r.center(), snapicon::Icon::ExternalLink, 12.5, FG2, &pop);
+        if pop.clicked() {
+            self.goto_view(View::Sessions);
+        }
+
+        let new_r = Rect::from_center_size(pos2(hdr.right() - 48., cy), vec2(24., 24.));
+        let new_btn = hit(ui, new_r, "ide_ai_new").on_hover_text("New Devin session");
+        art::icon_resp(ui, new_r.center(), snapicon::Icon::Plus, 12.5, FG2, &new_btn);
+        if new_btn.clicked() {
+            self.park_chat();
+            self.focus_prompt = true;
+        }
+
+        let mut body_top = hdr.bottom();
+
+        // Compact quick-action strip connected to active RSCode file / selection.
+        let quick = rect(pos2(r.left(), body_top), r.width(), 30.);
+        p.rect_filled(quick, 0, Color32::from_white_alpha(4));
+        p.line_segment(
+            [pos2(quick.left(), quick.bottom()), pos2(quick.right(), quick.bottom())],
+            Stroke::new(1., Color32::from_white_alpha(10)),
+        );
+        let mut qx = quick.left() + 10.;
+        let qy = quick.center().y;
+        for (salt, label, act) in [
+            ("ide_qa_explain", "Explain", IdeAction::Explain),
+            ("ide_qa_fix", "Fix", IdeAction::Fix),
+            ("ide_qa_review", "Review", IdeAction::Review),
+        ] {
+            let w = text_width(ui, label, FontId::proportional(11.5)) + 16.;
+            let br = rect(pos2(qx, qy - 10.), w, 20.);
+            let resp = hit(ui, br, salt);
+            p.rect_filled(br, 5, Color32::from_white_alpha(10));
+            p.text(br.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.5), FG2);
+            if resp.clicked() {
+                let ic = self.ide.context.clone();
+                self.handle_ide_action(act, ic);
+            }
+            qx += w + 6.;
+        }
+        body_top = quick.bottom();
+
+        let body = Rect::from_min_max(pos2(r.left(), body_top), r.max);
+        if self.chatting {
+            self.conversation(ui, body);
+        } else {
+            let comp_h = 114. + model_picker::extra_height(body.width() - 20.);
+            let comp_r = Rect::from_min_max(
+                pos2(body.left() + 10., body.bottom() - comp_h - 10.),
+                pos2(body.right() - 10., body.bottom() - 10.),
+            );
+            let list_r = Rect::from_min_max(body.min + vec2(12., 10.), pos2(body.right() - 12., comp_r.top() - 10.));
+            let mut list_ui = child(ui, list_r, "ide_ai_home");
+            ScrollArea::vertical().show(&mut list_ui, |ui| {
+                ui.label(RichText::new("Work with Devin in your IDE").font(semi(14.)).color(FG));
+                ui.add_space(4.);
+                ui.label(
+                    RichText::new(
+                        "Select code in RSCode and press Ctrl+Alt+L or right-click to ask, explain, or fix with Devin.",
+                    )
+                    .size(12.5)
+                    .color(SUB),
+                );
+                let recent: Vec<Entry> = self
+                    .entries()
+                    .into_iter()
+                    .filter(|e| !e.done)
+                    .take(8)
+                    .collect();
+                if !recent.is_empty() {
+                    ui.add_space(14.);
+                    ui.label(RichText::new("Recent sessions").font(semi(12.)).color(SUB));
+                    ui.add_space(6.);
+                    let mut open = None;
+                    for entry in recent {
+                        let (row_r, resp) = hover_row(ui, 38.);
+                        text_fit(ui, row_r.min + vec2(10., 4.), &entry.title, 13., FG, row_r.width() - 20.);
+                        text_fit(ui, row_r.min + vec2(10., 21.), &entry.when, 11.5, SUB, row_r.width() - 20.);
+                        if resp.clicked() {
+                            open = Some(entry);
+                        }
+                    }
+                    if let Some(entry) = open {
+                        self.open_entry(entry);
+                        self.view = View::Editor;
+                    }
+                }
+            });
+            self.composer(ui, comp_r);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http_roundtrip(port: u16, req: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn bridge_authenticates_tracks_context_actions_and_poll_commands() {
+        let bridge = IdeBridge::start(None).unwrap();
+        let port = bridge.port();
+        let tok = bridge.token();
+
+        let denied = http_roundtrip(port, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(denied.starts_with("HTTP/1.1 401"));
+
+        let ok = http_roundtrip(
+            port,
+            &format!("GET /health HTTP/1.1\r\nHost: localhost\r\nX-Devin-Token: {tok}\r\n\r\n"),
+        );
+        assert!(ok.starts_with("HTTP/1.1 200") && ok.contains("\"ok\":true"));
+
+        let ctx_body = r#"{"file":"/repo/src/main.rs","relativePath":"src/main.rs","language":"rust","startLine":10,"endLine":22,"selection":"fn main() {}","diagnosticsCount":1,"diagnosticsSummary":"Line 10: unused"}"#;
+        let post = http_roundtrip(
+            port,
+            &format!(
+                "POST /context HTTP/1.1\r\nHost: localhost\r\nX-Devin-Token: {tok}\r\nContent-Length: {}\r\n\r\n{ctx_body}",
+                ctx_body.len()
+            ),
+        );
+        assert!(post.starts_with("HTTP/1.1 200"));
+
+        let act_body = r#"{"action":"fix","context":{"file":"/repo/src/main.rs","relativePath":"src/main.rs","startLine":10,"endLine":10}}"#;
+        let post_act = http_roundtrip(
+            port,
+            &format!(
+                "POST /action HTTP/1.1\r\nHost: localhost\r\nX-Devin-Token: {tok}\r\nContent-Length: {}\r\n\r\n{act_body}",
+                act_body.len()
+            ),
+        );
+        assert!(post_act.starts_with("HTTP/1.1 200"));
+
+        bridge.queue_open_file(Path::new("/repo/src/lib.rs"), Some(42));
+        let polled = http_roundtrip(
+            port,
+            &format!("GET /poll HTTP/1.1\r\nHost: localhost\r\nX-Devin-Token: {tok}\r\n\r\n"),
+        );
+        assert!(polled.contains("openFile") && polled.contains("lib.rs") && polled.contains("42"));
+
+        let evs = bridge.drain_events();
+        assert_eq!(evs.len(), 2);
+        match &evs[0] {
+            BridgeEvent::Context(ic) => assert_eq!(ic.label(), "src/main.rs:10-22"),
+            _ => panic!("expected context event"),
+        }
+        match &evs[1] {
+            BridgeEvent::Action(act, _) => assert_eq!(*act, IdeAction::Fix),
+            _ => panic!("expected action event"),
+        }
+    }
+
+    #[test]
+    fn seed_rscode_settings_preserves_existing_user_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user_dir = tmp.path().join("User");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::write(
+            user_dir.join("settings.json"),
+            r#"{"editor.fontSize": 15, "workbench.colorTheme": "Custom"}"#,
+        )
+        .unwrap();
+        seed_rscode_settings(tmp.path()).unwrap();
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(user_dir.join("settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved["editor.fontSize"], json!(15));
+        assert_eq!(saved["workbench.colorTheme"], json!("Custom"));
+        assert_eq!(saved["window.titleBarStyle"], json!("native"));
+        assert_eq!(saved["window.menuBarVisibility"], json!("hidden"));
+    }
+
+    #[test]
+    fn materialize_extension_registers_into_existing_profile() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("extensions.json"), "[]").unwrap();
+        materialize_devin_extension(tmp.path()).unwrap();
+        let saved: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(tmp.path().join("extensions.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0]["identifier"]["id"], json!("devin.devin-ai-bridge"));
+        assert!(
+            tmp.path()
+                .join("devin.devin-ai-bridge-0.1.0/extension.js")
+                .is_file()
+        );
+    }
+}

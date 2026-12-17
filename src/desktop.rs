@@ -192,6 +192,7 @@ impl App {
                     ("Ctrl+K", "Command palette"),
                     ("Ctrl+N", "New session"),
                     ("Ctrl+B", "Toggle sidebar"),
+                    ("Ctrl+E", "Switch Agents / IDE view"),
                     ("Ctrl+,", "Desktop settings"),
                     ("Ctrl+Enter", "Send or queue a message"),
                     ("Ctrl+S", "Save file"),
@@ -346,6 +347,13 @@ impl App {
             self.goto_view(View::Sessions);
         } else if key(Key::B) {
             self.sidebar = !self.sidebar;
+        } else if key(Key::E) {
+            let next = if self.view == View::Editor {
+                View::Sessions
+            } else {
+                View::Editor
+            };
+            self.goto_view(next);
         } else if key(Key::J) || key(Key::Backtick) {
             self.terminal.open = !self.terminal.open;
         } else if key(Key::Comma) {
@@ -380,7 +388,7 @@ impl App {
             ),
             ("Toggle sidebar", Action::Sidebar),
             ("Toggle terminal", Action::Terminal),
-            ("Editor", Action::View(View::Editor)),
+            ("IDE view (RSCode + Devin AI)", Action::View(View::Editor)),
             ("Split editor", Action::View(View::Split)),
             ("Bots", Action::Panel(SidePanel::Bots)),
             (

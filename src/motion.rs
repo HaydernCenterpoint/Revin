@@ -46,12 +46,29 @@ pub fn hover_fill(ctx: &Context, resp: &Response, alpha: u8) -> Color32 {
 
 /// Dropdown menu that fades, drops and grows into place each time it opens.
 pub fn menu<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    menu_with(anchor, width, PopupCloseBehavior::CloseOnClick, add)
+    menu_with(anchor, width, PopupCloseBehavior::CloseOnClick, None, add)
+}
+
+/// Like [`menu`], aligned to the trailing edge of `anchor` for right-side toolbar dropdowns.
+pub fn menu_end<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    menu_with(
+        anchor,
+        width,
+        PopupCloseBehavior::CloseOnClick,
+        Some(RectAlign::BOTTOM_END),
+        add,
+    )
 }
 
 /// Like [`menu`], but stays open on clicks inside (for menus with a search box).
 pub fn menu_stay_open<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    menu_with(anchor, width, PopupCloseBehavior::CloseOnClickOutside, add)
+    menu_with(
+        anchor,
+        width,
+        PopupCloseBehavior::CloseOnClickOutside,
+        None,
+        add,
+    )
 }
 
 /// Frameless popup for multi-card menus (such as the two-pane model picker) that draw their own
@@ -76,11 +93,16 @@ fn menu_with<R>(
     anchor: &Response,
     width: f32,
     close_behavior: PopupCloseBehavior,
+    align: Option<RectAlign>,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    Popup::menu(anchor)
+    let mut popup = Popup::menu(anchor)
         .width(width)
-        .close_behavior(close_behavior)
+        .close_behavior(close_behavior);
+    if let Some(a) = align {
+        popup = popup.align(a);
+    }
+    popup
         .show(|ui| {
             let t = appear(ui.ctx(), ui.scope_id().with("menu_open"), 0.18);
             let scale = 0.94 + 0.06 * t;

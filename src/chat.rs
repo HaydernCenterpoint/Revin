@@ -423,6 +423,7 @@ impl App {
             self.refresh_github();
         }
         self.terminal.poll();
+        self.poll_ide();
 
         self.poll_tabs();
         self.poll_call();
@@ -1196,30 +1197,65 @@ impl App {
         }
 
         // Send or stop.
-        let send = rect(pos2(c.right() - 16. - 34., y - 13.), 34., 26.);
-        let send_resp = ui
-            .interact(send, ui.scope_id().with("chat_send"), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        p.rect_filled(
-            send,
-            13,
-            Color32::from_gray(204)
-                .lerp_to_gamma(Color32::from_gray(228), motion::hover(ui.ctx(), &send_resp)),
-        );
-        let ink = Color32::from_gray(28);
-        if self.chat.waiting {
-            art::stop_icon(&p, send.center(), ink);
-            let tip = if self.chat.stopped {
-                "Disconnect"
+        let send = rect(pos2(c.right() - 16. - 56., y - 13.), 56., 26.);
+        let primary_tip = if self.chat.waiting {
+            if self.chat.stopped {
+                "Disconnect".to_string()
             } else {
-                "Stop"
-            };
-            if send_resp.on_hover_text(tip).clicked() {
+                format!("Stop Devin ({}Shift+Backspace)", platform::SHORTCUT)
+            }
+        } else {
+            format!("Send ({}Enter)", platform::SHORTCUT)
+        };
+        let (send_resp, more_resp) = model_picker::send_split_button(
+            ui,
+            send,
+            "chat_send",
+            self.chat.waiting,
+            &primary_tip,
+        );
+        let has_draft = !self.draft.trim().is_empty();
+        let menu_action = model_picker::show_chat_send_menu(
+            &more_resp,
+            self.chat.waiting,
+            self.chat.stopped,
+            has_draft,
+            self.prefs.desktop.queue,
+            self.chat.id.is_some(),
+        );
+        let mut do_send = false;
+        let mut do_queue = false;
+        let mut do_side_chat = false;
+        let mut do_stop = false;
+        match menu_action {
+            Some(model_picker::ChatSendAction::SendNow) => do_send = true,
+            Some(model_picker::ChatSendAction::Queue) => do_queue = true,
+            Some(model_picker::ChatSendAction::SideChat) => do_side_chat = true,
+            Some(model_picker::ChatSendAction::Stop) => do_stop = true,
+            Some(model_picker::ChatSendAction::NewSession) => {
+                self.open_new();
+                self.goto_view(View::Sessions);
+            }
+            None => {}
+        }
+        if self.chat.waiting {
+            let stop_shortcut = ui.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backspace)
+            });
+            if send_resp.clicked() || stop_shortcut || do_stop {
                 self.stop();
             }
-            let shortcut = !self.draft.trim().is_empty()
+            let shortcut = has_draft
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-            if shortcut
+            if do_side_chat {
+                let raw = std::mem::take(&mut self.draft);
+                let rest = match slash_menu::parse_client_slash(&raw) {
+                    Some(slash_menu::ClientSlash::SideChat(r)) => r.to_owned(),
+                    _ => raw,
+                };
+                let atts = std::mem::take(&mut self.attachments);
+                self.start_child_with(rest, atts);
+            } else if shortcut
                 && self.chat.id.is_some()
                 && let Some(slash_menu::ClientSlash::SideChat(rest)) =
                     slash_menu::parse_client_slash(&self.draft)
@@ -1228,10 +1264,9 @@ impl App {
                 self.draft.clear();
                 let atts = std::mem::take(&mut self.attachments);
                 self.start_child_with(rest, atts);
-            } else if self.prefs.desktop.queue && !self.draft.trim().is_empty() && !self.chat.stopped
-            {
+            } else if self.prefs.desktop.queue && has_draft && !self.chat.stopped {
                 let queue = rect(pos2(c.right() - 88., c.top() + 5.), 72., 23.);
-                if ui.place(queue, Button::new("Queue")).clicked() || shortcut {
+                if ui.place(queue, Button::new("Queue")).clicked() || shortcut || do_queue {
                     let raw = std::mem::take(&mut self.draft);
                     let text = match slash_menu::parse_client_slash(&raw) {
                         Some(slash_menu::ClientSlash::Queue(rest)) => rest.to_owned(),
@@ -1246,12 +1281,18 @@ impl App {
                 }
             }
         } else {
-            art::arrow_up(&p, send.center(), ink);
-            let clicked = send_resp
-                .on_hover_text(format!("Send ({}Enter)", platform::SHORTCUT))
-                .clicked()
+            let clicked = send_resp.clicked()
+                || do_send
                 || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-            if clicked && !self.draft.trim().is_empty() {
+            if do_side_chat {
+                let raw = std::mem::take(&mut self.draft);
+                let rest = match slash_menu::parse_client_slash(&raw) {
+                    Some(slash_menu::ClientSlash::SideChat(r)) => r.to_owned(),
+                    _ => raw,
+                };
+                let atts = std::mem::take(&mut self.attachments);
+                self.start_child_with(rest, atts);
+            } else if clicked && has_draft {
                 let prompt = std::mem::take(&mut self.draft);
                 let atts = std::mem::take(&mut self.attachments);
                 match slash_menu::parse_client_slash(&prompt) {

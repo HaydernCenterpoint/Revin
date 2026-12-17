@@ -433,8 +433,9 @@ fn discard() -> bool {
 
 impl App {
     pub fn open_file_in_editor(&mut self, path: PathBuf) {
+        self.ide.open_file(&path, None);
         match self.editor.open(path) {
-            Ok(()) => self.view = View::Editor,
+            Ok(()) => self.goto_view(View::Editor),
             Err(e) => self.notice = e.to_string(),
         }
     }
