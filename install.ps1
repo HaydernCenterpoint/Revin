@@ -8,14 +8,14 @@ $loader = Join-Path $source 'WebView2Loader.dll'
 if (!(Test-Path $executable)) {
     throw 'Release build missing. Run build.cmd build --release --locked first.'
 }
-if (!(Test-Path $loader)) {
-    throw 'WebView2Loader.dll missing from the release build.'
-}
 
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Devin Rust'
 [void][IO.Directory]::CreateDirectory($installDir)
 Copy-Item -LiteralPath $executable -Destination (Join-Path $installDir 'Devin Rust.exe') -Force
-Copy-Item -LiteralPath $loader -Destination (Join-Path $installDir 'WebView2Loader.dll') -Force
+# GNU builds stage a companion DLL. MSVC links the loader statically.
+if (Test-Path -LiteralPath $loader) {
+    Copy-Item -LiteralPath $loader -Destination (Join-Path $installDir 'WebView2Loader.dll') -Force
+}
 
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
 $shortcutPath = Join-Path $startMenu 'Devin Rust.lnk'
