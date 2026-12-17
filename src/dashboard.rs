@@ -235,62 +235,6 @@ impl App {
             self.remember_mode(m, self.aicore_mode);
         }
 
-        let folder_r = if model_picker::extra_height(c.width()) > 0. {
-            Rect::from_center_size(pos2(c.left() + 82., y), vec2(26., 26.))
-        } else {
-            Rect::from_center_size(pos2(mode_r.right() + 16., y), vec2(26., 26.))
-        };
-        let folder =
-            hit(ui, folder_r, "composer_folder").on_hover_text(self.folder.display().to_string());
-        art::icon_resp(ui, folder_r.center(), snapicon::Icon::GitBranch, 13., FG2, &folder);
-        let mut folder_action = None;
-        motion::menu(&folder, 260., |ui| {
-            ui.label(
-                RichText::new(self.folder.display().to_string())
-                    .color(SUB)
-                    .size(12.),
-            );
-            ui.separator();
-            if ui.button("Choose folder...").clicked() {
-                folder_action = Some(None);
-            }
-            if ui
-                .button(if cfg!(windows) {
-                    "Worktree, WSL or SSH..."
-                } else {
-                    "Worktree or SSH..."
-                })
-                .clicked()
-            {
-                self.desktop.workspaces.open = true;
-            }
-            if ui.button("Open in editor").clicked() {
-                self.goto_view(View::Editor);
-            }
-            if !self.prefs.recent_folders.is_empty() {
-                ui.separator();
-            }
-            for f in &self.prefs.recent_folders {
-                let name = f
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                if ui
-                    .selectable_label(*f == self.folder, name)
-                    .on_hover_text(f.display().to_string())
-                    .clicked()
-                {
-                    folder_action = Some(Some(f.clone()));
-                }
-            }
-        });
-        match folder_action {
-            Some(Some(dir)) => self.set_folder(dir),
-            Some(None) => self.pick_folder(),
-            None => {}
-        }
-
         // Split send button: arrow runs the prompt, chevron picks local / cloud / draft.
         let send = rect(pos2(c.right() - 16. - 56., y - 13.), 56., 26.);
         p.rect_filled(send, 13, Color32::from_gray(204));
@@ -417,12 +361,7 @@ impl App {
             self.aicore_mode,
         );
         let model_w = label_w(ui, &model_name, 200.) + 32.;
-        let left_bound = if model_picker::extra_height(c.width()) > 0. {
-            mode_r
-        } else {
-            folder_r
-        };
-        let model_r = model_picker::model_rect(c, left_bound, voice_left, model_w);
+        let model_r = model_picker::model_rect(c, mode_r, voice_left, model_w);
         let model = model_picker::button(ui, model_r, "composer_model", &model_value, &model_name);
         let indicator = pos2(model_r.left() - 12., model_r.center().y);
         if self.aicore_mode {
@@ -430,6 +369,25 @@ impl App {
         } else if self.cloud_mode {
             art::glyph(&p, indicator, '\u{e774}', 12.5, BLUE);
         }
+
+        let folder_limit = if model_picker::extra_height(c.width()) > 0. {
+            voice_left
+        } else {
+            model_r.left() - if self.aicore_mode || self.cloud_mode { 22. } else { 4. }
+        };
+        let folder_w = model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
+        let (folder_r, folder_icon_only) =
+            model_picker::folder_rect(c, mode_r, folder_limit, folder_w);
+        let folder = model_picker::folder_button(
+            ui,
+            folder_r,
+            "composer_folder",
+            &self.folder,
+            &self.git.info.branch,
+            folder_icon_only,
+        );
+        let folder_action =
+            model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
         let outcome = model_picker::show_menu(
             &model,
             &mut self.model_picker_state,
@@ -461,6 +419,13 @@ impl App {
             self.open_settings(account::SettingsTab::Harness);
         } else if outcome.manage {
             self.open_tools(tools_view::ToolsTab::Models);
+        }
+        match folder_action {
+            Some(model_picker::FolderAction::Select(dir)) => self.set_folder(dir),
+            Some(model_picker::FolderAction::Pick) => self.pick_folder(),
+            Some(model_picker::FolderAction::Workspaces) => self.desktop.workspaces.open = true,
+            Some(model_picker::FolderAction::OpenEditor) => self.goto_view(View::Editor),
+            None => {}
         }
     }
 

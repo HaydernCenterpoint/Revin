@@ -31,7 +31,7 @@ pub fn own_console(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)

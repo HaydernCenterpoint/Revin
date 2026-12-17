@@ -665,6 +665,234 @@ pub fn cycle_mode(modes: &[ConfigChoice], current: &str) -> Option<String> {
     Some(modes[(idx + 1) % modes.len()].value.clone())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderAction {
+    Pick,
+    Select(PathBuf),
+    Workspaces,
+    OpenEditor,
+}
+
+/// Abbreviates the user's home directory prefix to ~ for clean path display in the folder menu.
+pub fn short_path(path: &std::path::Path) -> String {
+    let s = path.display().to_string();
+    let home = platform::home().display().to_string();
+    if !home.is_empty() && s.starts_with(&home) {
+        let tail = &s[home.len()..];
+        if tail.is_empty() {
+            return "~".into();
+        }
+        if tail.starts_with('/') || tail.starts_with('\\') {
+            return format!("~{tail}");
+        }
+    }
+    s
+}
+
+pub fn folder_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Places the folder picker right next to the mode button on wide composers, or beside the slash
+/// button on narrow composers, degrading to icon-only if space is tight.
+pub fn folder_rect(
+    composer: Rect,
+    mode_r: Rect,
+    right_limit: f32,
+    desired_w: f32,
+) -> (Rect, bool) {
+    let y = composer.bottom() - 22.;
+    let left = if extra_height(composer.width()) > 0. {
+        composer.left() + 70.
+    } else {
+        mode_r.right() + 4.
+    };
+    let avail = (right_limit - left - 6.).max(26.);
+    if avail < 64. {
+        (Rect::from_center_size(pos2(left + 13., y), vec2(26., 26.)), true)
+    } else {
+        let w = desired_w.min(avail).min(170.);
+        (rect(pos2(left, y - 13.), w, 26.), false)
+    }
+}
+
+pub fn folder_button_width(ui: &Ui, name: &str) -> f32 {
+    text_width(ui, name, FontId::proportional(13.5)).min(136.) + 34.
+}
+
+/// Renders the folder trigger button (leading Folder SnapIcon + folder basename) matching Devin.
+pub fn folder_button(
+    ui: &mut Ui,
+    r: Rect,
+    salt: &str,
+    folder: &std::path::Path,
+    branch: &str,
+    icon_only: bool,
+) -> Response {
+    let name = folder_name(folder);
+    let tip = if branch.is_empty() {
+        format!("{} (Working directory)", folder.display())
+    } else {
+        format!("{} (Working directory · {branch})", folder.display())
+    };
+    let resp = hit(ui, r, salt).on_hover_text(tip);
+    let color = if resp.hovered() { FG } else { FG2 };
+    let icon_c = if icon_only {
+        r.center()
+    } else {
+        pos2(r.left() + 14., r.center().y)
+    };
+    snapicon::paint_resp(ui, icon_c, snapicon::Icon::Folder, 13.5, color, &resp);
+    if !icon_only {
+        let max_w = (r.width() - 32.).max(24.);
+        let mut job = eframe::egui::text::LayoutJob::single_section(
+            name,
+            TextFormat::simple(FontId::proportional(13.5), color),
+        );
+        job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w);
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(
+            pos2(r.left() + 28., r.center().y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+    }
+    resp
+}
+
+fn folder_menu_row(
+    ui: &mut Ui,
+    path: &std::path::Path,
+    active: bool,
+) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
+    let fill = if active {
+        Color32::from_white_alpha(14)
+    } else {
+        motion::hover_fill(ui.ctx(), &resp, 14)
+    };
+    ui.painter().rect_filled(r, 7, fill);
+    let icon_col = if active || resp.hovered() { FG } else { FG2 };
+    snapicon::paint_resp(
+        ui,
+        pos2(r.left() + 17., r.center().y),
+        snapicon::Icon::Folder,
+        13.5,
+        icon_col,
+        &resp,
+    );
+    let name = folder_name(path);
+    let short = short_path(path);
+    let right_pad = if active { 30. } else { 10. };
+    let name_left = r.left() + 34.;
+    let max_name = ((r.width() - right_pad - 34.) * 0.55).max(80.);
+    let mut name_job = eframe::egui::text::LayoutJob::single_section(
+        name,
+        TextFormat::simple(
+            if active { semi(13.5) } else { FontId::proportional(13.5) },
+            FG,
+        ),
+    );
+    name_job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_name);
+    let name_g = ui.painter().layout_job(name_job);
+    let path_left = name_left + name_g.size().x + 8.;
+    ui.painter().galley(
+        pos2(name_left, r.center().y - name_g.size().y * 0.5),
+        name_g,
+        FG,
+    );
+    let path_w = r.right() - right_pad - path_left;
+    if path_w >= 40. {
+        let mut path_job = eframe::egui::text::LayoutJob::single_section(
+            short,
+            TextFormat::simple(FontId::proportional(12.), SUB),
+        );
+        path_job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(path_w);
+        let path_g = ui.painter().layout_job(path_job);
+        ui.painter().galley(
+            pos2(path_left, r.center().y - path_g.size().y * 0.5),
+            path_g,
+            SUB,
+        );
+    }
+    if active {
+        art::glyph(
+            ui.painter(),
+            pos2(r.right() - 14., r.center().y),
+            '\u{e73e}',
+            12.,
+            FG,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(path.display().to_string())
+}
+
+fn folder_action_row(ui: &mut Ui, icon: snapicon::Icon, label: &str) -> Response {
+    let (r, resp) = hover_row(ui, 30.);
+    let col = if resp.hovered() { FG } else { FG2 };
+    snapicon::paint_resp(ui, pos2(r.left() + 17., r.center().y), icon, 13., col, &resp);
+    ui.painter().text(
+        pos2(r.left() + 34., r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.5),
+        FG,
+    );
+    resp
+}
+
+/// Folder dropdown matching the Devin app: Working directory, Recent folders, and styled actions.
+pub fn show_folder_menu(
+    anchor: &Response,
+    current: &std::path::Path,
+    recent: &[PathBuf],
+) -> Option<FolderAction> {
+    let mut action = None;
+    motion::menu(anchor, 360., |ui| {
+        section_header(ui, "Working directory");
+        let _ = folder_menu_row(ui, current, true);
+
+        let others: Vec<&PathBuf> = recent.iter().filter(|f| f.as_path() != current).collect();
+        if !others.is_empty() {
+            ui.add_space(3.);
+            ui.separator();
+            section_header(ui, "Recent folders");
+            for f in others {
+                if folder_menu_row(ui, f, false).clicked() {
+                    action = Some(FolderAction::Select(f.clone()));
+                    ui.close();
+                }
+            }
+        }
+
+        ui.add_space(3.);
+        ui.separator();
+        ui.add_space(2.);
+        if folder_action_row(ui, snapicon::Icon::Plus, "Choose folder...").clicked() {
+            action = Some(FolderAction::Pick);
+            ui.close();
+        }
+        let ws_label = if cfg!(windows) {
+            "Worktree, WSL or SSH..."
+        } else {
+            "Worktree or SSH..."
+        };
+        if folder_action_row(ui, snapicon::Icon::GitBranch, ws_label).clicked() {
+            action = Some(FolderAction::Workspaces);
+            ui.close();
+        }
+        if folder_action_row(ui, snapicon::Icon::Code, "Open in editor").clicked() {
+            action = Some(FolderAction::OpenEditor);
+            ui.close();
+        }
+    });
+    action
+}
+
 pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Rect {
     let right = if extra_height(composer.width()) > 0. {
         composer.right() - 12.
@@ -1734,6 +1962,29 @@ mod tests {
         assert_eq!(mode_icon(&modes[4]), snapicon::Icon::ShieldOff);
         assert_eq!(cycle_mode(&modes, "accept-edits").as_deref(), Some("smart"));
         assert_eq!(cycle_mode(&modes, "bypass").as_deref(), Some("accept-edits"));
+    }
+
+    #[test]
+    fn folder_picker_stays_clear_of_mode_and_model_across_widths() {
+        for width in [300., 366., 539., 540., 685., 780.] {
+            let composer = rect(pos2(50., 80.), width, 120. + extra_height(width));
+            let mode = mode_rect(composer, 70., 160.);
+            let model = model_rect(composer, mode, composer.right() - 120., 150.);
+            let right_limit = if extra_height(width) > 0. {
+                composer.right() - 120.
+            } else {
+                model.left() - 18.
+            };
+            let (folder, _) = folder_rect(composer, mode, right_limit, 110.);
+            assert!(composer.contains_rect(folder));
+            if extra_height(width) == 0. {
+                assert!(folder.left() >= mode.right());
+            }
+        }
+        let home_child = platform::home().join("projects").join("demo");
+        let abbr = short_path(&home_child);
+        assert!(abbr.starts_with('~'));
+        assert_eq!(folder_name(&home_child), "demo");
     }
 }
 

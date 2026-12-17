@@ -1318,6 +1318,25 @@ impl App {
         let model_width = label_w(ui, &model_name, 200.) + 32.;
         let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
         let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
+
+        let folder_limit = if model_picker::extra_height(c.width()) > 0. {
+            voice_left
+        } else {
+            model_r.left() - 4.
+        };
+        let folder_w = model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
+        let (folder_r, folder_icon_only) =
+            model_picker::folder_rect(c, mode_r, folder_limit, folder_w);
+        let folder = model_picker::folder_button(
+            ui,
+            folder_r,
+            "chat_folder",
+            &self.folder,
+            &self.git.info.branch,
+            folder_icon_only,
+        );
+        let folder_action =
+            model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
         let outcome = model_picker::show_menu(
             &model,
             &mut self.model_picker_state,
@@ -1364,6 +1383,13 @@ impl App {
             self.open_settings(account::SettingsTab::Harness);
         } else if outcome.manage {
             self.open_tools(tools_view::ToolsTab::Models);
+        }
+        match folder_action {
+            Some(model_picker::FolderAction::Select(dir)) => self.set_folder(dir),
+            Some(model_picker::FolderAction::Pick) => self.pick_folder(),
+            Some(model_picker::FolderAction::Workspaces) => self.desktop.workspaces.open = true,
+            Some(model_picker::FolderAction::OpenEditor) => self.goto_view(View::Editor),
+            None => {}
         }
 
         let usage = &self.chat.usage;
