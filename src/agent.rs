@@ -1194,6 +1194,7 @@ pub struct Chat {
     pub web_url: String,
     pub reconnecting: Option<String>,
     pub items: Vec<ChatItem>,
+    pub transcript_layout: crate::chat::TranscriptLayout,
     pub plan: Vec<PlanStep>,
     pub usage: UsageStats,
     pub commands: Vec<SlashCommand>,
@@ -1440,6 +1441,7 @@ impl Chat {
                 if self.reconnecting.is_some() && self.id.is_some() {
                     // Server replays session transcript on session/load; clear to prevent duplicate rows.
                     self.items.clear();
+                    self.transcript_layout = Default::default();
                 }
                 let cwd_val = if self.is_cloud {
                     json!("/")

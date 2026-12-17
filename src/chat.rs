@@ -2,6 +2,45 @@ use super::*;
 use agent::{Auth, Chat, ChatItem, Transport};
 use serde_json::json;
 
+/// Cache row heights so offscreen messages can release their shaped glyphs.
+#[derive(Default)]
+pub struct TranscriptLayout {
+    width: f32,
+    pixels_per_point: f32,
+    rows: Vec<RowSize>,
+}
+
+#[derive(Default, Clone, Copy)]
+struct RowSize {
+    bytes: usize,
+    height: f32,
+}
+
+impl TranscriptLayout {
+    fn prepare(&mut self, width: f32, pixels_per_point: f32, count: usize) {
+        if self.width != width || self.pixels_per_point != pixels_per_point {
+            self.rows.clear();
+            self.width = width;
+            self.pixels_per_point = pixels_per_point;
+        }
+        self.rows.resize(count, RowSize::default());
+    }
+}
+
+impl RowSize {
+    fn is_measured(&self, bytes: usize) -> bool {
+        self.height > 0. && self.bytes == bytes
+    }
+
+    fn estimated_height(&self, bytes: usize, width: f32) -> f32 {
+        if self.height > 0. {
+            return self.height;
+        }
+        // Approximate wrapping until the first layout pass measures this row.
+        60. + 18. * (bytes as f32 * 7. / width.max(1.)).floor()
+    }
+}
+
 /// Light markdown for reply text: headings, bullets, **bold** and `code`.
 fn markdown_job(text: &str) -> text::LayoutJob {
     let mut job = text::LayoutJob::default();
@@ -697,26 +736,68 @@ impl App {
             }
         });
     }
+}
 
-    fn transcript(&mut self, ui: &mut Ui, r: Rect) {
+impl Chat {
+    fn transcript(&mut self, ui: &mut Ui, r: Rect, hide_thoughts: bool) {
         let mut history = child(ui, r, "transcript");
-        let speaker_name = self.chat.agent_name();
+        let speaker_name = self.agent_name();
         let bubble_w = r.width() * 0.78;
         ScrollArea::vertical()
-            .id_salt(self.chat.id.as_deref().unwrap_or("new"))
+            .id_salt(self.tab_id)
             .stick_to_bottom(true)
             .show(&mut history, |ui| {
                 ui.set_width(ui.available_width());
                 ui.add_space(8.);
-                for (i, item) in self.chat.items.iter_mut().enumerate() {
-                    if self.prefs.desktop.hide_thoughts && matches!(item, ChatItem::Thought { .. })
-                    {
+                let layout = &mut self.transcript_layout;
+                layout.prepare(
+                    ui.available_width(),
+                    ui.ctx().pixels_per_point(),
+                    self.items.len(),
+                );
+                let clip = ui.clip_rect().expand(100.);
+                // Spread replay and resize work across frames. Visible rows always render.
+                let mut offscreen_budget = 24;
+                let mut deferred = false;
+                for (i, item) in self.items.iter_mut().enumerate() {
+                    if hide_thoughts && matches!(item, ChatItem::Thought { .. }) {
                         continue;
                     }
-                    // Every message fades and rises in the first time it shows.
-                    let t = motion::appear(ui.ctx(), ui.scope_id().with(("item", i)), 0.3);
+                    // Text streams append to the current row. Expanded tools can replace
+                    // their output, so always measure those even if the length matches.
+                    let bytes = match item {
+                        ChatItem::User(text)
+                        | ChatItem::Assistant(text)
+                        | ChatItem::Notice(text)
+                        | ChatItem::Thought { text, .. } => text.len(),
+                        ChatItem::Tool(_) => 0,
+                    };
+                    let size = &mut layout.rows[i];
+                    let expanded_tool = matches!(item, ChatItem::Tool(tool) if tool.expanded);
+                    let top = ui.next_widget_position().y;
+                    let height = size.estimated_height(bytes, layout.width);
+                    let offscreen = top > clip.bottom() || top + height < clip.top();
+                    if offscreen && !expanded_tool {
+                        if size.is_measured(bytes) {
+                            ui.add_space(size.height);
+                            continue;
+                        }
+                        if offscreen_budget == 0 {
+                            ui.add_space(height);
+                            deferred = true;
+                            continue;
+                        }
+                        offscreen_budget -= 1;
+                    }
+                    let list = &mut *ui;
+                    let id = list.scope_id().with(("item", self.tab_id, i));
+                    let ui = &mut list.new_child(UiBuilder::new().scope_id(id));
+                    let t = if offscreen || size.height > 0. {
+                        1.
+                    } else {
+                        motion::appear(ui.ctx(), id, 0.3)
+                    };
                     ui.add_space((1. - t) * 10.);
-                    let opacity = ui.opacity();
                     ui.multiply_opacity(t);
                     match item {
                         ChatItem::User(body) => {
@@ -915,19 +996,26 @@ impl App {
                             ui.add_space(10.);
                         }
                     }
-                    ui.set_opacity(opacity);
+                    let height = ui.min_size().y;
+                    if t >= 1. {
+                        *size = RowSize { bytes, height };
+                    }
+                    list.add_space(height);
                 }
-                if self.chat.waiting {
+                if deferred {
+                    ui.ctx().request_repaint();
+                }
+                if self.waiting {
                     ui.horizontal(|ui| {
                         ui.add_space(4.);
                         ui.spinner();
                         ui.label(
-                            RichText::new(if !self.chat.connected {
-                                format!("Connecting to {}...", self.chat.agent_name())
-                            } else if self.chat.stopped {
+                            RichText::new(if !self.connected {
+                                format!("Connecting to {speaker_name}...")
+                            } else if self.stopped {
                                 "Stopping...".to_string()
                             } else {
-                                format!("{} is working...", self.chat.agent_name())
+                                format!("{speaker_name} is working...")
                             })
                             .color(SUB),
                         );
@@ -936,7 +1024,9 @@ impl App {
                 ui.add_space(12.);
             });
     }
+}
 
+impl App {
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
         self.art.panel(ui, c, 14);
         let p = ui.painter().clone();
@@ -1402,7 +1492,8 @@ impl App {
             pos2(left, top),
             pos2(left + col_w, transcript_bottom.max(top + 60.)),
         );
-        self.transcript(ui, history);
+        self.chat
+            .transcript(ui, history, self.prefs.desktop.hide_thoughts);
         if has_plan {
             // Soft edge so messages fade out below the plan card instead of being cut off.
             let fade = rect(history.min, col_w, 18.);
@@ -1584,5 +1675,57 @@ impl App {
                 caption_w,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_replay_batches_layout_and_remeasures_on_resize_and_streaming() {
+        let ctx = Context::default();
+        let mut chat = Chat::draft("Replay".into());
+        for i in 0..120 {
+            chat.items
+                .push(ChatItem::User(format!("Row {i} {}", "word ".repeat(40))));
+        }
+        let mut time = 0.;
+        let mut frame = |chat: &mut Chat, width| {
+            time += 0.1;
+            let input = RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                chat.transcript(ui, rect(Pos2::ZERO, width, 300.), false);
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut chat, 720.);
+        let measured = |chat: &Chat| {
+            chat.transcript_layout
+                .rows
+                .iter()
+                .filter(|size| size.height > 0.)
+                .count()
+        };
+        assert!((1..120).contains(&measured(&chat)));
+        for _ in 0..12 {
+            frame(&mut chat, 720.);
+        }
+        assert_eq!(measured(&chat), 120);
+        let wide = chat.transcript_layout.rows[0].height;
+        for _ in 0..12 {
+            frame(&mut chat, 320.);
+        }
+        assert_eq!(measured(&chat), 120);
+        let narrow = chat.transcript_layout.rows[0].height;
+        assert!(narrow > wide);
+        if let ChatItem::User(text) = &mut chat.items[0] {
+            text.push_str(&"more ".repeat(80));
+        }
+        frame(&mut chat, 320.);
+        assert!(chat.transcript_layout.rows[0].height > narrow);
     }
 }
