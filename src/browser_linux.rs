@@ -42,12 +42,12 @@ impl Browser {
         }
         if chatting {
             panel.toggle_value(&mut self.split, "Side by side");
-            if panel
-                .add_enabled(valid, Button::new("Attach URL to draft"))
-                .clicked()
-            {
-                return Some(url.to_owned());
-            }
+        }
+        if panel
+            .add_enabled(valid, Button::new("Attach URL to draft"))
+            .clicked()
+        {
+            return Some(url.to_owned());
         }
         None
     }
