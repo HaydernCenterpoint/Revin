@@ -46,10 +46,13 @@ jobs:
           New-Item -ItemType Directory -Path dist, package/target/msvc/release, package/assets/models -Force
           Copy-Item target/release/devin-rust.exe dist/
           Copy-Item target/release/devin-rust.exe package/target/msvc/release/
-          Copy-Item install.cmd, install.ps1 package/
+          Copy-Item install.cmd package/
           Copy-Item assets/models/LICENSE package/assets/models/
           Compress-Archive package/* dist/Devin-Rust-Windows.zip
           Expand-Archive dist/Devin-Rust-Windows.zip verify
+          Get-ChildItem verify -File -Recurse | ForEach-Object {
+            Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value @('[ZoneTransfer]', 'ZoneId=3')
+          }
           .\verify\install.cmd
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installed = Join-Path $env:LOCALAPPDATA 'Programs/Devin Rust/Devin Rust.exe'
