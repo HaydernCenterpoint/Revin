@@ -836,7 +836,7 @@ impl App {
             ui.separator();
             if self.auth.is_ready() {
                 if ui.button("Sign out").clicked() {
-                    self.auth = agent::Auth::logout(self.ctx.clone());
+                    self.log_out();
                 }
             } else if ui.button("Sign in with Devin").clicked() {
                 self.login();
