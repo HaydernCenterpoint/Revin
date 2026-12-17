@@ -1089,9 +1089,9 @@ impl App {
         }
 
         let modes = if self.chat.config_modes.is_empty() {
-            self.hub.modes.clone()
+            &self.hub.modes
         } else {
-            self.chat.config_modes.clone()
+            &self.chat.config_modes
         };
         let cur_mode = if self.chat.current_mode.is_empty() {
             self.active_mode()
@@ -1111,7 +1111,7 @@ impl App {
         let mode = label_button(ui, mode_r, &mode_name, "chat_mode").on_hover_text("Session mode");
         let mut next_mode = None;
         motion::menu(&mode, 240., |ui| {
-            for m in &modes {
+            for m in modes {
                 if ui
                     .selectable_label(m.value == cur_mode, &m.name)
                     .on_hover_text(&m.description)
@@ -1181,10 +1181,10 @@ impl App {
 
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
 
-        let models = if self.chat.config_models.is_empty() {
-            self.hub.acp_models.clone()
+        let models = if self.chat.config_models.is_empty() && !self.chat.is_aicore {
+            &self.hub.acp_models
         } else {
-            self.chat.config_models.clone()
+            &self.chat.config_models
         };
         let cur_model = if self.chat.current_model.is_empty() {
             self.active_model()
@@ -1202,39 +1202,25 @@ impl App {
                     cur_model.clone()
                 }
             });
-        let model_width = label_w(ui, &model_name, 190.);
+        let model_width = (label_w(ui, &model_name, 168.) + 32.)
+            .min((voice_left - mode_r.right() - 14.).max(54.));
         let model_r = rect(
             pos2(voice_left - 6. - model_width, y - 13.),
             model_width,
             26.,
         );
-        let model = label_button(ui, model_r, &model_name, "chat_model").on_hover_text("Model");
+        let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
         let mut next_model = None;
         let mut all_models = false;
         motion::menu(&model, 390., |ui| {
-            for m in &models {
-                if model_picker::row(
-                    ui,
-                    m.value == cur_model,
-                    &m.value,
-                    &m.name,
-                    if self.chat.is_aicore {
-                        self.prefs.aicore.provider.as_str()
-                    } else {
-                        "Devin catalog"
-                    },
-                    &m.description,
-                    self.chat.is_aicore,
-                )
-                .clicked()
-                {
-                    next_model = Some(m.value.clone());
-                }
-            }
+            next_model = model_picker::choices(ui, models, &cur_model, self.chat.is_aicore);
             ui.separator();
-            if ui.button("All models...").clicked() {
-                all_models = true;
-            }
+            let label = if self.chat.is_aicore {
+                "aicore model settings..."
+            } else {
+                "All models..."
+            };
+            all_models = ui.button(label).clicked();
         });
         if let Some(m) = next_model {
             self.remember_model(m.clone(), self.chat.is_aicore);
@@ -1244,7 +1230,9 @@ impl App {
                 t.send(req);
             }
         }
-        if all_models {
+        if all_models && self.chat.is_aicore {
+            self.open_settings(account::SettingsTab::Harness);
+        } else if all_models {
             self.open_tools(tools_view::ToolsTab::Models);
         }
 

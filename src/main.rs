@@ -1445,6 +1445,10 @@ fn main() -> eframe::Result {
     };
     let opts = eframe::NativeOptions {
         viewport,
+        wgpu_options: eframe::WgpuConfiguration {
+            surface: eframe::SurfaceConfig::LOW_LATENCY,
+            ..Default::default()
+        },
         ..Default::default()
     };
     eframe::run_native(

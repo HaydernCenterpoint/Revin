@@ -964,6 +964,7 @@ dependencies = [
  "chrono",
  "cpal",
  "eframe",
+ "image",
  "native-tls",
  "rfd",
  "serde",

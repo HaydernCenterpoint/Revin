@@ -394,38 +394,34 @@ impl App {
         }
 
         let model_value = self.active_model();
-        let aicore_models = if self.aicore_mode {
-            self.prefs.aicore.model_choices()
+        let model_name = if self.aicore_mode {
+            model_value.clone()
         } else {
-            Vec::new()
+            self.hub
+                .acp_models
+                .iter()
+                .find(|m| m.value == model_value)
+                .map(|m| &m.name)
+                .or_else(|| {
+                    self.catalog
+                        .models
+                        .iter()
+                        .find(|m| m.id == model_value)
+                        .map(|m| &m.name)
+                })
+                .cloned()
+                .unwrap_or_else(|| {
+                    if model_value.is_empty() {
+                        "Default model".into()
+                    } else {
+                        model_value.clone()
+                    }
+                })
         };
-        let model_name = aicore_models
-            .iter()
-            .chain(&self.hub.acp_models)
-            .find(|m| m.value == model_value)
-            .map(|m| m.name.clone())
-            .or_else(|| {
-                self.catalog
-                    .models
-                    .iter()
-                    .find(|m| m.id == model_value)
-                    .map(|m| m.name.clone())
-            })
-            .unwrap_or_else(|| {
-                if model_value.is_empty() {
-                    "Default model".into()
-                } else {
-                    model_value.clone()
-                }
-            });
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
-        let model_w = text_width(ui, &model_name, FontId::proportional(13.5)).min(200.);
-        let model_r = rect(
-            pos2(voice_left - 6. - model_w - 14., y - 13.),
-            model_w + 14.,
-            26.,
-        );
-        let model = label_button(ui, model_r, &model_name, "composer_model").on_hover_text("Model");
+        let model_w = label_w(ui, &model_name, 168.) + 32.;
+        let model_r = rect(pos2(voice_left - 6. - model_w, y - 13.), model_w, 26.);
+        let model = model_picker::button(ui, model_r, "composer_model", &model_value, &model_name);
         if self.aicore_mode {
             art::glyph(&p, pos2(model_r.left() - 12., y), '\u{e99a}', 12.5, PURPLE);
         } else if self.cloud_mode {
@@ -436,63 +432,51 @@ impl App {
         let mut aicore_settings = false;
         motion::menu(&model, 390., |ui| {
             if self.aicore_mode {
-                for m in &aicore_models {
-                    let provider = self.prefs.aicore.provider.as_str();
-                    if model_picker::row(
-                        ui,
-                        m.value == model_value,
-                        &m.value,
-                        &m.name,
-                        provider,
-                        &m.description,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        next_model = Some(m.value.clone());
-                    }
-                }
+                let models = self.prefs.aicore.model_choices();
+                next_model = model_picker::choices(ui, &models, &model_value, true);
                 ui.separator();
                 if ui.button("aicore model settings...").clicked() {
                     aicore_settings = true;
                 }
                 return;
             }
-            ScrollArea::vertical().max_height(340.).show(ui, |ui| {
-                for m in &self.hub.acp_models {
-                    if model_picker::row(
-                        ui,
-                        m.value == model_value,
-                        &m.value,
-                        &m.name,
-                        "Devin catalog",
-                        &m.description,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        next_model = Some(m.value.clone());
+            let live = &self.hub.acp_models;
+            let extra: Vec<_> = self
+                .catalog
+                .models
+                .iter()
+                .filter(|m| !live.iter().any(|c| c.value == m.id))
+                .take(30)
+                .collect();
+            ScrollArea::vertical().max_height(340.).show_rows(
+                ui,
+                54.,
+                live.len() + extra.len(),
+                |ui, range| {
+                    for index in range {
+                        let (id, name, family, detail) = if let Some(m) = live.get(index) {
+                            (&m.value, &m.name, "", &m.description)
+                        } else {
+                            let m = extra[index - live.len()];
+                            (&m.id, &m.name, m.family.as_str(), &m.pricing)
+                        };
+                        if model_picker::row(
+                            ui,
+                            *id == model_value,
+                            id,
+                            name,
+                            family,
+                            detail,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            next_model = Some(id.clone());
+                            ui.close();
+                        }
                     }
-                }
-                if !self.catalog.models.is_empty() {
-                    ui.separator();
-                }
-                for m in self.catalog.models.iter().take(30) {
-                    if model_picker::row(
-                        ui,
-                        m.id == model_value,
-                        &m.id,
-                        &m.name,
-                        &m.family,
-                        &m.pricing,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        next_model = Some(m.id.clone());
-                    }
-                }
-            });
+                },
+            );
             ui.separator();
             if ui
                 .button(format!("All models ({})...", self.catalog.models.len()))

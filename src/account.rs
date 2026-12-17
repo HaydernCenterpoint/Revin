@@ -858,7 +858,7 @@ impl App {
         }
 
         let modes = self.hub.modes.clone();
-        let models = self.hub.acp_models.clone();
+        let models = &self.hub.acp_models;
         let mut changed = false;
         section(ui, "Defaults for new sessions", |ui| {
             Grid::new("harness_defaults")
@@ -915,20 +915,16 @@ impl App {
                     ui.end_row();
                     ui.label(RichText::new("Model").color(SUB));
                     ComboBox::from_id_salt("default_model")
-                        .selected_text(name_of(&models, &self.prefs.model))
+                        .selected_text(name_of(models, &self.prefs.model))
                         .width(240.)
                         .show_ui(ui, |ui| {
-                            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                                for m in &models {
-                                    changed |= ui
-                                        .selectable_value(
-                                            &mut self.prefs.model,
-                                            m.value.clone(),
-                                            &m.name,
-                                        )
-                                        .changed();
-                                }
-                            });
+                            ui.set_min_width(340.);
+                            if let Some(id) =
+                                model_picker::choices(ui, models, &self.prefs.model, false)
+                            {
+                                self.prefs.model = id;
+                                changed = true;
+                            }
                         });
                     ui.end_row();
                 });
@@ -1031,13 +1027,31 @@ impl App {
                                 .selected_text("Pick")
                                 .width(70.)
                                 .show_ui(ui, |ui| {
-                                    ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                                        for m in &self.model_probe.models {
-                                            if ui.selectable_label(a.model == *m, m).clicked() {
-                                                a.model = m.clone();
+                                    ui.set_min_width(340.);
+                                    let models = &self.model_probe.models;
+                                    ScrollArea::vertical().max_height(320.).show_rows(
+                                        ui,
+                                        54.,
+                                        models.len(),
+                                        |ui, range| {
+                                            for m in &models[range] {
+                                                if model_picker::row(
+                                                    ui,
+                                                    a.model == *m,
+                                                    m,
+                                                    m,
+                                                    "",
+                                                    "",
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
+                                                    a.model = m.clone();
+                                                    ui.close();
+                                                }
                                             }
-                                        }
-                                    });
+                                        },
+                                    );
                                 });
                         }
                     });
