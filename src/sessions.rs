@@ -19,12 +19,12 @@ pub struct Tab {
 }
 
 impl Tab {
+    pub fn has_unsent(&self) -> bool {
+        self.chat.has_unsent(&self.draft, &self.attachments)
+    }
+
     pub fn cloud_in_use(&self) -> bool {
-        self.chat.is_cloud
-            && (self.chat.waiting
-                || !self.draft.is_empty()
-                || !self.attachments.is_empty()
-                || !self.chat.queue.is_empty())
+        self.chat.is_cloud && (self.chat.waiting || self.has_unsent())
     }
 }
 
@@ -44,6 +44,14 @@ struct Changes {
 }
 
 impl Chat {
+    pub fn has_unsent(&self, draft: &str, attachments: &[(String, String)]) -> bool {
+        !draft.is_empty()
+            || !attachments.is_empty()
+            || !self.queue.is_empty()
+            || !self.pending.is_empty()
+            || !self.pending_attachments.is_empty()
+    }
+
     pub fn matches_text(&self, query: &str) -> bool {
         self.items.iter().any(|item| match item {
             ChatItem::User(body) | ChatItem::Assistant(body) => body.to_lowercase().contains(query),
@@ -439,9 +447,7 @@ impl App {
                         activate = Some(i);
                     }
                     if !chat.waiting
-                        && tab.draft.is_empty()
-                        && tab.attachments.is_empty()
-                        && chat.queue.is_empty()
+                        && !tab.has_unsent()
                         && !self
                             .background
                             .iter()

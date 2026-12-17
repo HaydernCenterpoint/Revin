@@ -167,6 +167,17 @@ impl App {
             self.notice = "Stop Devin before signing out.".into();
             return false;
         }
+        if (self.chat.has_unsent(&self.draft, &self.attachments)
+            || self.background.iter().any(|t| t.has_unsent()))
+            && rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("Discard unsent messages?")
+                .set_description("Signing out discards drafts, attachments and queued messages in all open tabs. Continue?")
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show() != rfd::MessageDialogResult::Yes
+        {
+            return false;
+        }
         self.clear_chat();
         self.background.clear();
         self.desktop = Default::default();
@@ -635,10 +646,7 @@ impl App {
 
     pub fn switch_org(&mut self, org_id: String) {
         if self.chat.is_cloud
-            && (self.chat.waiting
-                || !self.draft.is_empty()
-                || !self.attachments.is_empty()
-                || !self.chat.queue.is_empty())
+            && (self.chat.waiting || self.chat.has_unsent(&self.draft, &self.attachments))
             || self.background.iter().any(|t| t.cloud_in_use())
         {
             self.notice =
