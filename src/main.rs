@@ -347,6 +347,8 @@ struct App {
     context: add_menu::ContextIndex,
     /// Search and selection state for the composer's / menu.
     slash: slash_menu::SlashState,
+    /// Search state for the composer's model picker.
+    model_picker_state: model_picker::PickerState,
     search: String,
     folder: PathBuf,
     notice: String,
@@ -490,6 +492,24 @@ impl App {
             self.prefs.model.clone()
         } else {
             self.hub.default_model.clone()
+        }
+    }
+
+    pub fn thought_for(&self) -> String {
+        if !self.prefs.thought_level.is_empty() {
+            self.prefs.thought_level.clone()
+        } else {
+            self.hub.default_thought.clone()
+        }
+    }
+
+    pub fn speed_for(&self) -> String {
+        if !self.prefs.speed.is_empty() {
+            self.prefs.speed.clone()
+        } else if !self.hub.default_speed.is_empty() {
+            self.hub.default_speed.clone()
+        } else {
+            "standard".into()
         }
     }
 
@@ -1615,6 +1635,7 @@ fn main() -> eframe::Result {
                 attachments: Vec::new(),
                 context: Default::default(),
                 slash: Default::default(),
+                model_picker_state: Default::default(),
                 search: String::new(),
                 folder,
                 notice: if history.read_only {

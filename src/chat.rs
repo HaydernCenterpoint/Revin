@@ -214,6 +214,8 @@ impl App {
                     self.mode_for(false),
                     model,
                 );
+                self.chat.desired_thought = self.thought_for();
+                self.chat.desired_speed = self.speed_for();
                 self.notice.clear();
                 self.chatting = true;
                 self.renaming = false;
@@ -247,6 +249,8 @@ impl App {
             self.mode_for(false),
             self.model_for(false),
         );
+        self.chat.desired_thought = self.thought_for();
+        self.chat.desired_speed = self.speed_for();
         self.notice.clear();
         self.chatting = true;
         self.renaming = false;
@@ -326,6 +330,16 @@ impl App {
         } else {
             self.prefs.model = model;
         }
+        self.save_prefs();
+    }
+
+    pub fn remember_thought(&mut self, thought: String) {
+        self.prefs.thought_level = thought;
+        self.save_prefs();
+    }
+
+    pub fn remember_speed(&mut self, speed: String) {
+        self.prefs.speed = speed;
         self.save_prefs();
     }
 
@@ -1252,33 +1266,49 @@ impl App {
         } else {
             self.chat.current_model.clone()
         };
-        let model_name = models
-            .iter()
-            .find(|m| m.value == cur_model)
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| {
-                if cur_model.is_empty() {
-                    "Default model".into()
-                } else {
-                    cur_model.clone()
-                }
-            });
-        let model_width = label_w(ui, &model_name, 168.) + 32.;
+        let cur_thought = if self.chat.current_thought.is_empty() {
+            self.thought_for()
+        } else {
+            self.chat.current_thought.clone()
+        };
+        let cur_speed = if self.chat.current_speed.is_empty() {
+            self.speed_for()
+        } else {
+            self.chat.current_speed.clone()
+        };
+        let live_thoughts = if self.chat.config_thoughts.is_empty() {
+            &self.hub.thought_levels
+        } else {
+            &self.chat.config_thoughts
+        };
+        let live_speeds = if self.chat.config_speeds.is_empty() {
+            &self.hub.speeds
+        } else {
+            &self.chat.config_speeds
+        };
+        let model_name = model_picker::button_label(
+            models,
+            &cur_model,
+            &cur_thought,
+            &cur_speed,
+            self.chat.is_aicore,
+        );
+        let model_width = label_w(ui, &model_name, 200.) + 32.;
         let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
         let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
-        let mut next_model = None;
-        let mut all_models = false;
-        motion::menu(&model, 390., |ui| {
-            next_model = model_picker::choices(ui, models, &cur_model, self.chat.is_aicore);
-            ui.separator();
-            let label = if self.chat.is_aicore {
-                "aicore model settings..."
-            } else {
-                "All models..."
-            };
-            all_models = ui.button(label).clicked();
-        });
-        if let Some(m) = next_model {
+        let outcome = model_picker::show_menu(
+            &model,
+            &mut self.model_picker_state,
+            models,
+            &cur_model,
+            &cur_model,
+            live_thoughts,
+            &cur_thought,
+            live_speeds,
+            &cur_speed,
+            self.chat.is_aicore,
+        );
+        if let Some(m) = outcome.model {
             self.remember_model(m.clone(), self.chat.is_aicore);
             if let Some(req) = self.chat.set_config("model", &m)
                 && let Some(t) = &self.transport
@@ -1286,9 +1316,25 @@ impl App {
                 t.send(req);
             }
         }
-        if all_models && self.chat.is_aicore {
+        if let Some(th) = outcome.thought {
+            self.remember_thought(th.clone());
+            if let Some(req) = self.chat.set_config("thought_level", &th)
+                && let Some(t) = &self.transport
+            {
+                t.send(req);
+            }
+        }
+        if let Some(sp) = outcome.speed {
+            self.remember_speed(sp.clone());
+            if let Some(req) = self.chat.set_config("speed", &sp)
+                && let Some(t) = &self.transport
+            {
+                t.send(req);
+            }
+        }
+        if outcome.manage && self.chat.is_aicore {
             self.open_settings(account::SettingsTab::Harness);
-        } else if all_models {
+        } else if outcome.manage {
             self.open_tools(tools_view::ToolsTab::Models);
         }
 

@@ -381,20 +381,22 @@ pub fn parse_session_list(result: &Value) -> Vec<RemoteSession> {
         .collect()
 }
 
-pub fn parse_config_options(
-    options: &Value,
-) -> (
-    Vec<ConfigChoice>,
-    Vec<ConfigChoice>,
-    Option<String>,
-    Option<String>,
-) {
-    let mut modes = Vec::new();
-    let mut models = Vec::new();
-    let mut cur_mode = None;
-    let mut cur_model = None;
+#[derive(Default, Clone, Debug)]
+pub struct ParsedConfig {
+    pub modes: Vec<ConfigChoice>,
+    pub models: Vec<ConfigChoice>,
+    pub thoughts: Vec<ConfigChoice>,
+    pub speeds: Vec<ConfigChoice>,
+    pub cur_mode: Option<String>,
+    pub cur_model: Option<String>,
+    pub cur_thought: Option<String>,
+    pub cur_speed: Option<String>,
+}
+
+pub fn parse_config_options(options: &Value) -> ParsedConfig {
+    let mut out = ParsedConfig::default();
     let Some(arr) = options.as_array() else {
-        return (modes, models, cur_mode, cur_model);
+        return out;
     };
     for opt in arr {
         let id = opt["id"].as_str().unwrap_or_default();
@@ -426,17 +428,25 @@ pub fn parse_config_options(
         }
         match id {
             "mode" => {
-                modes = flat;
-                cur_mode = cur;
+                out.modes = flat;
+                out.cur_mode = cur;
             }
             "model" => {
-                models = flat;
-                cur_model = cur;
+                out.models = flat;
+                out.cur_model = cur;
+            }
+            "thought_level" => {
+                out.thoughts = flat;
+                out.cur_thought = cur;
+            }
+            "speed" => {
+                out.speeds = flat;
+                out.cur_speed = cur;
             }
             _ => {}
         }
     }
-    (modes, models, cur_mode, cur_model)
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -463,8 +473,12 @@ pub struct Hub {
     pub sessions: Vec<RemoteSession>,
     pub modes: Vec<ConfigChoice>,
     pub acp_models: Vec<ConfigChoice>,
+    pub thought_levels: Vec<ConfigChoice>,
+    pub speeds: Vec<ConfigChoice>,
     pub default_mode: String,
     pub default_model: String,
+    pub default_thought: String,
+    pub default_speed: String,
     pub mcp_servers: Vec<McpServer>,
     pub rules: Vec<RuleItem>,
     pub skills: Vec<SkillItem>,
@@ -515,8 +529,12 @@ impl Default for Hub {
                 },
             ],
             acp_models: Vec::new(),
+            thought_levels: Vec::new(),
+            speeds: Vec::new(),
             default_mode: "accept-edits".into(),
             default_model: String::new(),
+            default_thought: String::new(),
+            default_speed: String::new(),
             mcp_servers: Vec::new(),
             rules: Vec::new(),
             skills: Vec::new(),
@@ -726,18 +744,30 @@ impl Hub {
                 self.loading = false;
             }
             HubReq::Config => {
-                let (modes, models, cm, cmod) = parse_config_options(&res["configOptions"]);
-                if !modes.is_empty() {
-                    self.modes = modes;
+                let cfg = parse_config_options(&res["configOptions"]);
+                if !cfg.modes.is_empty() {
+                    self.modes = cfg.modes;
                 }
-                if !models.is_empty() {
-                    self.acp_models = models;
+                if !cfg.models.is_empty() {
+                    self.acp_models = cfg.models;
                 }
-                if let Some(m) = cm {
+                if !cfg.thoughts.is_empty() {
+                    self.thought_levels = cfg.thoughts;
+                }
+                if !cfg.speeds.is_empty() {
+                    self.speeds = cfg.speeds;
+                }
+                if let Some(m) = cfg.cur_mode {
                     self.default_mode = m;
                 }
-                if let Some(m) = cmod {
+                if let Some(m) = cfg.cur_model {
                     self.default_model = m;
+                }
+                if let Some(t) = cfg.cur_thought {
+                    self.default_thought = t;
+                }
+                if let Some(s) = cfg.cur_speed {
+                    self.default_speed = s;
                 }
             }
             HubReq::Mcp => {
@@ -1267,10 +1297,16 @@ pub struct Chat {
     pub pending_attachments: Vec<(String, String)>,
     pub desired_mode: String,
     pub desired_model: String,
+    pub desired_thought: String,
+    pub desired_speed: String,
     pub current_mode: String,
     pub current_model: String,
+    pub current_thought: String,
+    pub current_speed: String,
     pub config_modes: Vec<ConfigChoice>,
     pub config_models: Vec<ConfigChoice>,
+    pub config_thoughts: Vec<ConfigChoice>,
+    pub config_speeds: Vec<ConfigChoice>,
     pub stopped: bool,
     next_prompt_id: u64,
     active_prompt_id: Option<u64>,
@@ -1426,6 +1462,10 @@ impl Chat {
             self.current_mode = value.to_string();
         } else if config_id == "model" {
             self.current_model = value.to_string();
+        } else if config_id == "thought_level" {
+            self.current_thought = value.to_string();
+        } else if config_id == "speed" {
+            self.current_speed = value.to_string();
         }
         Some(json!({
             "id": id,
@@ -1436,6 +1476,33 @@ impl Chat {
                 "value": value
             }
         }))
+    }
+
+    fn apply_config(&mut self, cfg: ParsedConfig) {
+        if !cfg.modes.is_empty() {
+            self.config_modes = cfg.modes;
+        }
+        if !cfg.models.is_empty() {
+            self.config_models = cfg.models;
+        }
+        if !cfg.thoughts.is_empty() {
+            self.config_thoughts = cfg.thoughts;
+        }
+        if !cfg.speeds.is_empty() {
+            self.config_speeds = cfg.speeds;
+        }
+        if let Some(m) = cfg.cur_mode {
+            self.current_mode = m;
+        }
+        if let Some(m) = cfg.cur_model {
+            self.current_model = m;
+        }
+        if let Some(t) = cfg.cur_thought {
+            self.current_thought = t;
+        }
+        if let Some(s) = cfg.cur_speed {
+            self.current_speed = s;
+        }
     }
 
     pub fn handle(&mut self, msg: Value, folder: &Path) -> io::Result<Vec<Value>> {
@@ -1540,19 +1607,7 @@ impl Chat {
                 if let Some(m) = res["modes"]["currentModeId"].as_str() {
                     self.current_mode = m.to_string();
                 }
-                let (modes, models, cm, cmod) = parse_config_options(&res["configOptions"]);
-                if !modes.is_empty() {
-                    self.config_modes = modes;
-                }
-                if !models.is_empty() {
-                    self.config_models = models;
-                }
-                if let Some(m) = cm {
-                    self.current_mode = m;
-                }
-                if let Some(m) = cmod {
-                    self.current_model = m;
-                }
+                self.apply_config(parse_config_options(&res["configOptions"]));
                 self.connected = true;
                 self.reconnecting = None;
 
@@ -1572,6 +1627,42 @@ impl Chat {
                 {
                     let dm = self.desired_model.clone();
                     if let Some(req) = self.set_config("model", &dm) {
+                        replies.push(req);
+                    }
+                }
+                if !self.desired_thought.is_empty()
+                    && self.desired_thought != self.current_thought
+                    && (self.config_thoughts.is_empty()
+                        || self
+                            .config_thoughts
+                            .iter()
+                            .any(|t| t.value == self.desired_thought))
+                {
+                    let dt = self.desired_thought.clone();
+                    if let Some(req) = self.set_config("thought_level", &dt) {
+                        replies.push(req);
+                    }
+                }
+                if !self.desired_speed.is_empty() && self.desired_speed != self.current_speed {
+                    let target = if self.config_speeds.is_empty()
+                        || self.config_speeds.iter().any(|s| s.value == self.desired_speed)
+                    {
+                        Some(self.desired_speed.clone())
+                    } else if self.desired_speed == "ultrafast"
+                        && self.config_speeds.iter().any(|s| s.value == "fast")
+                    {
+                        Some("fast".into())
+                    } else if self.desired_speed == "fast"
+                        && self.config_speeds.iter().any(|s| s.value == "ultrafast")
+                    {
+                        Some("ultrafast".into())
+                    } else {
+                        None
+                    };
+                    if let Some(ds) = target
+                        && ds != self.current_speed
+                        && let Some(req) = self.set_config("speed", &ds)
+                    {
                         replies.push(req);
                     }
                 }
@@ -1596,19 +1687,7 @@ impl Chat {
             }
             _ => {
                 if let Some(opts) = msg["result"].get("configOptions") {
-                    let (modes, models, cm, cmod) = parse_config_options(opts);
-                    if !modes.is_empty() {
-                        self.config_modes = modes;
-                    }
-                    if !models.is_empty() {
-                        self.config_models = models;
-                    }
-                    if let Some(m) = cm {
-                        self.current_mode = m;
-                    }
-                    if let Some(m) = cmod {
-                        self.current_model = m;
-                    }
+                    self.apply_config(parse_config_options(opts));
                 }
             }
         }
@@ -1735,19 +1814,7 @@ impl Chat {
                 }
             }
             "config_option_update" => {
-                let (modes, models, cm, cmod) = parse_config_options(&u["configOptions"]);
-                if !modes.is_empty() {
-                    self.config_modes = modes;
-                }
-                if !models.is_empty() {
-                    self.config_models = models;
-                }
-                if let Some(m) = cm {
-                    self.current_mode = m;
-                }
-                if let Some(m) = cmod {
-                    self.current_model = m;
-                }
+                self.apply_config(parse_config_options(&u["configOptions"]));
             }
             _ => {}
         }

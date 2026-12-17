@@ -390,32 +390,27 @@ impl App {
         }
 
         let model_value = self.model_for(self.aicore_mode);
-        let model_name = if self.aicore_mode {
-            model_value.clone()
-        } else {
-            self.hub
-                .acp_models
-                .iter()
-                .find(|m| m.value == model_value)
-                .map(|m| &m.name)
-                .or_else(|| {
-                    self.catalog
-                        .models
-                        .iter()
-                        .find(|m| m.id == model_value)
-                        .map(|m| &m.name)
-                })
-                .cloned()
-                .unwrap_or_else(|| {
-                    if model_value.is_empty() {
-                        "Default model".into()
-                    } else {
-                        model_value.clone()
-                    }
-                })
-        };
+        let thought_value = self.thought_for();
+        let speed_value = self.speed_for();
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
-        let model_w = label_w(ui, &model_name, 168.) + 32.;
+        let aicore_models = if self.aicore_mode {
+            self.prefs.aicore.model_choices()
+        } else {
+            Vec::new()
+        };
+        let active_models: &[agent::ConfigChoice] = if self.aicore_mode {
+            &aicore_models
+        } else {
+            &self.hub.acp_models
+        };
+        let model_name = model_picker::button_label(
+            active_models,
+            &model_value,
+            &thought_value,
+            &speed_value,
+            self.aicore_mode,
+        );
+        let model_w = label_w(ui, &model_name, 200.) + 32.;
         let model_r = model_picker::model_rect(c, mode_r, voice_left, model_w);
         let model = model_picker::button(ui, model_r, "composer_model", &model_value, &model_name);
         let indicator = pos2(model_r.left() - 12., model_r.center().y);
@@ -424,71 +419,30 @@ impl App {
         } else if self.cloud_mode {
             art::glyph(&p, indicator, '\u{e774}', 12.5, BLUE);
         }
-        let mut next_model = None;
-        let mut all_models = false;
-        let mut aicore_settings = false;
-        motion::menu(&model, 390., |ui| {
-            if self.aicore_mode {
-                let models = self.prefs.aicore.model_choices();
-                next_model = model_picker::choices(ui, &models, &model_value, true);
-                ui.separator();
-                if ui.button("aicore model settings...").clicked() {
-                    aicore_settings = true;
-                }
-                return;
-            }
-            let live = &self.hub.acp_models;
-            let extra: Vec<_> = self
-                .catalog
-                .models
-                .iter()
-                .filter(|m| !live.iter().any(|c| c.value == m.id))
-                .take(30)
-                .collect();
-            ScrollArea::vertical().max_height(340.).show_rows(
-                ui,
-                54.,
-                live.len() + extra.len(),
-                |ui, range| {
-                    for index in range {
-                        let (id, name, family, detail) = if let Some(m) = live.get(index) {
-                            (&m.value, &m.name, "", &m.description)
-                        } else {
-                            let m = extra[index - live.len()];
-                            (&m.id, &m.name, m.family.as_str(), &m.pricing)
-                        };
-                        if model_picker::row(
-                            ui,
-                            *id == model_value,
-                            id,
-                            name,
-                            family,
-                            detail,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            next_model = Some(id.clone());
-                            ui.close();
-                        }
-                    }
-                },
-            );
-            ui.separator();
-            if ui
-                .button(format!("All models ({})...", self.catalog.models.len()))
-                .clicked()
-            {
-                all_models = true;
-            }
-        });
-        if let Some(m) = next_model {
+        let outcome = model_picker::show_menu(
+            &model,
+            &mut self.model_picker_state,
+            active_models,
+            &model_value,
+            &self.hub.default_model,
+            &self.hub.thought_levels,
+            &thought_value,
+            &self.hub.speeds,
+            &speed_value,
+            self.aicore_mode,
+        );
+        if let Some(m) = outcome.model {
             self.remember_model(m, self.aicore_mode);
         }
-        if aicore_settings {
-            self.open_settings(account::SettingsTab::Harness);
+        if let Some(t) = outcome.thought {
+            self.remember_thought(t);
         }
-        if all_models {
+        if let Some(s) = outcome.speed {
+            self.remember_speed(s);
+        }
+        if outcome.manage && self.aicore_mode {
+            self.open_settings(account::SettingsTab::Harness);
+        } else if outcome.manage {
             self.open_tools(tools_view::ToolsTab::Models);
         }
     }

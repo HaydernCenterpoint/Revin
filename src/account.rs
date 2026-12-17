@@ -925,12 +925,14 @@ impl App {
                     ui.end_row();
                     ui.label(RichText::new("Model").color(SUB));
                     ComboBox::from_id_salt("default_model")
-                        .selected_text(name_of(models, &self.prefs.model))
+                        .selected_text(model_picker::clean_base_name(&name_of(
+                            models,
+                            &self.prefs.model,
+                        )))
                         .width(240.)
                         .show_ui(ui, |ui| {
                             ui.set_min_width(340.);
-                            if let Some(id) =
-                                model_picker::choices(ui, models, &self.prefs.model, false)
+                            if let Some(id) = model_picker::choices(ui, models, &self.prefs.model)
                             {
                                 self.prefs.model = id;
                                 changed = true;
@@ -1041,20 +1043,12 @@ impl App {
                                     let models = &self.model_probe.models;
                                     ScrollArea::vertical().max_height(320.).show_rows(
                                         ui,
-                                        54.,
+                                        34.,
                                         models.len(),
                                         |ui, range| {
                                             for m in &models[range] {
-                                                if model_picker::row(
-                                                    ui,
-                                                    a.model == *m,
-                                                    m,
-                                                    m,
-                                                    "",
-                                                    "",
-                                                    true,
-                                                )
-                                                .clicked()
+                                                if model_picker::compact_row(ui, a.model == *m, m, m)
+                                                    .clicked()
                                                 {
                                                     a.model = m.clone();
                                                     ui.close();

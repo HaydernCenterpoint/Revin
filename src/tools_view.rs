@@ -211,28 +211,19 @@ impl App {
                 ui.add_space(6.);
             }
             if !self.hub.acp_models.is_empty() {
-                section_label(ui, "Live switching");
-                for m in &self.hub.acp_models {
-                    if !q.is_empty()
-                        && !m.name.to_lowercase().contains(&q)
-                        && !m.value.to_lowercase().contains(&q)
+                section_label(ui, "Models");
+                let groups = model_picker::group_models(&self.hub.acp_models, &self.prefs.model, &q);
+                for group in &groups {
+                    let selected = group.contains(&self.prefs.model);
+                    if model_picker::compact_row(
+                        ui,
+                        selected,
+                        &group.variants[0].value,
+                        &group.base_name,
+                    )
+                    .clicked()
                     {
-                        continue;
-                    }
-                    let (r, resp) = hover_row(ui, 32.);
-                    if self.prefs.model == m.value {
-                        art::glyph(ui.painter(), pos2(r.left() + 12., r.center().y), '\u{e73e}', 11., BLUE);
-                    }
-                    text_fit(ui, pos2(r.left() + 28., r.top() + 7.), &m.name, 13.5, FG, r.width() - 200.);
-                    ui.painter().text(
-                        pos2(r.right() - 12., r.center().y),
-                        Align2::RIGHT_CENTER,
-                        &m.value,
-                        FontId::proportional(11.5),
-                        SUB,
-                    );
-                    if resp.clicked() {
-                        chosen = Some(m.value.clone());
+                        chosen = Some(group.default_variant().value.clone());
                     }
                 }
                 ui.add_space(10.);
