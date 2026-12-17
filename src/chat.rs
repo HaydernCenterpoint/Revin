@@ -1152,35 +1152,40 @@ impl App {
         art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., FG2, &slash);
         self.slash_menu(&slash);
 
-        let modes = if self.chat.config_modes.is_empty() {
-            &self.hub.modes
+        let modes = if self.chat.is_aicore && self.chat.config_modes.is_empty() {
+            byom::AicorePrefs::mode_choices()
+        } else if self.chat.config_modes.is_empty() {
+            self.hub.modes.clone()
         } else {
-            &self.chat.config_modes
+            self.chat.config_modes.clone()
         };
         let cur_mode = if self.chat.current_mode.is_empty() {
             self.mode_for(self.chat.is_aicore)
         } else {
             self.chat.current_mode.clone()
         };
-        let mode_name = modes
+        let active_mode = modes
             .iter()
             .find(|m| m.value == cur_mode)
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| cur_mode.clone());
-        let mode_r = model_picker::mode_rect(c, 70., label_w(ui, &mode_name, 140.));
-        let mode = label_button(ui, mode_r, &mode_name, "chat_mode").on_hover_text("Session mode");
-        let mut next_mode = None;
-        motion::menu(&mode, 240., |ui| {
-            for m in modes {
-                if ui
-                    .selectable_label(m.value == cur_mode, &m.name)
-                    .on_hover_text(&m.description)
-                    .clicked()
-                {
-                    next_mode = Some(m.value.clone());
-                }
-            }
-        });
+            .cloned()
+            .unwrap_or_else(|| agent::ConfigChoice {
+                value: cur_mode.clone(),
+                name: cur_mode.clone(),
+                description: String::new(),
+                icon: String::new(),
+            });
+        let mode_r = model_picker::mode_rect(
+            c,
+            70.,
+            model_picker::mode_button_width(ui, &active_mode.name),
+        );
+        let mode = model_picker::mode_button(ui, mode_r, "chat_mode", &active_mode);
+        let mut next_mode = model_picker::show_mode_menu(&mode, &modes, &cur_mode);
+        if next_mode.is_none()
+            && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab))
+        {
+            next_mode = model_picker::cycle_mode(&modes, &cur_mode);
+        }
         if let Some(m) = next_mode {
             self.remember_mode(m.clone(), self.chat.is_aicore);
             if let Some(req) = self.chat.set_config("mode", &m)

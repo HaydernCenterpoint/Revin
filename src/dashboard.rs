@@ -203,7 +203,43 @@ impl App {
         self.slash_menu(&slash);
         self.slash_suggestions(ui, c, true);
 
-        let folder_r = Rect::from_center_size(pos2(c.left() + 82., y), vec2(26., 26.));
+        let mode_value = self.mode_for(self.aicore_mode);
+        let mode_list = if self.aicore_mode {
+            byom::AicorePrefs::mode_choices()
+        } else {
+            self.hub.modes.clone()
+        };
+        let active_mode = mode_list
+            .iter()
+            .find(|m| m.value == mode_value)
+            .cloned()
+            .unwrap_or_else(|| agent::ConfigChoice {
+                value: mode_value.clone(),
+                name: "Code".into(),
+                description: String::new(),
+                icon: "code".into(),
+            });
+        let mode_r = model_picker::mode_rect(
+            c,
+            70.,
+            model_picker::mode_button_width(ui, &active_mode.name),
+        );
+        let mode = model_picker::mode_button(ui, mode_r, "composer_mode", &active_mode);
+        let mut next_mode = model_picker::show_mode_menu(&mode, &mode_list, &mode_value);
+        if next_mode.is_none()
+            && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab))
+        {
+            next_mode = model_picker::cycle_mode(&mode_list, &mode_value);
+        }
+        if let Some(m) = next_mode {
+            self.remember_mode(m, self.aicore_mode);
+        }
+
+        let folder_r = if model_picker::extra_height(c.width()) > 0. {
+            Rect::from_center_size(pos2(c.left() + 82., y), vec2(26., 26.))
+        } else {
+            Rect::from_center_size(pos2(mode_r.right() + 16., y), vec2(26., 26.))
+        };
         let folder =
             hit(ui, folder_r, "composer_folder").on_hover_text(self.folder.display().to_string());
         art::icon_resp(ui, folder_r.center(), snapicon::Icon::GitBranch, 13., FG2, &folder);
@@ -253,36 +289,6 @@ impl App {
             Some(Some(dir)) => self.set_folder(dir),
             Some(None) => self.pick_folder(),
             None => {}
-        }
-
-        let mode_value = self.mode_for(self.aicore_mode);
-        let mode_list = if self.aicore_mode {
-            byom::AicorePrefs::mode_choices()
-        } else {
-            self.hub.modes.clone()
-        };
-        let mode_name = mode_list
-            .iter()
-            .find(|m| m.value == mode_value)
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| "Code".into());
-        let mode_r = model_picker::mode_rect(c, 98., label_w(ui, &mode_name, 140.));
-        let mode =
-            label_button(ui, mode_r, &mode_name, "composer_mode").on_hover_text("Session mode");
-        let mut next_mode = None;
-        motion::menu(&mode, 240., |ui| {
-            for m in &mode_list {
-                if ui
-                    .selectable_label(m.value == mode_value, &m.name)
-                    .on_hover_text(&m.description)
-                    .clicked()
-                {
-                    next_mode = Some(m.value.clone());
-                }
-            }
-        });
-        if let Some(m) = next_mode {
-            self.remember_mode(m, self.aicore_mode);
         }
 
         // Split send button: arrow runs the prompt, chevron picks local / cloud / draft.
@@ -411,7 +417,12 @@ impl App {
             self.aicore_mode,
         );
         let model_w = label_w(ui, &model_name, 200.) + 32.;
-        let model_r = model_picker::model_rect(c, mode_r, voice_left, model_w);
+        let left_bound = if model_picker::extra_height(c.width()) > 0. {
+            mode_r
+        } else {
+            folder_r
+        };
+        let model_r = model_picker::model_rect(c, left_bound, voice_left, model_w);
         let model = model_picker::button(ui, model_r, "composer_model", &model_value, &model_name);
         let indicator = pos2(model_r.left() - 12., model_r.center().y);
         if self.aicore_mode {

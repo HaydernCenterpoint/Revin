@@ -291,6 +291,7 @@ fn choice(value: &str, name: &str) -> ConfigChoice {
         value: value.into(),
         name: name.into(),
         description: String::new(),
+        icon: String::new(),
     }
 }
 
@@ -536,9 +537,132 @@ pub fn mode_rect(composer: Rect, left_offset: f32, width: f32) -> Rect {
     let left = composer.left() + if extra > 0. { 12. } else { left_offset };
     rect(
         pos2(left, composer.bottom() - 35. - extra),
-        width.min(154.).min(composer.width() * 0.38),
+        width.min(176.).min(composer.width() * 0.38),
         26.,
     )
+}
+
+/// Maps an ACP mode option (its _meta icon or mode value) to its animated SnapIcon.
+pub fn mode_icon(choice: &ConfigChoice) -> snapicon::Icon {
+    match choice.icon.as_str() {
+        "code" | "code-xml" => return snapicon::Icon::Code,
+        "sparkles" => return snapicon::Icon::Sparkles,
+        "message-circle" => return snapicon::Icon::MessageCircle,
+        "file-text" | "file-pen" => return snapicon::Icon::FileText,
+        "shield-off" | "shield-alert" => return snapicon::Icon::ShieldOff,
+        "shield" => return snapicon::Icon::ShieldCheck,
+        "bot" => return snapicon::Icon::Bot,
+        "pencil" => return snapicon::Icon::Edit,
+        _ => {}
+    }
+    match choice.value.as_str() {
+        "accept-edits" | "code" | "normal" => snapicon::Icon::Code,
+        "smart" => snapicon::Icon::Sparkles,
+        "ask" | "read-only" => snapicon::Icon::MessageCircle,
+        "plan" => snapicon::Icon::FileText,
+        "bypass" => snapicon::Icon::ShieldOff,
+        "auto" => snapicon::Icon::ShieldCheck,
+        "autonomous" => snapicon::Icon::Bot,
+        _ => snapicon::Icon::Code,
+    }
+}
+
+/// Width needed for the mode button (leading SnapIcon + label + subtle padding).
+pub fn mode_button_width(ui: &Ui, name: &str) -> f32 {
+    text_width(ui, name, FontId::proportional(13.5)).min(150.) + 34.
+}
+
+/// Renders the mode trigger button next to the slash button with animated SnapIcon and mode name.
+pub fn mode_button(ui: &mut Ui, r: Rect, salt: &str, choice: &ConfigChoice) -> Response {
+    let tip = if choice.description.is_empty() {
+        "Mode (Shift+Tab)".to_string()
+    } else {
+        format!("Mode (Shift+Tab)\n{}", choice.description)
+    };
+    let resp = hit(ui, r, salt).on_hover_text(tip);
+    let color = if resp.hovered() { FG } else { FG2 };
+    let icon = mode_icon(choice);
+    snapicon::paint_resp(ui, pos2(r.left() + 14., r.center().y), icon, 13.5, color, &resp);
+    let max_w = (r.width() - 32.).max(32.);
+    let mut job = eframe::egui::text::LayoutJob::single_section(
+        choice.name.clone(),
+        TextFormat::simple(FontId::proportional(13.5), color),
+    );
+    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(r.left() + 28., r.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    resp
+}
+
+/// Mode dropdown matching the Devin app: leading icon, mode name, wrapped description, checkmark.
+pub fn show_mode_menu(anchor: &Response, modes: &[ConfigChoice], current: &str) -> Option<String> {
+    let mut picked = None;
+    motion::menu(anchor, 296., |ui| {
+        for m in modes {
+            let active = m.value == current;
+            let desc = m.description.trim();
+            let text_w = (ui.available_width() - 62.).max(80.);
+            let title_font = if active {
+                semi(13.5)
+            } else {
+                FontId::proportional(13.5)
+            };
+            let title_g = ui.painter().layout(m.name.clone(), title_font, FG, text_w);
+            let desc_g = (!desc.is_empty()).then(|| {
+                ui.painter()
+                    .layout(desc.to_owned(), FontId::proportional(12.), SUB, text_w)
+            });
+            let row_h = 14. + title_g.size().y + desc_g.as_ref().map_or(0., |g| 2. + g.size().y);
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h.max(34.)), Sense::click());
+            let fill = if active {
+                Color32::from_white_alpha(14)
+            } else {
+                motion::hover_fill(ui.ctx(), &resp, 14)
+            };
+            ui.painter().rect_filled(r, 7, fill);
+            let icon_y = r.top() + 7. + title_g.size().y * 0.5;
+            snapicon::paint_resp(
+                ui,
+                pos2(r.left() + 17., icon_y),
+                mode_icon(m),
+                13.5,
+                if active || resp.hovered() { FG } else { FG2 },
+                &resp,
+            );
+            ui.painter().galley(pos2(r.left() + 34., r.top() + 7.), title_g, FG);
+            if let Some(dg) = desc_g {
+                ui.painter()
+                    .galley(pos2(r.left() + 34., r.top() + 7. + 19.), dg, SUB);
+            }
+            if active {
+                art::glyph(
+                    ui.painter(),
+                    pos2(r.right() - 14., icon_y),
+                    '\u{e73e}',
+                    12.,
+                    FG,
+                );
+            }
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                picked = Some(m.value.clone());
+                ui.close();
+            }
+        }
+    });
+    picked
+}
+
+/// Cycles to the next mode when the user presses Shift+Tab (matching Devin's SwitchToNextMode).
+pub fn cycle_mode(modes: &[ConfigChoice], current: &str) -> Option<String> {
+    if modes.len() < 2 {
+        return None;
+    }
+    let idx = modes.iter().position(|m| m.value == current).unwrap_or(0);
+    Some(modes[(idx + 1) % modes.len()].value.clone())
 }
 
 pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Rect {
@@ -1541,6 +1665,7 @@ mod tests {
             value: v.into(),
             name: n.into(),
             description: String::new(),
+            icon: String::new(),
         };
         let raw = vec![
             mk("adaptive", "Adaptive"),
@@ -1585,6 +1710,30 @@ mod tests {
         assert!(entries[1].is_new && entries[1].input_label == "$8" && entries[1].cached_label == "$0.4" && entries[1].output_label == "$40");
         assert!(cost_position(Some(&entries[0])) < cost_position(Some(&entries[1])));
         assert!(cost_position(Some(&entries[1])) < cost_position(Some(&entries[2])));
+    }
+
+    #[test]
+    fn mode_icons_and_shift_tab_cycling_match_devin() {
+        let mk = |v: &str, icon: &str| ConfigChoice {
+            value: v.into(),
+            name: v.into(),
+            description: String::new(),
+            icon: icon.into(),
+        };
+        let modes = vec![
+            mk("accept-edits", "code"),
+            mk("smart", "sparkles"),
+            mk("ask", "message-circle"),
+            mk("plan", "file-text"),
+            mk("bypass", "shield-off"),
+        ];
+        assert_eq!(mode_icon(&modes[0]), snapicon::Icon::Code);
+        assert_eq!(mode_icon(&modes[1]), snapicon::Icon::Sparkles);
+        assert_eq!(mode_icon(&modes[2]), snapicon::Icon::MessageCircle);
+        assert_eq!(mode_icon(&modes[3]), snapicon::Icon::FileText);
+        assert_eq!(mode_icon(&modes[4]), snapicon::Icon::ShieldOff);
+        assert_eq!(cycle_mode(&modes, "accept-edits").as_deref(), Some("smart"));
+        assert_eq!(cycle_mode(&modes, "bypass").as_deref(), Some("accept-edits"));
     }
 }
 

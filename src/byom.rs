@@ -100,7 +100,7 @@ impl AicorePrefs {
     pub fn mode_choices() -> Vec<ConfigChoice> {
         PermissionMode::ALL
             .iter()
-            .map(|m| ConfigChoice { value: m.id().into(), name: m.label().into(), description: m.description().into() })
+            .map(|m| ConfigChoice { value: m.id().into(), name: m.label().into(), description: m.description().into(), icon: String::new() })
             .collect()
     }
 
@@ -112,7 +112,7 @@ impl AicorePrefs {
                 out.push(m.to_string());
             }
         }
-        out.into_iter().map(|m| ConfigChoice { name: m.clone(), value: m, description: String::new() }).collect()
+        out.into_iter().map(|m| ConfigChoice { name: m.clone(), value: m, description: String::new(), icon: String::new() }).collect()
     }
 }
 

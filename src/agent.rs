@@ -411,6 +411,7 @@ pub struct ConfigChoice {
     pub value: String,
     pub name: String,
     pub description: String,
+    pub icon: String,
 }
 
 #[derive(Clone, Debug)]
@@ -515,6 +516,10 @@ pub fn parse_config_options(options: &Value) -> ParsedConfig {
                                     .as_str()
                                     .unwrap_or_default()
                                     .to_string(),
+                                icon: g["_meta"]["cognition.ai/icon"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_string(),
                             });
                         }
                     }
@@ -523,6 +528,10 @@ pub fn parse_config_options(options: &Value) -> ParsedConfig {
                         value: v.to_string(),
                         name: item["name"].as_str().unwrap_or(v).to_string(),
                         description: item["description"].as_str().unwrap_or_default().to_string(),
+                        icon: item["_meta"]["cognition.ai/icon"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
                     });
                 }
             }
@@ -607,26 +616,31 @@ impl Default for Hub {
                     value: "accept-edits".into(),
                     name: "Code".into(),
                     description: "Write and edit code".into(),
+                    icon: "code".into(),
                 },
                 ConfigChoice {
                     value: "smart".into(),
                     name: "Smart".into(),
                     description: "Auto-approve safe actions".into(),
+                    icon: "sparkles".into(),
                 },
                 ConfigChoice {
                     value: "ask".into(),
                     name: "Ask".into(),
                     description: "Answer questions without code changes".into(),
+                    icon: "message-circle".into(),
                 },
                 ConfigChoice {
                     value: "plan".into(),
                     name: "Plan".into(),
                     description: "Plan changes before implementing".into(),
+                    icon: "file-text".into(),
                 },
                 ConfigChoice {
                     value: "bypass".into(),
                     name: "Bypass Permissions".into(),
                     description: "Auto-approve all tool calls".into(),
+                    icon: "shield-off".into(),
                 },
             ],
             acp_models: Vec::new(),
