@@ -1,5 +1,6 @@
 //! Create a local Git worktree or launch Devin ACP on a configured SSH/WSL host.
 use super::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::process::Command;
 use std::sync::mpsc;
@@ -96,7 +97,12 @@ fn create_worktree(repo: PathBuf, remote: Remote, branch: String) -> Result<Dest
         return Err("Use letters, numbers, dashes, dots or underscores for the new branch.".into());
     }
     let (mut cmd, destination) = if remote.host == Host::Local {
-        let root = platform::data_dir().join("DevinRust").join("worktrees");
+        let mut hash = DefaultHasher::new();
+        repo.canonicalize().map_err(|e| e.to_string())?.hash(&mut hash);
+        let root = platform::data_dir()
+            .join("DevinRust")
+            .join("worktrees")
+            .join(format!("{:016x}", hash.finish()));
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let target = root.join(&branch);
         let mut cmd = Command::new("git");
