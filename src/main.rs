@@ -421,7 +421,12 @@ impl App {
         }
         if !(self.chatting && self.transport.is_some()) {
             let prompt = self.draft.trim().to_owned();
-            let atts = std::mem::take(&mut self.attachments);
+            // A voice-only connection has no startup prompt to carry the files.
+            let atts = if prompt.is_empty() {
+                Vec::new()
+            } else {
+                std::mem::take(&mut self.attachments)
+            };
             if self.aicore_mode {
                 self.connect_aicore_session(None, "Voice call".into(), prompt, atts);
             } else if self.cloud_mode {

@@ -181,7 +181,7 @@ impl App {
                 self.draft.clear();
             }
             Err(e) => {
-                self.attachments = attachments;
+                self.attachments.extend(attachments);
                 self.notice = format!("Could not start Devin: {e}");
             }
         }
