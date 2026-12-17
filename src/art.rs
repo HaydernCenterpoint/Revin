@@ -1,3 +1,4 @@
+use crate::snapicon::{self, Icon};
 use eframe::egui::*;
 
 pub struct Horizon {
@@ -124,31 +125,29 @@ impl Horizon {
 }
 
 pub fn glyph(p: &Painter, center: Pos2, ch: char, size: f32, color: Color32) {
-    p.text(center, Align2::CENTER_CENTER, ch, FontId::proportional(size), color);
+    if let Some(icon) = snapicon::from_glyph(ch) {
+        snapicon::paint(p, center, icon, size, color, 0.);
+    } else {
+        p.text(center, Align2::CENTER_CENTER, ch, FontId::proportional(size), color);
+    }
+}
+
+/// Animated SnapIcon version of glyph triggered when resp is hovered or clicked.
+pub fn glyph_resp(ui: &Ui, center: Pos2, ch: char, size: f32, color: Color32, resp: &Response) {
+    if let Some(icon) = snapicon::from_glyph(ch) {
+        snapicon::paint_resp(ui, center, icon, size, color, resp);
+    } else {
+        glyph(ui.painter(), center, ch, size, color);
+    }
+}
+
+/// Paints a named SnapIcon with its hover micro-interaction bound to resp.
+pub fn icon_resp(ui: &Ui, center: Pos2, icon: Icon, size: f32, color: Color32, resp: &Response) {
+    snapicon::paint_resp(ui, center, icon, size, color, resp);
 }
 
 pub fn panel_icon(p: &Painter, c: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.3, color);
-    let r = Rect::from_center_size(c, vec2(15., 12.));
-    p.rect_stroke(r, 2.5, stroke, StrokeKind::Inside);
-    p.line_segment([pos2(r.left() + 5., r.top() + 1.), pos2(r.left() + 5., r.bottom() - 1.)], stroke);
-}
-
-pub fn inbox_icon(p: &Painter, c: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.3, color);
-    let r = Rect::from_center_size(c, vec2(15., 12.));
-    p.rect_stroke(r, 2.5, stroke, StrokeKind::Inside);
-    p.add(Shape::line(
-        vec![
-            pos2(r.left() + 1., c.y + 1.),
-            pos2(c.x - 3., c.y + 1.),
-            pos2(c.x - 2., c.y + 3.),
-            pos2(c.x + 2., c.y + 3.),
-            pos2(c.x + 3., c.y + 1.),
-            pos2(r.right() - 1., c.y + 1.),
-        ],
-        stroke,
-    ));
+    snapicon::paint(p, c, Icon::PanelLeft, 13.5, color, 0.);
 }
 
 /// Chevron pointing along dir (a unit vector).
@@ -161,55 +160,21 @@ pub fn chevron(p: &Painter, c: Pos2, dir: Vec2, color: Color32) {
 }
 
 pub fn pr_icon(p: &Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.3, color);
-    p.circle_stroke(c + vec2(-4., -5.), 1.8, s);
-    p.circle_stroke(c + vec2(-4., 5.), 1.8, s);
-    p.circle_stroke(c + vec2(4., 5.), 1.8, s);
-    p.line_segment([c + vec2(-4., -3.2), c + vec2(-4., 3.2)], s);
-    p.add(Shape::line(
-        vec![c + vec2(4., 3.2), c + vec2(4., -2.), c + vec2(2., -4.5), c + vec2(-1., -4.5)],
-        s,
-    ));
-    p.add(Shape::line(
-        vec![c + vec2(0.8, -6.4), c + vec2(-1.1, -4.5), c + vec2(0.8, -2.6)],
-        s,
-    ));
+    snapicon::paint(p, c, Icon::GitPr, 13., color, 0.);
 }
 
 pub fn branch_icon(p: &Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.3, color);
-    p.circle_stroke(c + vec2(-4., -5.), 1.8, s);
-    p.circle_stroke(c + vec2(-4., 5.), 1.8, s);
-    p.circle_stroke(c + vec2(4., -4.), 1.8, s);
-    p.line_segment([c + vec2(-4., -3.2), c + vec2(-4., 3.2)], s);
-    p.add(Shape::line(vec![c + vec2(4., -2.2), c + vec2(4., -0.5), c + vec2(-3., 3.)], s));
+    snapicon::paint(p, c, Icon::GitBranch, 13., color, 0.);
 }
 
 pub fn gauge_icon(p: &Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.3, color);
-    p.circle_stroke(c, 6., s);
-    p.line_segment([c, c + vec2(3., -3.)], s);
-    p.circle_filled(c, 1.2, color);
-}
-
-pub fn slash_box_icon(p: &Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.3, color);
-    p.rect_stroke(Rect::from_center_size(c, vec2(13., 13.)), 3., s, StrokeKind::Inside);
-    p.line_segment([c + vec2(2.2, -3.5), c + vec2(-2.2, 3.5)], s);
+    snapicon::paint(p, c, Icon::Gauge, 13., color, 0.);
 }
 
 pub fn arrow_up(p: &Painter, c: Pos2, color: Color32) {
     let s = Stroke::new(1.8, color);
     p.line_segment([c + vec2(0., 5.), c + vec2(0., -5.)], s);
     p.add(Shape::line(vec![c + vec2(-4., -1.), c + vec2(0., -5.), c + vec2(4., -1.)], s));
-}
-
-pub fn wave_icon(p: &Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.5, color);
-    for (i, height) in [4., 9., 12., 7., 4.].into_iter().enumerate() {
-        let x = c.x - 6. + i as f32 * 3.;
-        p.line_segment([pos2(x, c.y - height / 2.), pos2(x, c.y + height / 2.)], s);
-    }
 }
 
 pub fn stop_icon(p: &Painter, c: Pos2, color: Color32) {

@@ -479,16 +479,18 @@ impl App {
         );
         for (i, (tab, icon, label)) in tabs.into_iter().enumerate() {
             let r = rect(pos2(left, row_y(i)), nav_w, step - 2.);
-            if hit(ui, r, label).clicked() {
+            let resp = hit(ui, r, label);
+            if resp.clicked() {
                 self.settings_tab = tab;
             }
             let color = if tab == self.settings_tab { FG } else { FG2 };
-            art::glyph(
-                ui.painter(),
+            art::glyph_resp(
+                ui,
                 pos2(r.left() + 18., r.center().y),
                 icon,
                 13.,
                 color,
+                &resp,
             );
             ui.painter().text(
                 pos2(r.left() + 36., r.center().y),

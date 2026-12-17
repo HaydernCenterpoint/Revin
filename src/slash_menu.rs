@@ -171,9 +171,9 @@ fn match_rank(entry: &SlashEntry, query: &str) -> Option<u8> {
     None
 }
 
-fn paint_entry_icon(p: &Painter, center: Pos2, entry: &SlashEntry, color: Color32) {
+fn paint_entry_icon(ui: &Ui, center: Pos2, entry: &SlashEntry, color: Color32, resp: &Response) {
     if entry.is_skill {
-        art::glyph(p, center, '\u{e945}', 13.5, color);
+        art::glyph_resp(ui, center, '\u{e945}', 13.5, color, resp);
         return;
     }
     let glyph = match entry.icon.as_str() {
@@ -196,9 +196,9 @@ fn paint_entry_icon(p: &Painter, center: Pos2, entry: &SlashEntry, color: Color3
         _ => None,
     };
     if let Some(ch) = glyph {
-        art::glyph(p, center, ch, 13.5, color);
+        art::glyph_resp(ui, center, ch, 13.5, color, resp);
     } else {
-        art::slash_box_icon(p, center, color);
+        art::icon_resp(ui, center, snapicon::Icon::SlashBox, 13., color, resp);
     }
 }
 
@@ -636,7 +636,7 @@ fn slash_row(
     };
     ui.painter().rect_filled(r, 6, fill);
     let icon_color = if selected || resp.hovered() { FG } else { FG2 };
-    paint_entry_icon(ui.painter(), pos2(r.left() + 16., r.center().y), entry, icon_color);
+    paint_entry_icon(ui, pos2(r.left() + 16., r.center().y), entry, icon_color, &resp);
 
     let title = format!("/{}", entry.title);
     let max_title = (r.width() - 44.).max(40.);

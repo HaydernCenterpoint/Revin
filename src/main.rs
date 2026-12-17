@@ -23,6 +23,8 @@ mod platform;
 mod rail;
 mod sessions;
 mod slash_menu;
+mod snapicon;
+mod snapicons_data;
 mod store;
 mod tools_view;
 mod voice;
@@ -387,16 +389,14 @@ impl App {
         let p = ui.painter().clone();
         let wave_r = Rect::from_center_size(pos2(right - 13., y), vec2(26., 26.));
         let mic_r = Rect::from_center_size(pos2(right - 41., y), vec2(26., 26.));
-        if hit(ui, mic_r, "voice_mic")
-            .on_hover_text(voice::DICTATION_TIP)
-            .clicked()
-        {
+        let mic = hit(ui, mic_r, "voice_mic").on_hover_text(voice::DICTATION_TIP);
+        if mic.clicked() {
             self.focus_prompt = true;
             if let Err(hint) = voice::start_dictation() {
                 self.notice = hint.into();
             }
         }
-        art::glyph(&p, mic_r.center(), '\u{e720}', 13., FG2);
+        art::glyph_resp(ui, mic_r.center(), '\u{e720}', 13., FG2, &mic);
         let in_call = self.call.is_some() || self.want_call;
         if in_call {
             p.rect_filled(wave_r, 6, Color32::from_rgb(38, 60, 104));
@@ -406,17 +406,22 @@ impl App {
         } else {
             "Start a voice call with Devin"
         };
-        if hit(ui, wave_r, "voice_wave")
-            .on_hover_text(wave_tip)
-            .clicked()
-        {
+        let wave = hit(ui, wave_r, "voice_wave").on_hover_text(wave_tip);
+        if wave.clicked() {
             if in_call {
                 self.end_call();
             } else {
                 self.start_call();
             }
         }
-        art::wave_icon(&p, wave_r.center(), if in_call { BLUE } else { FG2 });
+        art::icon_resp(
+            ui,
+            wave_r.center(),
+            snapicon::Icon::Waveform,
+            13.5,
+            if in_call { BLUE } else { FG2 },
+            &wave,
+        );
         mic_r.left()
     }
 
@@ -934,13 +939,11 @@ impl App {
         );
         pill(ui, sb);
         let panel_r = rect(sb.min, 30., 28.);
-        if hit(ui, panel_r, "tb_panel")
-            .on_hover_text("Toggle sidebar")
-            .clicked()
-        {
+        let panel = hit(ui, panel_r, "tb_panel").on_hover_text("Toggle sidebar");
+        if panel.clicked() {
             self.sidebar = !self.sidebar;
         }
-        art::panel_icon(&p, panel_r.center() + vec2(2., 0.), FG2);
+        art::icon_resp(ui, panel_r.center() + vec2(2., 0.), snapicon::Icon::PanelLeft, 13.5, FG2, &panel);
         let views_r = rect(sb.min + vec2(30., 0.), 24., 28.);
         let views = hit(ui, views_r, "tb_views").on_hover_text("Views");
         art::chevron(&p, views_r.center() + vec2(-2., 0.), vec2(0., 1.), FG2);
@@ -1000,10 +1003,9 @@ impl App {
             }
         }
         let refresh_r = Rect::from_center_size(pos2(search.right() - 16., y), vec2(24., 22.));
-        if hit(ui, refresh_r, "tb_refresh")
-            .on_hover_text("Refresh sessions, usage and pull requests")
-            .clicked()
-        {
+        let refresh = hit(ui, refresh_r, "tb_refresh")
+            .on_hover_text("Refresh sessions, usage and pull requests");
+        if refresh.clicked() {
             if self.hub.ready {
                 self.hub.refresh_sessions();
             } else {
@@ -1013,33 +1015,27 @@ impl App {
             self.git.refresh(self.ctx.clone(), &self.folder);
             self.refresh_github();
         }
-        art::glyph(&p, refresh_r.center(), '\u{e72c}', 12., FG2);
+        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12., FG2, &refresh);
 
         // Share, new session, split editor.
         let actions = rect(pos2(bar.right() - caption_w - 100., y - 14.), 92., 28.);
         pill(ui, actions);
         let share_r = Rect::from_center_size(pos2(actions.left() + 16., y), vec2(26., 24.));
-        if hit(ui, share_r, "tb_share")
-            .on_hover_text("Share session")
-            .clicked()
-        {
+        let share = hit(ui, share_r, "tb_share").on_hover_text("Share session");
+        if share.clicked() {
             self.share_session();
         }
-        art::glyph(&p, share_r.center(), '\u{e72d}', 12.5, FG2);
+        art::glyph_resp(ui, share_r.center(), '\u{e72d}', 12.5, FG2, &share);
         let new_r = Rect::from_center_size(pos2(actions.left() + 46., y), vec2(26., 24.));
-        if hit(ui, new_r, "tb_new")
-            .on_hover_text("New session")
-            .clicked()
-        {
+        let new_btn = hit(ui, new_r, "tb_new").on_hover_text("New session");
+        if new_btn.clicked() {
             self.open_new();
             self.goto_view(View::Sessions);
         }
-        art::glyph(&p, new_r.center(), '\u{e710}', 12., FG2);
+        art::glyph_resp(ui, new_r.center(), '\u{e710}', 12., FG2, &new_btn);
         let split_r = Rect::from_center_size(pos2(actions.left() + 76., y), vec2(26., 24.));
-        if hit(ui, split_r, "tb_split")
-            .on_hover_text("Split editor")
-            .clicked()
-        {
+        let split = hit(ui, split_r, "tb_split").on_hover_text("Split editor");
+        if split.clicked() {
             let next = if self.view == View::Split {
                 View::Sessions
             } else {
@@ -1047,7 +1043,7 @@ impl App {
             };
             self.goto_view(next);
         }
-        art::glyph(&p, split_r.center(), '\u{e8c8}', 12.5, FG2);
+        art::glyph_resp(ui, split_r.center(), '\u{e8c8}', 12.5, FG2, &split);
     }
 
     fn navigation(&mut self, ui: &mut Ui, r: Rect) {
@@ -1064,20 +1060,18 @@ impl App {
 
         let more_r = Rect::from_center_size(pos2(r.right() - 66., head_y), vec2(24., 22.));
         let more = hit(ui, more_r, "nav_more").on_hover_text("More");
-        art::glyph(&p, more_r.center(), '\u{e712}', 12., FG2);
+        art::glyph_resp(ui, more_r.center(), '\u{e712}', 12., FG2, &more);
         if self.cloud.snap.connected {
             p.circle_filled(more_r.center() + vec2(7., -7.), 3., BLUE);
         }
         self.app_menu(&more);
 
         let inbox_r = Rect::from_center_size(pos2(r.right() - 40., head_y), vec2(24., 22.));
-        if hit(ui, inbox_r, "nav_inbox")
-            .on_hover_text("MCP servers and tools")
-            .clicked()
-        {
+        let inbox = hit(ui, inbox_r, "nav_inbox").on_hover_text("MCP servers and tools");
+        if inbox.clicked() {
             self.open_tools(tools_view::ToolsTab::Mcp);
         }
-        art::inbox_icon(&p, inbox_r.center(), FG2);
+        art::icon_resp(ui, inbox_r.center(), snapicon::Icon::Inbox, 13.5, FG2, &inbox);
         if self
             .hub
             .mcp_servers
@@ -1088,13 +1082,11 @@ impl App {
         }
 
         let hide_r = Rect::from_center_size(pos2(r.right() - 16., head_y), vec2(24., 22.));
-        if hit(ui, hide_r, "nav_hide")
-            .on_hover_text("Hide sidebar")
-            .clicked()
-        {
+        let hide = hit(ui, hide_r, "nav_hide").on_hover_text("Hide sidebar");
+        if hide.clicked() {
             self.sidebar = false;
         }
-        art::panel_icon(&p, hide_r.center(), FG2);
+        art::icon_resp(ui, hide_r.center(), snapicon::Icon::PanelLeft, 13.5, FG2, &hide);
 
         let new = rect(pos2(r.left() + 10., r.top() + 40.), r.width() - 20., 30.);
         p.rect_filled(new, 7, Color32::from_gray(38));
@@ -1102,12 +1094,13 @@ impl App {
             .interact(new, ui.scope_id().with("nav_new"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         p.rect_filled(new, 7, motion::hover_fill(ui.ctx(), &new_resp, 10));
-        art::glyph(
-            &p,
+        art::glyph_resp(
+            ui,
             pos2(new.left() + 16., new.center().y),
             '\u{e710}',
             11.5,
             FG,
+            &new_resp,
         );
         p.text(
             pos2(new.left() + 32., new.center().y),
@@ -1389,7 +1382,7 @@ impl eframe::App for App {
                 );
                 ui.painter()
                     .circle_stroke(c, 16., Stroke::new(1., Color32::from_white_alpha(16)));
-                art::glyph(ui.painter(), c, '\u{ebe8}', 13., FG2);
+                art::glyph_resp(ui, c, '\u{ebe8}', 13., FG2, &resp);
                 if resp.clicked() {
                     self.open_tools(tools_view::ToolsTab::Mcp);
                 }
@@ -1433,10 +1426,11 @@ impl eframe::App for App {
             text_fit(ui, bar.min + vec2(14., 8.), &message, 13., FG, w - 48.);
             let close =
                 Rect::from_center_size(pos2(bar.right() - 18., bar.center().y), vec2(22., 22.));
-            if hit(ui, close, "notice_close").clicked() {
+            let close_resp = hit(ui, close, "notice_close");
+            if close_resp.clicked() {
                 self.notice.clear();
             }
-            art::glyph(ui.painter(), close.center(), '\u{e711}', 9., SUB);
+            art::glyph_resp(ui, close.center(), '\u{e711}', 9., SUB, &close_resp);
         }
         self.resize_edges(ui, screen);
     }

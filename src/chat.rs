@@ -537,13 +537,11 @@ impl App {
                 ),
                 vec2(28., 26.),
             );
-            if hit(ui, r, &format!("chat_action_{action}"))
-                .on_hover_text(*tip)
-                .clicked()
-            {
+            let btn = hit(ui, r, &format!("chat_action_{action}")).on_hover_text(*tip);
+            if btn.clicked() {
                 clicked = Some(*action);
             }
-            art::glyph(&p, r.center(), *icon, 12.5, FG2);
+            art::glyph_resp(ui, r.center(), *icon, 12.5, FG2, &btn);
         }
         match clicked {
             Some(5) => self.start_child(),
@@ -1062,7 +1060,7 @@ impl App {
             chips.horizontal(|ui| {
                 for (i, (name, _)) in self.attachments.iter().enumerate() {
                     if ui
-                        .small_button(format!("{name}  \u{e711}"))
+                        .small_button(format!("{name}  ×"))
                         .on_hover_text("Remove attachment")
                         .clicked()
                     {
@@ -1116,11 +1114,11 @@ impl App {
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
         let add = hit(ui, add_r, "chat_add").on_hover_text("Add context");
         self.add_menu(&add);
-        art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
+        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., FG2, &add);
 
         let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
         let slash = hit(ui, slash_r, "chat_slash").on_hover_text("Commands and skills");
-        art::slash_box_icon(&p, slash_r.center(), FG2);
+        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., FG2, &slash);
         self.slash_menu(&slash);
 
         let modes = if self.chat.config_modes.is_empty() {
@@ -1491,7 +1489,7 @@ impl App {
             motion::hover(ui.ctx(), &hang),
         );
         p.circle_filled(hang_r.center(), 15., red);
-        art::glyph(&p, hang_r.center(), '\u{e778}', 13., Color32::WHITE);
+        art::glyph_resp(ui, hang_r.center(), '\u{e778}', 13., Color32::WHITE, &hang);
         if hang.clicked() {
             self.end_call();
             return;
@@ -1523,21 +1521,20 @@ impl App {
         } else {
             "Mute"
         };
-        if hit(ui, mute_r, "call_mute")
-            .on_hover_text(mute_tip)
-            .clicked()
-        {
+        let mute_btn = hit(ui, mute_r, "call_mute").on_hover_text(mute_tip);
+        if mute_btn.clicked() {
             call.set_muted(!muted);
         }
         if muted {
             p.circle_filled(mute_r.center(), 14., Color32::from_white_alpha(16));
         }
-        art::glyph(
-            &p,
+        art::glyph_resp(
+            ui,
             mute_r.center(),
             if muted { '\u{ec54}' } else { '\u{e720}' },
             13.,
             if muted { RED } else { FG },
+            &mute_btn,
         );
 
         let deafened = call.is_deafened();
@@ -1547,21 +1544,20 @@ impl App {
         } else {
             "Mute Devin"
         };
-        if hit(ui, deaf_r, "call_deafen")
-            .on_hover_text(deaf_tip)
-            .clicked()
-        {
+        let deaf_btn = hit(ui, deaf_r, "call_deafen").on_hover_text(deaf_tip);
+        if deaf_btn.clicked() {
             voice::Call::toggle(&call.deafened);
         }
         if deafened {
             p.circle_filled(deaf_r.center(), 14., Color32::from_white_alpha(16));
         }
-        art::glyph(
-            &p,
+        art::glyph_resp(
+            ui,
             deaf_r.center(),
             if deafened { '\u{e74f}' } else { '\u{e767}' },
             13.,
             if deafened { RED } else { FG },
+            &deaf_btn,
         );
 
         let listening = call.connected_at.is_some() && !muted;

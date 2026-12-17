@@ -1,7 +1,7 @@
 //! The composer's + menu, like the Devin app's: attach files, or add workspace files, folders,
 //! Git changes, MCP servers, skills, earlier conversations and terminal output as context.
 use super::*;
-use containers::menu::{MenuConfig, SubMenuButton};
+use containers::menu::{MenuConfig, SubMenu};
 use std::{path::Path, time::Instant};
 use tools_view::ToolsTab;
 
@@ -101,8 +101,21 @@ fn head(text: &str) -> String {
     text[..end].to_owned()
 }
 
-fn row(icon: char, label: &str) -> RichText {
-    RichText::new(format!("{icon}   {label}")).size(13.5)
+fn menu_item(ui: &mut Ui, icon: char, label: &str, has_sub: bool) -> Response {
+    let (r, resp) = hover_row(ui, 30.);
+    let color = if resp.hovered() { FG } else { FG2 };
+    art::glyph_resp(ui, pos2(r.left() + 16., r.center().y), icon, 13., color, &resp);
+    ui.painter().text(
+        pos2(r.left() + 34., r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.5),
+        FG,
+    );
+    if has_sub {
+        art::chevron(ui.painter(), pos2(r.right() - 12., r.center().y), vec2(1., 0.), SUB);
+    }
+    resp
 }
 
 /// What the user picked in the + menu. Applied after the menu closes.
@@ -128,25 +141,28 @@ impl App {
         };
         let mut pick = None;
         motion::menu(anchor, 230., |ui| {
-            if ui.button(row('\u{e723}', "Attach files")).clicked() {
+            if menu_item(ui, '\u{e723}', "Attach files", false).clicked() {
                 pick = Some(Pick::AttachFiles);
             }
             ui.separator();
-            SubMenuButton::new(row('\u{e8a5}', "Files"))
+            let files_btn = menu_item(ui, '\u{e8a5}', "Files", true);
+            SubMenu::new()
                 .config(searchable())
-                .ui(ui, |ui| {
+                .show(ui, &files_btn, |ui| {
                     self.context.refresh(&self.folder);
                     let files = self.context.files.clone();
                     pick = pick.take().or(self.path_list(ui, &files, Pick::File));
                 });
-            SubMenuButton::new(row('\u{e8b7}', "Directories"))
+            let dirs_btn = menu_item(ui, '\u{e8b7}', "Directories", true);
+            SubMenu::new()
                 .config(searchable())
-                .ui(ui, |ui| {
+                .show(ui, &dirs_btn, |ui| {
                     self.context.refresh(&self.folder);
                     let dirs = self.context.dirs.clone();
                     pick = pick.take().or(self.path_list(ui, &dirs, Pick::Directory));
                 });
-            ui.menu_button(row('\u{f8f0}', "Git"), |ui| {
+            let git_btn = menu_item(ui, '\u{f8f0}', "Git", true);
+            SubMenu::new().show(ui, &git_btn, |ui| {
                 if !self.git.info.is_repo {
                     ui.label(RichText::new("Not a Git repository").color(SUB));
                     return;
@@ -170,7 +186,8 @@ impl App {
                     }
                 });
             });
-            ui.menu_button(row('\u{e90f}', "MCP servers"), |ui| {
+            let mcp_btn = menu_item(ui, '\u{e90f}', "MCP servers", true);
+            SubMenu::new().show(ui, &mcp_btn, |ui| {
                 if self.hub.mcp_servers.is_empty() {
                     ui.label(RichText::new("No MCP servers").color(SUB));
                 }
@@ -184,7 +201,8 @@ impl App {
                     pick = Some(Pick::ManageMcp);
                 }
             });
-            ui.menu_button(row('\u{e8b7}', "Skills"), |ui| {
+            let skills_btn = menu_item(ui, '\u{e8b7}', "Skills", true);
+            SubMenu::new().show(ui, &skills_btn, |ui| {
                 if self.hub.skills.is_empty() {
                     ui.label(RichText::new("No skills found").color(SUB));
                 }
@@ -200,7 +218,8 @@ impl App {
                     }
                 });
             });
-            ui.menu_button(row('\u{e8bd}', "Conversations"), |ui| {
+            let conv_btn = menu_item(ui, '\u{e8bd}', "Conversations", true);
+            SubMenu::new().show(ui, &conv_btn, |ui| {
                 let earlier: Vec<Entry> = self
                     .entries()
                     .into_iter()
@@ -222,7 +241,7 @@ impl App {
                     }
                 });
             });
-            if ui.button(row('\u{e756}', "Terminal")).clicked() {
+            if menu_item(ui, '\u{e756}', "Terminal", false).clicked() {
                 pick = Some(Pick::Terminal);
             }
             if pick.is_some() {
@@ -248,7 +267,10 @@ impl App {
             ui.label(RichText::new("No matches").color(SUB));
         }
         let mut picked = None;
-        ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+        ScrollArea::vertical()
+            .min_scrolled_height(300.)
+            .max_height(320.)
+            .show(ui, |ui| {
             for path in matches {
                 if ui.add(Button::new(path.as_str()).truncate()).clicked() {
                     picked = Some(make(path.clone()));

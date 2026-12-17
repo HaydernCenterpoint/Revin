@@ -70,10 +70,9 @@ impl App {
 
         let refresh_r = rect(pos2(left + col_w - 34., top), 34., 30.);
         pill(ui, refresh_r);
-        if hit(ui, refresh_r.shrink(2.), "tools_refresh")
-            .on_hover_text("Refresh MCP servers, models, skills and billing")
-            .clicked()
-        {
+        let refresh = hit(ui, refresh_r.shrink(2.), "tools_refresh")
+            .on_hover_text("Refresh MCP servers, models, skills and billing");
+        if refresh.clicked() {
             let folder = self.folder.clone();
             if self.hub.ready {
                 self.hub.refresh_all(&folder);
@@ -84,7 +83,7 @@ impl App {
             self.cloud.refresh(self.ctx.clone());
             self.auth = agent::Auth::check(self.ctx.clone(), false);
         }
-        art::glyph(ui.painter(), refresh_r.center(), '\u{e72c}', 12.5, FG2);
+        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12.5, FG2, &refresh);
 
         // Switching tabs fades the new tab's content up into place.
         let tab_index = TABS.iter().position(|t| *t == self.tools_tab).unwrap_or(0);

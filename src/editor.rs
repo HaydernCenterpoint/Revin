@@ -499,7 +499,6 @@ impl App {
     }
 
     fn explorer_files(&mut self, ui: &mut Ui, body: Rect) {
-        let p = ui.painter().clone();
         let name = self
             .folder
             .file_name()
@@ -522,9 +521,8 @@ impl App {
         .on_hover_text(self.folder.display().to_string());
         let new_r =
             Rect::from_center_size(pos2(body.right() - 40., body.top() + 13.), vec2(24., 22.));
-        if hit(ui, new_r, "explorer_new")
-            .on_hover_text("New file")
-            .clicked()
+        let new_btn = hit(ui, new_r, "explorer_new").on_hover_text("New file");
+        if new_btn.clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .set_directory(&self.folder)
                 .save_file()
@@ -534,17 +532,15 @@ impl App {
                 Err(e) => self.notice = e.to_string(),
             }
         }
-        art::glyph(&p, new_r.center(), '\u{e710}', 11.5, FG2);
+        art::glyph_resp(ui, new_r.center(), '\u{e710}', 11.5, FG2, &new_btn);
         let refresh_r =
             Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
-        if hit(ui, refresh_r, "explorer_refresh")
-            .on_hover_text("Refresh")
-            .clicked()
-        {
+        let exp_ref = hit(ui, refresh_r, "explorer_refresh").on_hover_text("Refresh");
+        if exp_ref.clicked() {
             self.editor.tree.clear();
             self.git.refresh(self.ctx.clone(), &self.folder);
         }
-        art::glyph(&p, refresh_r.center(), '\u{e72c}', 11.5, FG2);
+        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, FG2, &exp_ref);
 
         let filter_r = rect(body.min + vec2(0., 32.), body.width(), 28.);
         search_field(ui, filter_r, &mut self.editor.file_filter, "Filter files");
@@ -653,13 +649,11 @@ impl App {
         );
         let refresh_r =
             Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
-        if hit(ui, refresh_r, "git_refresh")
-            .on_hover_text("Refresh")
-            .clicked()
-        {
+        let git_ref = hit(ui, refresh_r, "git_refresh").on_hover_text("Refresh");
+        if git_ref.clicked() {
             self.git.refresh(self.ctx.clone(), &self.folder);
         }
-        art::glyph(&p, refresh_r.center(), '\u{e72c}', 11.5, FG2);
+        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, FG2, &git_ref);
 
         let mut list = child(
             ui,
@@ -1050,18 +1044,17 @@ impl App {
             ('\u{e8a7}', open_tip.as_str(), 2),
         ] {
             let r = Rect::from_center_size(pos2(x, head_y), vec2(26., 24.));
-            if hit(ui, r, &format!("term_action_{action}"))
-                .on_hover_text(tip)
-                .clicked()
-            {
+            let btn = hit(ui, r, &format!("term_action_{action}")).on_hover_text(tip);
+            if btn.clicked() {
                 clicked = Some(action);
             }
-            art::glyph(
-                &p,
+            art::glyph_resp(
+                ui,
                 r.center(),
                 icon,
                 if action == 0 { 10. } else { 12. },
                 FG2,
+                &btn,
             );
             x -= 30.;
         }

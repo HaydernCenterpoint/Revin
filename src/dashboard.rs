@@ -144,7 +144,7 @@ impl App {
             chips.horizontal(|ui| {
                 for (i, (name, _)) in self.attachments.iter().enumerate() {
                     if ui
-                        .small_button(format!("{name}  \u{e711}"))
+                        .small_button(format!("{name}  ×"))
                         .on_hover_text("Remove attachment")
                         .clicked()
                     {
@@ -195,18 +195,18 @@ impl App {
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
         let add = hit(ui, add_r, "composer_add").on_hover_text("Add context");
         self.add_menu(&add);
-        art::glyph(&p, add_r.center(), '\u{e710}', 13., FG2);
+        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., FG2, &add);
 
         let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
         let slash = hit(ui, slash_r, "composer_slash").on_hover_text("Commands and skills");
-        art::slash_box_icon(&p, slash_r.center(), FG2);
+        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., FG2, &slash);
         self.slash_menu(&slash);
         self.slash_suggestions(ui, c, true);
 
         let folder_r = Rect::from_center_size(pos2(c.left() + 82., y), vec2(26., 26.));
         let folder =
             hit(ui, folder_r, "composer_folder").on_hover_text(self.folder.display().to_string());
-        art::branch_icon(&p, folder_r.center(), FG2);
+        art::icon_resp(ui, folder_r.center(), snapicon::Icon::GitBranch, 13., FG2, &folder);
         let mut folder_action = None;
         motion::menu(&folder, 260., |ui| {
             ui.label(

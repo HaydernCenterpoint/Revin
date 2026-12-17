@@ -34,7 +34,7 @@ impl App {
         let alpha = (on * 22.).max(motion::hover(ui.ctx(), &resp) * 14.);
         ui.painter()
             .rect_filled(r, 9, Color32::from_white_alpha(alpha as u8));
-        art::glyph(ui.painter(), center, icon, 14.5, FG2.lerp_to_gamma(FG, on));
+        art::glyph_resp(ui, center, icon, 14.5, FG2.lerp_to_gamma(FG, on), &resp);
         resp
     }
 
@@ -137,12 +137,13 @@ impl App {
                 ('\u{e774}', "Apps"),
             ] {
                 let (row_r, resp) = hover_row(ui, 30.);
-                art::glyph(
-                    ui.painter(),
+                art::glyph_resp(
+                    ui,
                     pos2(row_r.left() + 14., row_r.center().y),
                     icon,
                     12.5,
                     FG2,
+                    &resp,
                 );
                 ui.painter().text(
                     pos2(row_r.left() + 32., row_r.center().y),
