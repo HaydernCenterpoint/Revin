@@ -12,6 +12,45 @@ pub struct Server {
 }
 
 impl Server {
+    fn editor(&mut self, ui: &mut Ui, servers: &[Server], editing: Option<usize>) -> bool {
+        let label = if editing.is_some() {
+            "Edit"
+        } else {
+            "Add server"
+        };
+        let button = ui.small_button(label);
+        if button.clicked() {
+            *self = editing.map(|i| servers[i].clone()).unwrap_or_default();
+        }
+        Popup::from_toggle_button_response(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(320.);
+                ui.add(TextEdit::singleline(&mut self.name).hint_text("Server name"));
+                ui.add(TextEdit::singleline(&mut self.command).hint_text("Executable path"));
+                ui.add(
+                    TextEdit::multiline(&mut self.args)
+                        .desired_rows(2)
+                        .hint_text("One argument per line"),
+                );
+                let duplicate = servers
+                    .iter()
+                    .enumerate()
+                    .any(|(i, s)| Some(i) != editing && s.name == self.name);
+                if duplicate {
+                    ui.label("Choose a unique server name.");
+                }
+                let save = ui
+                    .add_enabled(self.valid() && !duplicate, Button::new("Save"))
+                    .clicked();
+                if save {
+                    ui.close();
+                }
+                save
+            })
+            .is_some_and(|response| response.inner)
+    }
+
     fn valid(&self) -> bool {
         !self.name.is_empty()
             && self
@@ -220,16 +259,19 @@ impl App {
             ui.label("Enabled servers start with each new aicore connection. Arguments are stored locally. Use environment variables for secrets.");
             let mut changed = false;
             let mut remove = None;
-            for (i, server) in self.prefs.desktop.servers.iter_mut().enumerate() {
-                ui.push_id(i, |ui| {
+            let list = &mut self.prefs.desktop.servers;
+            let form = &mut self.desktop.server;
+            for i in 0..list.len() {
+                ui.push_id(&list[i].name.clone(), |ui| {
                     ui.horizontal(|ui| {
-                        let mut enabled = !server.disabled;
-                        if ui.checkbox(&mut enabled, &server.name).changed() {
-                            server.disabled = !enabled;
+                        let mut enabled = !list[i].disabled;
+                        if ui.checkbox(&mut enabled, &list[i].name).changed() {
+                            list[i].disabled = !enabled;
                             changed = true;
                         }
-                        if ui.small_button("Edit").clicked() {
-                            self.desktop.server = server.clone();
+                        if form.editor(ui, list, Some(i)) {
+                            list[i] = std::mem::take(form);
+                            changed = true;
                         }
                         if ui.small_button("Remove").clicked() {
                             remove = Some(i);
@@ -238,31 +280,11 @@ impl App {
                 });
             }
             if let Some(i) = remove {
-                self.prefs.desktop.servers.remove(i);
+                list.remove(i);
                 changed = true;
             }
-            let form = &mut self.desktop.server;
-            ui.add(TextEdit::singleline(&mut form.name).hint_text("Server name"));
-            ui.add(TextEdit::singleline(&mut form.command).hint_text("Executable path"));
-            ui.add(
-                TextEdit::multiline(&mut form.args)
-                    .desired_rows(2)
-                    .hint_text("One argument per line"),
-            );
-            let list = &mut self.prefs.desktop.servers;
-            let existing = list.iter().position(|s| s.name == form.name);
-            let label = if existing.is_some() {
-                "Update server"
-            } else {
-                "Add server"
-            };
-            if ui.add_enabled(form.valid(), Button::new(label)).clicked() {
-                let saved = std::mem::take(form);
-                if let Some(i) = existing {
-                    list[i] = saved;
-                } else {
-                    list.push(saved);
-                }
+            if form.editor(ui, list, None) {
+                list.push(std::mem::take(form));
                 changed = true;
             }
             if changed {
