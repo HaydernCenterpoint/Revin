@@ -1,4 +1,4 @@
-use super::{Chat, ChatItem, Transport, conversation::ToolCallState};
+use super::{Backend, Chat, ChatItem, Transport, conversation::ToolCallState};
 use crate::byom::AicorePrefs;
 use eframe::egui::Context;
 use std::{
@@ -52,16 +52,10 @@ fn handshake_and_failed_prompt_keep_session_alive() {
         ..Default::default()
     };
     let t = Transport::aicore(Context::default(), prefs.agent_config());
-    let mut chat = Chat::new(
-        None,
-        "t".into(),
-        false,
-        "hello".into(),
-        vec![],
-        "ask".into(),
-        "m".into(),
-    );
-    chat.is_aicore = true;
+    let mut chat = Chat::new(Backend::Aicore, None, "t".into());
+    chat.pending = "hello".into();
+    chat.desired_mode = "ask".into();
+    chat.desired_model = "m".into();
     drive(&t, &mut chat, &folder, true, |c| c.connected && !c.waiting);
     assert!(chat.id.is_some());
     assert_eq!(
@@ -101,16 +95,10 @@ fn live_turn_with_tool_and_denied_command() {
     };
     let t = Transport::aicore(Context::default(), prefs.agent_config());
     let prompt = "Read notes.txt with read_file, then try `type notes.txt` with run_command, then tell me the second line.";
-    let mut chat = Chat::new(
-        None,
-        "t".into(),
-        false,
-        prompt.into(),
-        vec![],
-        "ask".into(),
-        model,
-    );
-    chat.is_aicore = true;
+    let mut chat = Chat::new(Backend::Aicore, None, "t".into());
+    chat.pending = prompt.into();
+    chat.desired_mode = "ask".into();
+    chat.desired_model = model;
     drive(&t, &mut chat, &folder, true, |c| c.connected && !c.waiting);
     let tools: Vec<&ToolCallState> = chat
         .items

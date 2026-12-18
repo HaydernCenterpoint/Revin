@@ -10,11 +10,14 @@ mod transport;
 mod aicore_tests;
 
 pub use auth::Auth;
-pub use catalog::{ModelCatalog, ModelEntry, parse_models_list};
+pub use catalog::{ModelCatalog, ModelEntry};
 pub use config::ConfigChoice;
-pub use conversation::{Chat, ChatItem, SlashCommand, parse_available_commands};
+pub use conversation::{Backend, Chat, ChatItem, SlashCommand};
 pub use hub::Hub;
 pub use transport::Transport;
+
+#[cfg(test)]
+pub use {catalog::parse_models_list, conversation::parse_available_commands};
 
 use serde_json::{Value, json};
 use std::process::Command;

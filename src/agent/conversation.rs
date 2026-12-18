@@ -97,9 +97,18 @@ pub fn parse_available_commands(cmds: &[Value]) -> Vec<SlashCommand> {
         .collect()
 }
 
+#[derive(Clone, Default)]
+pub enum Backend {
+    #[default]
+    Local,
+    Cloud,
+    Aicore,
+    Remote(crate::workspaces::Remote),
+}
+
 #[derive(Default)]
 pub struct Chat {
-    pub remote: Option<crate::workspaces::Remote>,
+    pub backend: Backend,
     pub tab_id: u64,
     pub parent: Option<u64>,
     pub queue: std::collections::VecDeque<crate::sessions::FollowUp>,
@@ -108,9 +117,6 @@ pub struct Chat {
     pub servers: Vec<Value>,
     pub id: Option<String>,
     pub title: String,
-    pub is_cloud: bool,
-    /// Driven by the in-process aicore agent instead of Devin.
-    pub is_aicore: bool,
     pub web_url: String,
     pub reconnecting: Option<String>,
     pub items: Vec<ChatItem>,
@@ -192,30 +198,26 @@ impl Chat {
         }
     }
 
-    pub fn new(
-        id: Option<String>,
-        title: String,
-        is_cloud: bool,
-        pending: String,
-        pending_attachments: Vec<(String, String)>,
-        desired_mode: String,
-        desired_model: String,
-    ) -> Self {
-        let web_url = match (&id, is_cloud) {
-            (Some(sid), true) => format!("https://app.devin.ai/sessions/{sid}"),
+    pub fn new(backend: Backend, id: Option<String>, title: String) -> Self {
+        let web_url = match (&id, &backend) {
+            (Some(sid), Backend::Cloud) => format!("https://app.devin.ai/sessions/{sid}"),
             _ => String::new(),
         };
         Self {
             id,
-            is_cloud,
+            backend,
             web_url,
-            pending,
-            pending_attachments,
-            desired_mode,
-            desired_model,
             waiting: true,
             ..Self::draft(title)
         }
+    }
+
+    pub fn is_cloud(&self) -> bool {
+        matches!(self.backend, Backend::Cloud)
+    }
+
+    pub fn is_aicore(&self) -> bool {
+        matches!(self.backend, Backend::Aicore)
     }
 
     fn push_user(&mut self, text: &str) {
@@ -299,12 +301,10 @@ impl Chat {
             self.items.clear();
             self.transcript_layout = Default::default();
         }
-        let cwd_val = if self.is_cloud {
-            json!("/")
-        } else if let Some(remote) = &self.remote {
-            json!(remote.cwd)
-        } else {
-            json!(folder)
+        let cwd_val = match &self.backend {
+            Backend::Cloud => json!("/"),
+            Backend::Remote(remote) => json!(remote.cwd),
+            Backend::Local | Backend::Aicore => json!(folder),
         };
         let mut params = json!({
             "cwd": cwd_val,
@@ -326,7 +326,7 @@ impl Chat {
                 .as_str()
                 .ok_or_else(|| io::Error::other("Missing session ID"))?
                 .to_string();
-            if self.is_cloud {
+            if self.is_cloud() {
                 self.web_url = format!("https://app.devin.ai/sessions/{sid}");
             }
             self.id = Some(sid);
@@ -585,12 +585,10 @@ impl Chat {
 
     /// Who the user is talking to, for labels.
     pub fn agent_name(&self) -> &'static str {
-        if self.is_aicore {
-            "aicore"
-        } else if self.is_cloud {
-            "Devin Cloud"
-        } else {
-            "Devin"
+        match self.backend {
+            Backend::Aicore => "aicore",
+            Backend::Cloud => "Devin Cloud",
+            Backend::Local | Backend::Remote(_) => "Devin",
         }
     }
 
@@ -738,15 +736,8 @@ mod tests {
 
     #[test]
     fn cloud_reconnect_reattaches_without_duplicate_items() {
-        let mut chat = Chat::new(
-            Some("devin-1".into()),
-            "Cloud task".into(),
-            true,
-            String::new(),
-            vec![],
-            "accept-edits".into(),
-            String::new(),
-        );
+        let mut chat = Chat::new(Backend::Cloud, Some("devin-1".into()), "Cloud task".into());
+        chat.desired_mode = "accept-edits".into();
         let dir = Path::new("C:/code");
         let load = chat.handle(json!({"id":1,"result":{}}), dir).unwrap();
         assert_eq!(load[0]["method"], "session/load");

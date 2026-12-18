@@ -1,5 +1,5 @@
 use super::*;
-use agent::{Auth, Chat, ChatItem, Transport};
+use agent::{Auth, Backend, Chat, ChatItem};
 use serde_json::json;
 
 /// Cache row heights so offscreen messages can release their shaped glyphs.
@@ -189,127 +189,6 @@ impl App {
         }
     }
 
-    pub fn connect_session(
-        &mut self,
-        session_id: Option<String>,
-        title: String,
-        pending: String,
-        attachments: Vec<(String, String)>,
-    ) {
-        let model = self.model_for(false);
-        let model_opt = if session_id.is_none() && !model.is_empty() {
-            Some(model.as_str())
-        } else {
-            None
-        };
-        match Transport::start(self.ctx.clone(), &self.folder, model_opt) {
-            Ok(transport) => {
-                self.transport = Some(transport);
-                self.chat = Chat::new(
-                    session_id,
-                    title,
-                    false,
-                    pending,
-                    attachments,
-                    self.mode_for(false),
-                    model,
-                );
-                self.chat.desired_thought = self.thought_for();
-                self.chat.desired_speed = self.speed_for();
-                self.notice.clear();
-                self.chatting = true;
-                self.renaming = false;
-                self.draft.clear();
-            }
-            Err(e) => {
-                self.attachments.extend(attachments);
-                self.notice = format!("Could not start Devin: {e}");
-            }
-        }
-    }
-
-    pub fn connect_cloud_session(
-        &mut self,
-        session_id: Option<String>,
-        title: String,
-        pending: String,
-        attachments: Vec<(String, String)>,
-    ) {
-        let mut org_id = self.cloud.snap.billing.org_id.clone();
-        if org_id.is_empty() {
-            org_id.clone_from(&self.cloud.org_pref);
-        }
-        self.transport = Some(Transport::connect_cloud(self.ctx.clone(), org_id));
-        self.chat = Chat::new(
-            session_id,
-            title,
-            true,
-            pending,
-            attachments,
-            self.mode_for(false),
-            self.model_for(false),
-        );
-        self.chat.desired_thought = self.thought_for();
-        self.chat.desired_speed = self.speed_for();
-        self.notice.clear();
-        self.chatting = true;
-        self.renaming = false;
-        self.draft.clear();
-    }
-
-    /// Starts (or with `session_id`, reloads) a conversation with the in-process aicore agent.
-    pub fn connect_aicore_session(
-        &mut self,
-        session_id: Option<String>,
-        title: String,
-        pending: String,
-        attachments: Vec<(String, String)>,
-    ) {
-        let prefs = self.prefs.aicore.clone();
-        let mut config = prefs.agent_config();
-        let mut system = aicore::engine::default_system_prompt(&self.folder);
-        system.push_str(&format!("\n{}", self.prefs.desktop.instructions));
-        if let Some(bot) = self
-            .prefs
-            .bots
-            .iter()
-            .find(|b| Some(&b.id) == session_id.as_ref())
-        {
-            system.push_str(&format!("\n{}", bot.system()));
-        }
-        config.system = Some(system);
-        self.transport = Some(Transport::aicore(self.ctx.clone(), config));
-        self.chat = Chat::new(
-            session_id,
-            title,
-            false,
-            pending,
-            attachments,
-            prefs.effective_mode().id().to_string(),
-            prefs.effective_model(),
-        );
-        self.chat.is_aicore = true;
-        self.chat.servers = self.prefs.desktop.mcp_servers();
-        self.notice.clear();
-        self.chatting = true;
-        self.renaming = false;
-        self.draft.clear();
-    }
-
-    pub fn open_aicore(&mut self, id: String, cwd: PathBuf, title: String) {
-        if self.resume_tab(&Selection::Aicore(id.clone())) {
-            return;
-        }
-        if !cwd.as_os_str().is_empty() && cwd.is_dir() {
-            self.set_folder(cwd);
-        }
-        self.selected = Some(Selection::Aicore(id.clone()));
-        if self.view == View::Tools || self.view == View::Editor {
-            self.goto_view(View::Sessions);
-        }
-        self.connect_aicore_session(Some(id), title, String::new(), Vec::new());
-    }
-
     pub fn refresh_aicore_sessions(&mut self) {
         self.aicore_sessions = byom::saved_sessions();
     }
@@ -437,7 +316,7 @@ impl App {
         }
         if self.want_call && self.chat.connected && self.transport.is_some() {
             self.want_call = false;
-            self.call = Some(match (self.chat.is_cloud, self.chat.id.clone()) {
+            self.call = Some(match (self.chat.is_cloud(), self.chat.id.clone()) {
                 (true, Some(id)) => {
                     voice::Call::cloud(self.ctx.clone(), id, self.cloud.snap.billing.org_id.clone())
                 }
@@ -497,17 +376,17 @@ impl App {
             self.chat.title.clone()
         };
         let mut title_x = x;
-        if self.chat.is_cloud {
+        if self.chat.is_cloud() {
             art::glyph(&p, pos2(x + 7., title_y), '\u{e774}', 13., theme::primary());
             title_x += 20.;
         }
 
         // Action icons in a pill on the right.
         let mut actions: Vec<(char, &str, u8)> = Vec::new();
-        if self.chat.is_cloud && !self.chat.web_url.is_empty() {
+        if self.chat.is_cloud() && !self.chat.web_url.is_empty() {
             actions.push(('\u{e8a7}', "Open in Devin web", 0));
         }
-        if self.chat.id.is_some() && !self.chat.is_aicore && self.chat.remote.is_none() {
+        if self.chat.id.is_some() && matches!(self.chat.backend, Backend::Local | Backend::Cloud) {
             actions.push(('\u{e70f}', "Rename", 1));
         }
         let selection = self.selected.clone().filter(|sel| !self.chat.waiting &&
@@ -528,7 +407,7 @@ impl App {
             ));
             actions.push((
                 '\u{e74d}',
-                if self.chat.is_cloud {
+                if self.chat.is_cloud() {
                     "Archive"
                 } else {
                     "Delete"
@@ -634,7 +513,7 @@ impl App {
                     && let Some(sid) = &self.chat.id
                 {
                     self.chat.title = new_title.clone();
-                    if self.chat.is_cloud {
+                    if self.chat.is_cloud() {
                         if let Some(t) = &self.transport {
                             t.send(json!({
                                 "id": 999,
@@ -663,16 +542,16 @@ impl App {
                 .on_hover_text(&title_text);
         }
 
-        let (status, color) = if self.chat.is_cloud {
+        let (status, color) = if self.chat.is_cloud() {
             match (&self.chat.reconnecting, self.chat.connected) {
                 (Some(rc), _) => (rc.clone(), theme::amber()),
                 (None, true) => ("Devin Cloud · live".to_string(), theme::green()),
                 (None, false) => ("Devin Cloud · connecting...".to_string(), theme::primary()),
             }
         } else {
-            let place = if let Some(remote) = &self.chat.remote {
+            let place = if let Backend::Remote(remote) = &self.chat.backend {
                 remote.display()
-            } else if self.chat.is_aicore {
+            } else if self.chat.is_aicore() {
                 let model = if self.chat.config.model.current.is_empty() {
                     self.chat.desired_model.clone()
                 } else {
@@ -1194,7 +1073,7 @@ impl App {
         art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., theme::fg2(), &slash);
         self.slash_menu(&slash);
 
-        let modes = if self.chat.is_aicore && self.chat.config.mode.choices.is_empty() {
+        let modes = if self.chat.is_aicore() && self.chat.config.mode.choices.is_empty() {
             byom::AicorePrefs::mode_choices()
         } else if self.chat.config.mode.choices.is_empty() {
             self.hub.config.mode.choices.clone()
@@ -1202,7 +1081,7 @@ impl App {
             self.chat.config.mode.choices.clone()
         };
         let cur_mode = if self.chat.config.mode.current.is_empty() {
-            self.mode_for(self.chat.is_aicore)
+            self.mode_for(self.chat.is_aicore())
         } else {
             self.chat.config.mode.current.clone()
         };
@@ -1229,7 +1108,7 @@ impl App {
             next_mode = model_picker::cycle_mode(&modes, &cur_mode);
         }
         if let Some(m) = next_mode {
-            self.remember_mode(m.clone(), self.chat.is_aicore);
+            self.remember_mode(m.clone(), self.chat.is_aicore());
             if let Some(req) = self.chat.set_config("mode", &m)
                 && let Some(t) = &self.transport
             {
@@ -1360,13 +1239,13 @@ impl App {
 
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
 
-        let models = if self.chat.config.model.choices.is_empty() && !self.chat.is_aicore {
+        let models = if self.chat.config.model.choices.is_empty() && !self.chat.is_aicore() {
             &self.hub.config.model.choices
         } else {
             &self.chat.config.model.choices
         };
         let cur_model = if self.chat.config.model.current.is_empty() {
-            self.model_for(self.chat.is_aicore)
+            self.model_for(self.chat.is_aicore())
         } else {
             self.chat.config.model.current.clone()
         };
@@ -1395,7 +1274,7 @@ impl App {
             &cur_model,
             &cur_thought,
             &cur_speed,
-            self.chat.is_aicore,
+            self.chat.is_aicore(),
         );
         let model_width = label_w(ui, &model_name, 200.) + 32.;
         let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
@@ -1432,10 +1311,10 @@ impl App {
             &cur_thought,
             live_speeds,
             &cur_speed,
-            self.chat.is_aicore,
+            self.chat.is_aicore(),
         );
         if let Some(m) = outcome.model {
-            self.remember_model(m.clone(), self.chat.is_aicore);
+            self.remember_model(m.clone(), self.chat.is_aicore());
             if let Some(req) = self.chat.set_config("model", &m)
                 && let Some(t) = &self.transport
             {
@@ -1461,7 +1340,7 @@ impl App {
         if let Some(pin) = outcome.toggle_pin {
             self.toggle_pin_model(pin);
         }
-        if outcome.manage && self.chat.is_aicore {
+        if outcome.manage && self.chat.is_aicore() {
             self.open_settings(account::SettingsTab::Harness);
         } else if outcome.manage {
             self.open_tools(tools_view::ToolsTab::Models);
@@ -1520,7 +1399,7 @@ impl App {
                     .color(theme::fg()),
             );
             ui.label(
-                RichText::new(if self.chat.is_cloud {
+                RichText::new(if self.chat.is_cloud() {
                     "Devin Cloud".to_string()
                 } else {
                     self.folder.display().to_string()

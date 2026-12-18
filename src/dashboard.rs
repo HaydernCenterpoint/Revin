@@ -262,13 +262,7 @@ impl App {
         let run_tip = format!("{run_tip} ({}Enter)", platform::SHORTCUT);
         let (main_resp, more_resp) =
             model_picker::send_split_button(ui, send, "composer_send", false, &run_tip);
-        let target = if self.aicore_mode {
-            model_picker::SendTarget::Aicore
-        } else if self.cloud_mode {
-            model_picker::SendTarget::Cloud
-        } else {
-            model_picker::SendTarget::Local
-        };
+        let target = self.send_target();
         let send_action = model_picker::show_home_send_menu(
             &more_resp,
             !self.draft.trim().is_empty(),

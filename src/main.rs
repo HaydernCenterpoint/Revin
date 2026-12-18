@@ -453,19 +453,7 @@ impl App {
         }
         if !(self.chatting && self.transport.is_some()) {
             let prompt = self.draft.trim().to_owned();
-            // A voice-only connection has no startup prompt to carry the files.
-            let atts = if prompt.is_empty() {
-                Vec::new()
-            } else {
-                std::mem::take(&mut self.attachments)
-            };
-            if self.aicore_mode {
-                self.connect_aicore_session(None, "Voice call".into(), prompt, atts);
-            } else if self.cloud_mode {
-                self.connect_cloud_session(None, "Voice call".into(), prompt, atts);
-            } else {
-                self.connect_session(None, "Voice call".into(), prompt, atts);
-            }
+            self.start_session("Voice call".into(), prompt);
         }
         self.want_call = self.chatting;
     }
@@ -649,12 +637,7 @@ impl App {
     }
 
     pub fn open_entry(&mut self, e: Entry) {
-        match e.sel {
-            Selection::Cloud(id) => self.open_cloud(id),
-            Selection::Remote(id) => self.open_remote(id, e.cwd, e.title),
-            Selection::Draft(i) => self.open_draft(i),
-            Selection::Aicore(id) => self.open_aicore(id, e.cwd, e.title),
-        }
+        self.open_saved(e.sel, e.cwd, e.title);
     }
 
     pub fn is_done(&self, sel: &Selection) -> bool {
@@ -729,39 +712,6 @@ impl App {
         }
     }
 
-    pub fn open_remote(&mut self, id: String, cwd: PathBuf, title: String) {
-        if self.resume_tab(&Selection::Remote(id.clone())) {
-            return;
-        }
-        if !cwd.as_os_str().is_empty() && cwd.is_dir() {
-            self.set_folder(cwd);
-        }
-        self.selected = Some(Selection::Remote(id.clone()));
-        if self.view == View::Tools || self.view == View::Editor {
-            self.goto_view(View::Sessions);
-        }
-        self.connect_session(Some(id), title, String::new(), Vec::new());
-    }
-
-    pub fn open_cloud(&mut self, id: String) {
-        if self.resume_tab(&Selection::Cloud(id.clone())) {
-            return;
-        }
-        let title = self
-            .cloud
-            .snap
-            .sessions
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| s.title.clone())
-            .unwrap_or_else(|| id.clone());
-        self.selected = Some(Selection::Cloud(id.clone()));
-        if self.view == View::Tools || self.view == View::Editor {
-            self.goto_view(View::Sessions);
-        }
-        self.connect_cloud_session(Some(id), title, String::new(), Vec::new());
-    }
-
     pub fn open_draft(&mut self, i: usize) {
         if self.resume_tab(&Selection::Draft(i)) {
             return;
@@ -774,7 +724,7 @@ impl App {
             self.set_folder(s.folder.clone());
         }
         if let Some(aid) = s.agent_id {
-            self.open_remote(aid, s.folder, s.prompt);
+            self.open_saved(Selection::Remote(aid), s.folder, s.prompt);
             return;
         }
         self.transport = None;
@@ -828,15 +778,7 @@ impl App {
             }
             return;
         }
-        let atts = std::mem::take(&mut self.attachments);
-        let title = short(&prompt, 64);
-        if self.aicore_mode {
-            self.connect_aicore_session(None, title, prompt, atts);
-        } else if self.cloud_mode {
-            self.connect_cloud_session(None, title, prompt, atts);
-        } else {
-            self.connect_session(None, title, prompt, atts);
-        }
+        self.start_session(short(&prompt, 64), prompt);
     }
 
     fn submit_background(&mut self) {
@@ -856,7 +798,7 @@ impl App {
     }
 
     fn share_session(&mut self) {
-        if self.chatting && self.chat.is_cloud && !self.chat.web_url.is_empty() {
+        if self.chatting && self.chat.is_cloud() && !self.chat.web_url.is_empty() {
             cloud::open_url(&self.chat.web_url);
         } else if let Some(id) = self.chat.id.clone() {
             self.ctx.copy_text(id.clone());
