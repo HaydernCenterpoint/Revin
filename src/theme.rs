@@ -1,5 +1,4 @@
-//! Color themes for Devin Rust: Tide (default Cognition palette) plus the 9 other Polymet themes
-//! and classic Devin Dark. Provides lock-free active palette lookups, egui Visuals setup, and
+//! Color themes for Devin Rust. Provides lock-free active palette lookups, egui Visuals setup, and
 //! RSCode workbench color synchronization.
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
@@ -9,6 +8,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 #[serde(rename_all = "snake_case")]
 pub enum ThemeId {
     #[default]
+    DesktopLight,
+    DesktopDark,
     Tide,
     Ember,
     Moss,
@@ -23,7 +24,9 @@ pub enum ThemeId {
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 11] = [
+    pub const ALL: [ThemeId; 13] = [
+        ThemeId::DesktopLight,
+        ThemeId::DesktopDark,
         ThemeId::Tide,
         ThemeId::Ember,
         ThemeId::Moss,
@@ -50,6 +53,8 @@ impl ThemeId {
             ThemeId::Abyss => 8,
             ThemeId::Bloom => 9,
             ThemeId::DevinDark => 10,
+            ThemeId::DesktopLight => 11,
+            ThemeId::DesktopDark => 12,
         }
     }
 
@@ -147,7 +152,7 @@ const fn make(
     }
 }
 
-pub const PALETTES: [Palette; 11] = [
+pub const PALETTES: [Palette; 13] = [
     make(
         ThemeId::Tide,
         "Tide",
@@ -291,7 +296,46 @@ pub const PALETTES: [Palette; 11] = [
         rgb(18, 18, 18),
         rgb(236, 236, 236),
     ),
+    Palette {
+        chrome: rgb(248, 248, 248),
+        surface_alt: rgb(245, 245, 245),
+        fg2: rgb(125, 125, 125),
+        ..make(
+            ThemeId::DesktopLight,
+            "Desktop Light",
+            "Neutral light",
+            true,
+            false,
+            rgb(252, 252, 252),
+            rgb(255, 255, 255),
+            rgb(31, 91, 216),
+            rgb(40, 112, 245),
+            rgb(255, 255, 255),
+            rgb(25, 25, 25),
+        )
+    },
+    Palette {
+        chrome: rgb(25, 25, 25),
+        fg2: rgb(142, 142, 142),
+        ..make(
+            ThemeId::DesktopDark,
+            "Desktop Dark",
+            "Neutral dark",
+            false,
+            false,
+            rgb(20, 20, 20),
+            rgb(30, 30, 30),
+            rgb(88, 150, 255),
+            rgb(127, 173, 255),
+            rgb(20, 20, 20),
+            rgb(232, 232, 232),
+        )
+    },
 ];
+
+pub fn desktop() -> bool {
+    matches!(current_id(), ThemeId::DesktopLight | ThemeId::DesktopDark)
+}
 
 static ACTIVE_IDX: AtomicU8 = AtomicU8::new(0);
 
@@ -363,10 +407,16 @@ pub fn tint(alpha: u8) -> Color32 {
 }
 
 pub fn border() -> Color32 {
+    if desktop() && is_light() {
+        return Color32::from_black_alpha(20);
+    }
     tint(if is_light() { 26 } else { 20 })
 }
 
 pub fn border_subtle() -> Color32 {
+    if desktop() {
+        return if is_light() { Color32::from_black_alpha(15) } else { Color32::from_white_alpha(10) };
+    }
     tint(if is_light() { 18 } else { 13 })
 }
 
@@ -514,8 +564,8 @@ mod tests {
     }
 
     #[test]
-    fn tide_is_default_with_exact_cognition_colors() {
-        assert_eq!(ThemeId::default(), ThemeId::Tide);
+    fn fresh_profiles_use_desktop_and_tide_keeps_its_colors() {
+        assert_eq!(ThemeId::default(), ThemeId::DesktopLight);
         let tide = ThemeId::Tide.palette();
         assert!(tide.light);
         assert_eq!(hex(tide.bg), "#EEF5F7");
@@ -526,8 +576,13 @@ mod tests {
     }
 
     #[test]
-    fn all_eleven_themes_have_distinct_names_and_rscode_themes() {
-        assert_eq!(ThemeId::ALL.len(), 11);
+    fn all_themes_have_distinct_names_and_rscode_themes() {
+        let mut names = std::collections::HashSet::new();
+        for id in ThemeId::ALL {
+            assert_eq!(id.palette().id, id);
+            assert!(names.insert(id.palette().name));
+        }
+        assert_eq!(names.len(), PALETTES.len());
         let (base_tide, custom_tide) = rscode_theme_settings(ThemeId::Tide);
         assert_eq!(base_tide, "Default Light Modern");
         assert_eq!(custom_tide["focusBorder"], "#1F5BD8");

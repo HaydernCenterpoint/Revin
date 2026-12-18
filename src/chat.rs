@@ -80,6 +80,11 @@ fn markdown_job(text: &str) -> text::LayoutJob {
             }
         }
     }
+    if theme::desktop() {
+        for section in &mut job.sections {
+            section.format.line_height = Some(20.);
+        }
+    }
     job
 }
 
@@ -359,29 +364,21 @@ impl App {
         }
     }
 
-    fn chat_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
-        let p = ui.painter().clone();
-        let rule_y = area.top() + 58.;
-        let ch = theme::chrome();
-        p.rect_filled(
-            Rect::from_min_max(area.min, pos2(area.right(), rule_y)),
-            0,
-            Color32::from_rgba_unmultiplied(ch.r(), ch.g(), ch.b(), if theme::is_light() { 232 } else { 210 }),
-        );
-        let x = area.left() + 24.;
-        let title_y = area.top() + 22.;
-        let title_text = if self.chat.title.is_empty() {
+    pub(super) fn compact_chat(&self, ui: &Ui) -> bool {
+        let width = ui.ctx().content_rect().width();
+        self.chatting && width >= 840. && self.agents_window(width)
+            && self.view != View::Board && theme::desktop()
+    }
+
+    pub(super) fn chat_title(&self) -> String {
+        if self.chat.title.is_empty() {
             self.chat.id.clone().unwrap_or_else(|| "New session".into())
         } else {
             self.chat.title.clone()
-        };
-        let mut title_x = x;
-        if self.chat.is_cloud() {
-            art::glyph(&p, pos2(x + 7., title_y), '\u{e774}', 13., theme::primary());
-            title_x += 20.;
         }
+    }
 
-        // Action icons in a pill on the right.
+    pub(super) fn chat_actions(&mut self, ui: &mut Ui, area: Rect, menu: Option<&Response>) -> f32 {
         let mut actions: Vec<(char, &str, u8)> = Vec::new();
         if self.chat.is_cloud() && !self.chat.web_url.is_empty() {
             actions.push(('\u{e8a7}', "Open in Devin web", 0));
@@ -439,27 +436,39 @@ impl App {
                 actions.push(('\u{e723}', "Attach latest reply to parent draft", 7));
             }
         }
-        let pill_w = actions.len() as f32 * 30. + 4.;
-        let actions_r = rect(
-            pos2(area.right() - 20. - pill_w, area.top() + 14.),
-            pill_w,
-            30.,
-        );
-        pill(ui, actions_r);
         let mut clicked = None;
-        for (i, (icon, tip, action)) in actions.iter().enumerate() {
-            let r = Rect::from_center_size(
-                pos2(
-                    actions_r.left() + 17. + i as f32 * 30.,
-                    actions_r.center().y,
-                ),
-                vec2(28., 26.),
+        let mut left = area.right();
+        if let Some(anchor) = menu {
+            motion::menu_end(anchor, 230., |ui| {
+                for (_, tip, action) in actions {
+                    if ui.button(tip).clicked() {
+                        clicked = Some(action);
+                    }
+                }
+            });
+        } else {
+            let pill_w = actions.len() as f32 * 30. + 4.;
+            let actions_r = rect(
+                pos2(area.right() - 20. - pill_w, area.top() + 14.),
+                pill_w,
+                30.,
             );
-            let btn = hit(ui, r, &format!("chat_action_{action}")).on_hover_text(*tip);
-            if btn.clicked() {
-                clicked = Some(*action);
+            pill(ui, actions_r);
+            for (i, (icon, tip, action)) in actions.iter().enumerate() {
+                let r = Rect::from_center_size(
+                    pos2(
+                        actions_r.left() + 17. + i as f32 * 30.,
+                        actions_r.center().y,
+                    ),
+                    vec2(28., 26.),
+                );
+                let btn = hit(ui, r, &format!("chat_action_{action}")).on_hover_text(*tip);
+                if btn.clicked() {
+                    clicked = Some(*action);
+                }
+                art::glyph_resp(ui, r.center(), *icon, 12.5, theme::fg2(), &btn);
             }
-            art::glyph_resp(ui, r.center(), *icon, 12.5, theme::fg2(), &btn);
+            left = actions_r.left();
         }
         match clicked {
             Some(5) => self.start_child(),
@@ -467,7 +476,7 @@ impl App {
             Some(7) => self.return_to_parent(true),
             Some(0) => cloud::open_url(&self.chat.web_url),
             Some(1) => {
-                self.rename_buf = title_text.clone();
+                self.rename_buf = self.chat_title();
                 self.renaming = true;
             }
             Some(2) => {
@@ -491,9 +500,35 @@ impl App {
             _ => {}
         }
 
-        let title_max = actions_r.left() - 16. - title_x;
+        left
+    }
+
+    fn chat_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+        let p = ui.painter().clone();
+        let rule_y = area.top() + 58.;
+        let ch = theme::chrome();
+        p.rect_filled(
+            Rect::from_min_max(area.min, pos2(area.right(), rule_y)),
+            0,
+            Color32::from_rgba_unmultiplied(ch.r(), ch.g(), ch.b(), if theme::is_light() { 232 } else { 210 }),
+        );
+        let x = area.left() + 24.;
+        let title_y = area.top() + 22.;
+        let title_text = self.chat_title();
+        let mut title_x = x;
+        if self.chat.is_cloud() {
+            art::glyph(&p, pos2(x + 7., title_y), '\u{e774}', 13., theme::primary());
+            title_x += 20.;
+        }
+
+        let actions_left = if self.renaming || self.compact_chat(ui) {
+            area.right()
+        } else {
+            self.chat_actions(ui, area, None)
+        };
+        let title_max = actions_left - 16. - title_x;
         if self.renaming {
-            let edit_r = rect(pos2(title_x - 6., title_y - 14.), title_max.min(380.), 28.);
+            let edit_r = rect(pos2(title_x - 6., title_y - 14.), (title_max - 122.).clamp(60.,380.), 28.);
             pill(ui, edit_r);
             let resp = ui.place(
                 edit_r.shrink2(vec2(10., 4.)),
@@ -676,7 +711,7 @@ impl Chat {
         let mut selected = None;
         let mut history = child(ui, r, "transcript");
         let speaker_name = self.agent_name();
-        let bubble_w = r.width() * 0.78;
+        let bubble_w = if theme::desktop() { r.width() - 24. } else { r.width() * 0.78 };
         ScrollArea::vertical()
             .id_salt(self.tab_id)
             .stick_to_bottom(true)
@@ -735,8 +770,11 @@ impl Chat {
                     ui.multiply_opacity(t);
                     match item {
                         ChatItem::User(body) => {
-                            ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                                let (fill, stroke) = if theme::is_light() {
+                            let align = if theme::desktop() { Align::Min } else { Align::Max };
+                            ui.with_layout(Layout::top_down(align), |ui| {
+                                let (fill, stroke) = if theme::desktop() {
+                                    (theme::surface_alt(), Stroke::NONE)
+                                } else if theme::is_light() {
                                     (
                                         theme::primary().gamma_multiply(0.11),
                                         Stroke::new(1., theme::primary().gamma_multiply(0.24)),
@@ -747,39 +785,45 @@ impl Chat {
                                 Frame::new()
                                     .fill(fill)
                                     .stroke(stroke)
-                                    .corner_radius(14)
-                                    .inner_margin(Margin::symmetric(14, 10))
+                                    .corner_radius(if theme::desktop() { 10 } else { 14 })
+                                    .inner_margin(if theme::desktop() { Margin::symmetric(12, 8) } else { Margin::symmetric(14, 10) })
                                     .show(ui, |ui| {
-                                        ui.set_max_width(bubble_w);
+                                        let mut text = RichText::new(body.as_str()).size(14.).color(theme::fg());
+                                        if theme::desktop() {
+                                            ui.set_width(bubble_w);
+                                            text = text.line_height(Some(20.));
+                                        } else {
+                                            ui.set_max_width(bubble_w);
+                                        }
                                         ui.add(
-                                            Label::new(
-                                                RichText::new(body.as_str()).size(14.).color(theme::fg()),
-                                            )
+                                            Label::new(text)
                                             .wrap()
                                             .selectable(true),
                                         );
                                     });
                             });
-                            ui.add_space(16.);
+                            ui.add_space(if theme::desktop() { 20. } else { 16. });
                         }
                         ChatItem::Assistant(body) => {
-                            let (head, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 22.),
-                                Sense::hover(),
-                            );
-                            art::devin_logo(
-                                ui.painter(),
-                                pos2(head.left() + 9., head.center().y),
-                                theme::primary(),
-                            );
-                            ui.painter().text(
-                                pos2(head.left() + 26., head.center().y),
-                                Align2::LEFT_CENTER,
-                                speaker_name,
-                                semi(14.),
-                                theme::fg(),
-                            );
-                            ui.add_space(2.);
+                            if !theme::desktop() || speaker_name != "Devin" {
+                                let (head, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 22.),
+                                    Sense::hover(),
+                                );
+                                art::devin_logo(
+                                    ui.painter(),
+                                    pos2(head.left() + 9., head.center().y),
+                                    theme::primary(),
+                                );
+                                ui.painter().text(
+                                    pos2(head.left() + 26., head.center().y),
+                                    Align2::LEFT_CENTER,
+                                    speaker_name,
+                                    semi(14.),
+                                    theme::fg(),
+                                );
+                                ui.add_space(2.);
+                            }
                             let structured = match self.backend {
                                 Backend::Analysis(profile) => {
                                     analysis::show(ui, profile, body, &mut selected)
@@ -982,7 +1026,7 @@ impl Chat {
 
 impl App {
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
-        let radius = if self.view == View::Editor { 10 } else { 16 };
+        let radius = if self.view == View::Editor { 10 } else { 8 };
         if self.transport.is_some() {
             composer_frame(ui, c, radius);
         } else {
@@ -1468,10 +1512,23 @@ impl App {
 
     pub fn conversation(&mut self, ui: &mut Ui, area: Rect) {
         self.mark_read();
-        self.backdrop(ui, area);
-        let col_w = (area.width() - 56.).clamp(300., 780.);
+        if theme::desktop() && theme::is_light() {
+            ui.painter().rect_filled(area, 0, theme::surface());
+        } else {
+            self.backdrop(ui, area);
+        }
+        let max_width = if theme::desktop() { 672. } else { 780. };
+        let margin = if self.view == View::Split && theme::desktop() { 16. } else { 28. };
+        let col_w = (area.width() - 2. * margin)
+            .clamp(300., max_width)
+            .min(area.width() - 16.);
         let left = area.center().x - col_w / 2.;
-        let mut top = self.chat_header(ui, area) + 14.;
+        let compact = self.compact_chat(ui);
+        let mut top = if compact && !self.renaming && self.chat.connected && self.chat.reconnecting.is_none() {
+            area.top() + 8.
+        } else {
+            self.chat_header(ui, area) + 14.
+        };
         let has_plan = !self.chat.plan.is_empty();
         if !self.chat.plan.is_empty() {
             let plan_h = 36. + self.chat.plan.len().min(5) as f32 * 21.;
@@ -1490,7 +1547,16 @@ impl App {
             } else {
                 140.
             };
-        let composer = rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h);
+        let compact_reply = compact && self.view == View::Split && self.transport.is_some()
+            && !self.focus_prompt && !self.chat.waiting && self.draft.is_empty()
+            && self.attachments.is_empty() && self.chat.queue.is_empty()
+            && !ui.memory(|m| m.has_focus(Id::unique(("chat_prompt", self.chat.tab_id))))
+            && !Popup::is_any_open(ui.ctx());
+        let composer = if compact_reply {
+            rect(pos2(area.left() + 10., area.bottom() - 50.), area.width() - 20., 40.)
+        } else {
+            rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h)
+        };
         let mut transcript_bottom = composer.top()
             - if slash_menu::draft_slash_token(&self.draft).is_some() {
                 48.
@@ -1540,7 +1606,30 @@ impl App {
             mesh.add_triangle(0, 2, 3);
             ui.painter().add(mesh);
         }
-        self.chat_composer(ui, composer);
+        if compact_reply {
+            ui.painter().hline(area.x_range(), composer.top() - 11., Stroke::new(1., theme::border_subtle()));
+            composer_frame(ui, composer, 8);
+            let edit = composer.shrink2(vec2(12., 6.));
+            let reply = ui.place(
+                edit,
+                TextEdit::singleline(&mut self.draft)
+                    .id(Id::unique(("chat_prompt", self.chat.tab_id)))
+                    .frame(Frame::NONE)
+                    .align(Align2::LEFT_CENTER)
+                    .font(FontId::proportional(14.))
+                    .hint_text("Reply...")
+                    .desired_width(edit.width()),
+            );
+            let center = composer.right_center() - vec2(22., 0.);
+            ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(22.)), 5, theme::tint(10));
+            ui.painter().line_segment([center - vec2(5., 0.), center + vec2(4., 0.)], Stroke::new(1., theme::sub()));
+            art::chevron(ui.painter(), center + vec2(2., 0.), Vec2::X, theme::sub());
+            if reply.gained_focus() {
+                ui.ctx().request_repaint();
+            }
+        } else {
+            self.chat_composer(ui, composer);
+        }
         self.permission_modal(ui);
     }
 

@@ -182,6 +182,9 @@ impl App {
         self.clear_chat();
         self.background.clear();
         self.desktop = Default::default();
+        self.board = Default::default();
+        self.search.clear();
+        self.focus_search = false;
         self.cloud = Default::default();
         self.hub = Default::default();
         self.signing_in = false;
@@ -311,84 +314,55 @@ impl App {
 
     /// Shown whenever no Devin account is signed in.
     pub fn login_screen(&mut self, ui: &mut Ui, area: Rect) {
-        self.art.background(ui, area);
-        ui.painter().rect_filled(
-            area,
-            0,
-            if theme::is_light() {
-                Color32::from_rgba_unmultiplied(238, 245, 247, 70)
-            } else {
-                Color32::from_black_alpha(80)
-            },
-        );
-        let t = motion::appear(ui.ctx(), Id::unique("login_card"), 0.4);
-        let card =
-            Rect::from_center_size(area.center() + vec2(0., (1. - t) * 18.), vec2(400., 348.));
-        let mut card_ui = ui.new_child(UiBuilder::new().id_salt("login_card").max_rect(area));
-        card_ui.multiply_opacity(t);
-        let ui = &mut card_ui;
-        self.art.panel(ui, card, 18);
         let p = ui.painter().clone();
-        let cx = card.center().x;
-        art::devin_logo(&p, pos2(cx - 34., card.top() + 46.), theme::fg());
-        p.text(
-            pos2(cx - 18., card.top() + 46.),
-            Align2::LEFT_CENTER,
-            "Devin",
-            semi(23.),
-            theme::fg(),
-        );
-        p.text(
-            pos2(cx, card.top() + 94.),
-            Align2::CENTER_CENTER,
-            "Sign in to Devin",
-            semi(18.),
-            theme::fg(),
-        );
-        let mut blurb = text::LayoutJob::simple(
-            "Use your Devin account to run local and cloud sessions, see usage and manage your organization.".into(),
-            FontId::proportional(13.),
-            theme::fg2(),
-            card.width() - 64.,
-        );
-        blurb.halign = Align::Center;
-        p.galley(pos2(cx, card.top() + 112.), p.layout_job(blurb), theme::fg2());
+        p.rect_filled(area, 0, theme::bg());
+        let cx = area.center().x;
+        let center = area.center().y;
+        let width = (area.width() - 48.).clamp(200., 350.);
+        let card = Rect::from_center_size(area.center(), vec2(width, 348.));
+        let logo = pos2(cx, center - 141.);
+        let ink = theme::fg();
+        for offset in [-15., 15.] {
+            p.line_segment(
+                [logo + vec2(-13., offset), logo + vec2(13., 0.)],
+                Stroke::new(9., ink),
+            );
+        }
+        for node in [logo + vec2(-13., -15.), logo + vec2(-13., 15.), logo + vec2(13., 0.)] {
+            let vertices = (0..6).map(|i| {
+                node + Vec2::angled(std::f32::consts::TAU * i as f32 / 6. - std::f32::consts::FRAC_PI_2) * 12.7
+            }).collect();
+            p.add(Shape::convex_polygon(vertices, ink, Stroke::NONE));
+        }
+        p.text(pos2(cx, center - 77.), Align2::CENTER_CENTER, "Welcome to Devin", semi(17.), ink);
+        p.text(pos2(cx, center - 55.), Align2::CENTER_CENTER, "Sign in or create an account",
+            FontId::proportional(14.), theme::fg2());
 
         let checking = matches!(self.auth, Auth::Checking(_));
-        let button = Rect::from_center_size(pos2(cx, card.top() + 196.), vec2(280., 38.));
-        let resp = ui
-            .interact(button, ui.scope_id().with("login_button"), Sense::click())
-            .on_hover_cursor(if checking {
-                CursorIcon::Wait
+        for (label, dy, primary) in [("Sign up", -7., true), ("Log in", 41., false)] {
+            let r = Rect::from_center_size(pos2(cx, center + dy), vec2(width, 40.));
+            let fill = if theme::is_light() { Color32::BLACK } else { Color32::WHITE };
+            if primary {
+                p.rect_filled(r, 6, fill);
             } else {
-                CursorIcon::PointingHand
-            });
-        let fill = theme::primary()
-            .lerp_to_gamma(theme::accent(), motion::hover(ui.ctx(), &resp) * 0.25);
-        p.rect_filled(
-            button,
-            19,
-            if checking {
-                theme::sub()
-            } else {
-                fill
-            },
-        );
-        p.text(
-            button.center(),
-            Align2::CENTER_CENTER,
-            "Continue with Devin",
-            semi(14.),
-            theme::on_primary(),
-        );
-        if resp.clicked() && !checking {
-            self.login();
+                p.rect_stroke(r, 6, Stroke::new(1., theme::border()), StrokeKind::Inside);
+            }
+            let response = hit(ui, r, label);
+            let color = if primary { theme::bg() } else { ink };
+            p.text(r.center(), Align2::CENTER_CENTER, label, semi(13.), color);
+            if response.clicked() && !checking {
+                if primary {
+                    cloud::open_url(&format!("{DEVIN_WEB}/signup"));
+                } else {
+                    self.login();
+                }
+            }
         }
 
         // Use the app without a Devin account: the built-in aicore agent and your own model API.
         let own = "Use your own model instead (aicore)";
         let own_w = text_width(ui, own, FontId::proportional(13.));
-        let own_r = Rect::from_center_size(pos2(cx, card.top() + 238.), vec2(own_w + 20., 26.));
+        let own_r = Rect::from_center_size(pos2(cx, center + 94.), vec2(own_w + 20., 26.));
         if hit(ui, own_r, "login_aicore")
             .on_hover_text("Chat and code with any Anthropic or OpenAI-compatible API, no Devin account needed")
             .clicked()
@@ -404,10 +378,10 @@ impl App {
             Align2::CENTER_CENTER,
             own,
             FontId::proportional(13.),
-            theme::accent(),
+            ink,
         );
 
-        let status_y = card.top() + 276.;
+        let status_y = center + 128.;
         match &self.auth {
             Auth::Checking(_) => {
                 let message = if self.signing_in {
@@ -438,20 +412,10 @@ impl App {
             }
             _ => {}
         }
-        let signup = "Create a Devin account";
-        let signup_w = text_width(ui, signup, FontId::proportional(12.5));
-        let signup_r =
-            Rect::from_center_size(pos2(cx, card.bottom() - 30.), vec2(signup_w + 16., 24.));
-        if hit(ui, signup_r, "login_signup").clicked() {
-            cloud::open_url(&format!("{DEVIN_WEB}/signup"));
+        if area.height() > 430. {
+            p.text(pos2(cx, area.bottom() - 62.), Align2::CENTER_CENTER, "Devin Rust",
+                semi(15.), theme::fg2());
         }
-        p.text(
-            signup_r.center(),
-            Align2::CENTER_CENTER,
-            signup,
-            FontId::proportional(12.5),
-            theme::primary(),
-        );
     }
 
     pub fn settings_screen(&mut self, ui: &mut Ui, area: Rect) {
@@ -468,12 +432,12 @@ impl App {
             (SettingsTab::Directory, '\u{e774}', "Cloud settings", "Devin Cloud workspace defaults and links"),
             (SettingsTab::About, '\u{e897}', "About", "Version details, runtime paths, and diagnostics"),
         ];
-        let col_w = (area.width() - 48.).clamp(620., 1040.);
+        let col_w = (area.width() - 48.).min(1040.);
         let shell = Rect::from_min_max(
             pos2(area.center().x - col_w / 2., area.top() + 18.),
             pos2(area.center().x + col_w / 2., area.bottom() - 18.),
         );
-        let nav_w = 218.;
+        let nav_w = 200.;
         let nav_r = Rect::from_min_max(shell.min, pos2(shell.left() + nav_w, shell.max.y));
         let main_r = Rect::from_min_max(pos2(nav_r.right(), shell.top()), shell.max);
 

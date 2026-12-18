@@ -487,7 +487,8 @@ impl App {
         let entries = self.entries();
         let mut choices = vec![
             ("New session", Action::New),
-            ("Sessions", Action::View(View::Sessions)),
+            ("Sessions", Action::View(View::Board)),
+            ("Agents", Action::View(View::Sessions)),
             ("Open folder", Action::Folder),
             (
                 if cfg!(windows) {
@@ -540,6 +541,8 @@ impl App {
             ("Browser and design picker", Action::Hosted("")),
             ("Wiki", Action::Hosted("/wiki")),
             ("Cloud bots and outcomes", Action::Hosted("/bots")),
+            ("Theme: Desktop Light", Action::Theme(theme::ThemeId::DesktopLight)),
+            ("Theme: Desktop Dark", Action::Theme(theme::ThemeId::DesktopDark)),
             ("Theme: Tide (Cognition)", Action::Theme(theme::ThemeId::Tide)),
             ("Theme: Ember", Action::Theme(theme::ThemeId::Ember)),
             ("Theme: Moss", Action::Theme(theme::ThemeId::Moss)),

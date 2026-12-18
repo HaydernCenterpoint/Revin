@@ -25,7 +25,7 @@ impl HomeGrid {
         usage: f32,
     ) -> Self {
         let margin = if available < 544. { 20. } else { 32. };
-        let width = (available - 2. * margin).clamp(0., 800.);
+        let width = (available - 2. * margin).clamp(0., 700.);
         let split = width >= 620. && recent + changes > 0. && activity + month + usage > 0.;
         let work_w = if split { (width - GAP) * 0.55 } else { width };
         let mut work = pos2(0., 0.);
@@ -115,7 +115,9 @@ impl App {
         let org_picker = self.cloud_mode && !self.aicore_mode && self.cloud.snap.orgs.len() > 1;
         let actions_h = if org_picker { 36. } else { 0. };
         let block_h = 52. + comp_h + actions_h + 60. + grid.height;
-        let top_margin = ((area.height() - block_h) * 0.40).max(24.);
+        let top_margin = ((area.height() - comp_h) * 0.5 - 52.)
+            .min(area.height() - block_h - 20.)
+            .max(16.);
         let mut dashboard = child(ui, area, "dashboard");
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -167,7 +169,7 @@ impl App {
             pos2(composer.left() + 30., y),
             Align2::LEFT_CENTER,
             if draft { "Draft" } else { "New session" },
-            semi(26.),
+            semi(20.),
             theme::fg(),
         );
         if composer.width() > 340. {
@@ -248,7 +250,7 @@ impl App {
     }
 
     pub(crate) fn composer_box(&mut self, ui: &mut Ui, c: Rect, flat: bool) {
-        let radius = if flat { 10 } else { 16 };
+        let radius = if flat { 10 } else { 8 };
         composer_frame(ui, c, radius);
         let p = ui.painter().clone();
         let mut text_top = c.top() + 14.;
@@ -698,7 +700,9 @@ impl App {
             let more_r = rect(pos2(r.right() - width - 8., r.top() + 7.), width, 28.);
             if hit(ui, more_r, "recent_more").clicked() {
                 self.search.clear();
+                self.board = Default::default();
                 self.show_panel(rail::SidePanel::Sessions);
+                self.goto_view(View::Board);
             }
             ui.painter().text(
                 more_r.center(),

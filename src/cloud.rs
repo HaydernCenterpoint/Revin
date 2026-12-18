@@ -156,6 +156,10 @@ pub struct CloudSession {
     pub updated_at: String,
     pub done: bool,
     pub acus: f64,
+    pub status: String,
+    pub pull_request: Option<String>,
+    pub space: String,
+    pub unread: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -447,8 +451,9 @@ pub fn parse_user_status(v: &Value, billing: &mut CloudBilling) {
 }
 
 pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
-    let mut out = Vec::new();
-    let mut push_arr = |arr: &Value, is_done: bool| {
+    let mut out: Vec<CloudSession> = Vec::new();
+    let mut indices = std::collections::HashMap::<String, usize>::new();
+    let mut push_arr = |arr: &Value, is_done: bool, space: &str| {
         let Some(list) = arr.as_array() else {
             return;
         };
@@ -460,6 +465,14 @@ pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
             else {
                 continue;
             };
+            // Virtual sections and folders can contain the same session.
+            if let Some(&index) = indices.get(id) {
+                if !space.is_empty() {
+                    out[index].space = space.to_owned();
+                }
+                continue;
+            }
+            indices.insert(id.to_owned(), out.len());
             let title = item["title"]
                 .as_str()
                 .filter(|t| !t.trim().is_empty())
@@ -471,27 +484,47 @@ pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
                 .as_f64()
                 .or_else(|| item["acus"].as_f64())
                 .unwrap_or(0.0);
-            if !out.iter().any(|s: &CloudSession| s.id == id) {
-                out.push(CloudSession {
-                    id: id.to_string(),
-                    title,
-                    updated_at: updated,
-                    done: is_done,
-                    acus,
-                });
-            }
+            out.push(CloudSession {
+                id: id.to_string(),
+                title,
+                updated_at: updated,
+                done: is_done,
+                status: item["status_enum"].as_str().unwrap_or_default().to_owned(),
+                space: space.to_owned(),
+                unread: item["is_unread"].as_bool().unwrap_or_default(),
+                pull_request: item["pull_requests"].as_array().and_then(|prs| {
+                    if prs.is_empty() {
+                        return Some("No PR".into());
+                    }
+                    let pr = &prs[0];
+                    if pr["merged_at"].as_str().is_some_and(|date| !date.is_empty()) {
+                        return Some("Merged".into());
+                    }
+                    match pr["state"].as_str()?.to_ascii_lowercase().as_str() {
+                        "open" => Some("Open".into()),
+                        "merged" => Some("Merged".into()),
+                        "closed" => Some("Closed".into()),
+                        _ => None,
+                    }
+                }),
+                acus,
+            });
         }
     };
 
     if let Some(vs) = v["virtual_sections"].as_array() {
         for sec in vs {
             let is_done = sec["key"].as_str() == Some("done");
-            push_arr(&sec["sessions"], is_done);
+            push_arr(&sec["sessions"], is_done, "");
         }
     }
     if let Some(folders) = v["folders"].as_array() {
         for f in folders {
-            push_arr(&f["sessions"], f["archived"].as_bool().unwrap_or(false));
+            push_arr(
+                &f["sessions"],
+                f["archived"].as_bool().unwrap_or(false),
+                f["name"].as_str().unwrap_or_default(),
+            );
         }
     }
     out
@@ -934,6 +967,26 @@ mod tests {
     }
 
     #[test]
+    fn folders_enrich_sessions_without_losing_status_or_unread_state() {
+        let sessions = parse_cloud_sessions(&json!({
+            "virtual_sections": [{"key":"done", "sessions":[
+                {"id":"one", "title":"Original", "is_unread":true,
+                 "pull_requests":[{"state":"closed","merged_at":"2026-10-10"}]}
+            ]}],
+            "folders":[{"name":"Team", "sessions":[
+                {"id":"one"}, {"id":"two","pull_requests":[]}, {"id":"three"}
+            ]}]
+        }));
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(sessions[0].title, "Original");
+        assert!(sessions[0].done && sessions[0].unread);
+        assert_eq!(sessions[0].space, "Team");
+        assert_eq!(sessions[0].pull_request.as_deref(), Some("Merged"));
+        assert_eq!(sessions[1].pull_request.as_deref(), Some("No PR"));
+        assert!(sessions[2].pull_request.is_none());
+    }
+
+    #[test]
     fn parses_cloud_sessions_and_prs() {
         let sf = json!({
             "folders": [],
@@ -945,6 +998,8 @@ mod tests {
         let sessions = parse_cloud_sessions(&sf);
         assert_eq!(sessions.len(), 2);
         assert!(!sessions[0].done);
+        assert_eq!(sessions[0].status, "running");
+        assert_eq!(sessions[0].pull_request, None);
         assert!(sessions[1].done);
 
         let prs_json = json!({

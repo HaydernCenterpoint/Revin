@@ -163,6 +163,7 @@ impl TerminalPane {
 #[derive(Default)]
 pub struct Editor {
     find: FindBar,
+    pub split_explorer: bool,
     tabs: Vec<Tab>,
     active: usize,
     tree: HashMap<PathBuf, Vec<(PathBuf, bool)>>,
@@ -690,21 +691,38 @@ impl App {
     }
 
     pub fn workspace(&mut self, ui: &mut Ui, mut area: Rect) {
-        ui.painter().rect_filled(area, 0, theme::bg());
-        if self.sidebar {
+        let split = self.view == View::Split && self.compact_chat(ui);
+        let paper = if split && theme::is_light() { theme::surface() } else { theme::bg() };
+        ui.painter().rect_filled(area, 0, paper);
+        let show_explorer = if split {
+            self.editor.split_explorer || (self.editor.tabs.is_empty() && self.editor.diff_view.is_none())
+        } else {
+            self.sidebar
+        };
+        if show_explorer {
             self.explorer(ui, rect(area.min, 248., area.height()));
             area.min.x += 248.;
         }
         let p = ui.painter().clone();
-        let bar = rect(area.min, area.width(), 44.);
-        let status = Rect::from_min_max(pos2(area.left(), area.bottom() - 28.), area.max);
+        let compact_tabs = split && self.editor.diff_view.is_none() && !self.editor.tabs.is_empty();
+        let bar = rect(area.min, area.width(), if compact_tabs { 35. } else { 44. });
         let rule = Stroke::new(1., theme::tint(10));
+        let (status, body_r) = if compact_tabs {
+            p.rect_filled(bar, 0, theme::chrome());
+            let path = rect(bar.left_bottom(), area.width(), 26.);
+            p.line_segment([path.left_bottom(), path.right_bottom()], rule);
+            let body = Rect::from_min_max(path.left_bottom() + vec2(8., 4.), area.max - vec2(8., 4.));
+            (path, body)
+        } else {
+            let status = Rect::from_min_max(pos2(area.left(), area.bottom() - 28.), area.max);
+            p.line_segment([status.left_top(), status.right_top()], rule);
+            let body = Rect::from_min_max(
+                pos2(area.left() + 8., bar.bottom() + 6.),
+                pos2(area.right() - 8., status.top() - 4.),
+            );
+            (status, body)
+        };
         p.line_segment([bar.left_bottom(), bar.right_bottom()], rule);
-        p.line_segment([status.left_top(), status.right_top()], rule);
-        let body_r = Rect::from_min_max(
-            pos2(area.left() + 8., bar.bottom() + 6.),
-            pos2(area.right() - 8., status.top() - 4.),
-        );
 
         if let Some((rel, diff_text)) = self.editor.diff_view.clone() {
             centered_label(
@@ -769,7 +787,7 @@ impl App {
                 semi(18.),
                 theme::fg(),
             );
-            let hint = if self.sidebar {
+            let hint = if show_explorer {
                 "Select a file in the sidebar"
             } else {
                 "Show the sidebar to select a file"
@@ -792,13 +810,14 @@ impl App {
             return;
         }
 
-        // Tabs as pills, with the save button on the right.
-        let save_r = rect(pos2(bar.right() - 94., bar.top() + 8.), 84., 28.);
+        let save_r = rect(pos2(bar.right() - 122., bar.center().y - 14.), 112., 28.);
+        let tab_height = if compact_tabs { bar.height() } else { 30. };
+        let tab_start = if compact_tabs { bar.min } else { bar.min + vec2(8., 7.) };
         let mut strip = child(
             ui,
             Rect::from_min_max(
-                pos2(bar.left() + 8., bar.top() + 7.),
-                pos2(save_r.left() - 8., bar.bottom() - 6.),
+                tab_start,
+                pos2(save_r.left() - 8., tab_start.y + tab_height),
             ),
             "tabs",
         );
@@ -806,6 +825,9 @@ impl App {
         let mut close = None;
         ScrollArea::horizontal().show(&mut strip, |ui| {
             ui.horizontal(|ui| {
+                if compact_tabs {
+                    ui.spacing_mut().item_spacing.x = 0.;
+                }
                 for (i, tab) in self.editor.tabs.iter().enumerate() {
                     let name = tab
                         .path
@@ -814,9 +836,21 @@ impl App {
                         .to_string_lossy()
                         .to_string();
                     let w = text_width(ui, &name, FontId::proportional(13.)) + 46.;
-                    let (r, resp) = ui.allocate_exact_size(vec2(w, 30.), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, tab_height), Sense::click());
                     let active = i == self.editor.active;
-                    selection_fill(ui, r, &resp, active);
+                    if compact_tabs {
+                        let p = ui.painter();
+                        if active {
+                            p.rect_filled(r, 0, paper);
+                            p.hline(r.x_range(), r.top() + 0.5, Stroke::new(1., theme::primary()));
+                        } else if resp.hovered() {
+                            p.rect_filled(r, 0, theme::tint(10));
+                        }
+                        p.vline(r.right(), r.y_range(), rule);
+                        focus_outline(p, r, 0, &resp);
+                    } else {
+                        selection_fill(ui, r, &resp, active);
+                    }
                     ui.painter().text(
                         pos2(r.left() + 12., r.center().y),
                         Align2::LEFT_CENTER,
@@ -919,7 +953,7 @@ impl App {
                     ui.label(
                         RichText::new(lines)
                             .font(font.clone())
-                            .color(Color32::from_gray(88)),
+                            .color(if compact_tabs { theme::sub() } else { Color32::from_gray(88) }),
                     );
                     ui.add_space(6.);
                 }
@@ -969,7 +1003,8 @@ impl App {
             ui.ctx().request_repaint();
             return;
         }
-        let path_text = tab.path.display().to_string();
+        let path = if compact_tabs { tab.path.strip_prefix(&self.folder).unwrap_or(&tab.path) } else { &tab.path };
+        let path_text = path.display().to_string();
         let dirty = tab.dirty();
         text_fit(
             ui,
@@ -977,10 +1012,10 @@ impl App {
             &path_text,
             12.,
             theme::sub(),
-            status.width() - 260.,
+            status.width() - if compact_tabs { 28. } else { 260. },
         );
         let mut x = status.right() - 14.;
-        if self.git.info.is_repo {
+        if !compact_tabs && self.git.info.is_repo {
             let branch_w = text_width(ui, &self.git.info.branch, FontId::proportional(12.));
             p.text(
                 pos2(x, status.center().y),
@@ -992,7 +1027,7 @@ impl App {
             art::branch_icon(&p, pos2(x - branch_w - 12., status.center().y), theme::sub());
             x -= branch_w + 30.;
         }
-        if dirty {
+        if !compact_tabs && dirty {
             p.text(
                 pos2(x, status.center().y),
                 Align2::RIGHT_CENTER,
