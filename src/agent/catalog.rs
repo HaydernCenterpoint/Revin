@@ -156,20 +156,11 @@ pub fn parse_models_list(raw: &str) -> Vec<ModelEntry> {
     out
 }
 
+#[derive(Default)]
 pub struct ModelCatalog {
     pub models: Vec<ModelEntry>,
     pub loading: bool,
     rx: Option<Receiver<Vec<ModelEntry>>>,
-}
-
-impl Default for ModelCatalog {
-    fn default() -> Self {
-        Self {
-            models: Vec::new(),
-            loading: false,
-            rx: None,
-        }
-    }
 }
 
 impl ModelCatalog {

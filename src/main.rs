@@ -496,8 +496,8 @@ impl App {
             self.prefs.aicore.effective_mode().id().to_string()
         } else if !self.prefs.mode.is_empty() {
             self.prefs.mode.clone()
-        } else if !self.hub.default_mode.is_empty() {
-            self.hub.default_mode.clone()
+        } else if !self.hub.config.mode.current.is_empty() {
+            self.hub.config.mode.current.clone()
         } else {
             "accept-edits".into()
         }
@@ -509,7 +509,7 @@ impl App {
         } else if !self.prefs.model.is_empty() {
             self.prefs.model.clone()
         } else {
-            self.hub.default_model.clone()
+            self.hub.config.model.current.clone()
         }
     }
 
@@ -517,15 +517,15 @@ impl App {
         if !self.prefs.thought_level.is_empty() {
             self.prefs.thought_level.clone()
         } else {
-            self.hub.default_thought.clone()
+            self.hub.config.thought.current.clone()
         }
     }
 
     pub fn speed_for(&self) -> String {
         if !self.prefs.speed.is_empty() {
             self.prefs.speed.clone()
-        } else if !self.hub.default_speed.is_empty() {
-            self.hub.default_speed.clone()
+        } else if !self.hub.config.speed.current.is_empty() {
+            self.hub.config.speed.current.clone()
         } else {
             "standard".into()
         }

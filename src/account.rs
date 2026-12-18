@@ -1002,8 +1002,8 @@ impl App {
             }
         }
 
-        let modes = self.hub.modes.clone();
-        let models = &self.hub.acp_models;
+        let modes = self.hub.config.mode.choices.clone();
+        let models = &self.hub.config.model.choices;
         let mut changed = false;
         section(ui, "Defaults for new sessions", |ui| {
             Grid::new("harness_defaults")

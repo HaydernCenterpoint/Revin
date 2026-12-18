@@ -1,5 +1,7 @@
 use super::{
-    ConfigChoice, SlashCommand, Transport, config::parse_config_options, devin_cmd, init_request,
+    ConfigChoice, SlashCommand, Transport,
+    config::{SessionConfig, Setting},
+    devin_cmd, init_request,
 };
 use eframe::egui::Context;
 use serde_json::{Value, json};
@@ -114,14 +116,7 @@ pub struct Hub {
     pub loading: bool,
     pub agent_version: String,
     pub sessions: Vec<RemoteSession>,
-    pub modes: Vec<ConfigChoice>,
-    pub acp_models: Vec<ConfigChoice>,
-    pub thought_levels: Vec<ConfigChoice>,
-    pub speeds: Vec<ConfigChoice>,
-    pub default_mode: String,
-    pub default_model: String,
-    pub default_thought: String,
-    pub default_speed: String,
+    pub config: SessionConfig,
     pub mcp_servers: Vec<McpServer>,
     pub rules: Vec<RuleItem>,
     pub skills: Vec<SkillItem>,
@@ -144,45 +139,44 @@ impl Default for Hub {
             loading: false,
             agent_version: String::new(),
             sessions: Vec::new(),
-            modes: vec![
-                ConfigChoice {
-                    value: "accept-edits".into(),
-                    name: "Code".into(),
-                    description: "Write and edit code".into(),
-                    icon: "code".into(),
+            config: SessionConfig {
+                mode: Setting {
+                    current: "accept-edits".into(),
+                    choices: vec![
+                        ConfigChoice {
+                            value: "accept-edits".into(),
+                            name: "Code".into(),
+                            description: "Write and edit code".into(),
+                            icon: "code".into(),
+                        },
+                        ConfigChoice {
+                            value: "smart".into(),
+                            name: "Smart".into(),
+                            description: "Auto-approve safe actions".into(),
+                            icon: "sparkles".into(),
+                        },
+                        ConfigChoice {
+                            value: "ask".into(),
+                            name: "Ask".into(),
+                            description: "Answer questions without code changes".into(),
+                            icon: "message-circle".into(),
+                        },
+                        ConfigChoice {
+                            value: "plan".into(),
+                            name: "Plan".into(),
+                            description: "Plan changes before implementing".into(),
+                            icon: "file-text".into(),
+                        },
+                        ConfigChoice {
+                            value: "bypass".into(),
+                            name: "Bypass Permissions".into(),
+                            description: "Auto-approve all tool calls".into(),
+                            icon: "shield-off".into(),
+                        },
+                    ],
                 },
-                ConfigChoice {
-                    value: "smart".into(),
-                    name: "Smart".into(),
-                    description: "Auto-approve safe actions".into(),
-                    icon: "sparkles".into(),
-                },
-                ConfigChoice {
-                    value: "ask".into(),
-                    name: "Ask".into(),
-                    description: "Answer questions without code changes".into(),
-                    icon: "message-circle".into(),
-                },
-                ConfigChoice {
-                    value: "plan".into(),
-                    name: "Plan".into(),
-                    description: "Plan changes before implementing".into(),
-                    icon: "file-text".into(),
-                },
-                ConfigChoice {
-                    value: "bypass".into(),
-                    name: "Bypass Permissions".into(),
-                    description: "Auto-approve all tool calls".into(),
-                    icon: "shield-off".into(),
-                },
-            ],
-            acp_models: Vec::new(),
-            thought_levels: Vec::new(),
-            speeds: Vec::new(),
-            default_mode: "accept-edits".into(),
-            default_model: String::new(),
-            default_thought: String::new(),
-            default_speed: String::new(),
+                ..Default::default()
+            },
             mcp_servers: Vec::new(),
             rules: Vec::new(),
             skills: Vec::new(),
@@ -391,33 +385,7 @@ impl Hub {
                 self.sessions = parse_session_list(res);
                 self.loading = false;
             }
-            HubReq::Config => {
-                let cfg = parse_config_options(&res["configOptions"]);
-                if !cfg.modes.is_empty() {
-                    self.modes = cfg.modes;
-                }
-                if !cfg.models.is_empty() {
-                    self.acp_models = cfg.models;
-                }
-                if !cfg.thoughts.is_empty() {
-                    self.thought_levels = cfg.thoughts;
-                }
-                if !cfg.speeds.is_empty() {
-                    self.speeds = cfg.speeds;
-                }
-                if let Some(m) = cfg.cur_mode {
-                    self.default_mode = m;
-                }
-                if let Some(m) = cfg.cur_model {
-                    self.default_model = m;
-                }
-                if let Some(t) = cfg.cur_thought {
-                    self.default_thought = t;
-                }
-                if let Some(s) = cfg.cur_speed {
-                    self.default_speed = s;
-                }
-            }
+            HubReq::Config => self.config.update(&res["configOptions"]),
             HubReq::Mcp => {
                 if let Some(arr) = res["servers"].as_array() {
                     self.mcp_servers = arr
@@ -519,13 +487,13 @@ mod tests {
         let deadline = Instant::now() + std::time::Duration::from_secs(12);
         while Instant::now() < deadline {
             hub.poll();
-            if hub.ready && !hub.loading && !hub.modes.is_empty() {
+            if hub.ready && !hub.loading && !hub.config.mode.choices.is_empty() {
                 break;
             }
             thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(hub.ready, "Hub did not initialize: {}", hub.last_error);
-        assert!(!hub.modes.is_empty(), "No modes returned");
+        assert!(!hub.config.mode.choices.is_empty(), "No modes returned");
         assert!(!hub.sessions.is_empty(), "No real sessions returned");
     }
 }

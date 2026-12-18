@@ -65,7 +65,7 @@ fn handshake_and_failed_prompt_keep_session_alive() {
     drive(&t, &mut chat, &folder, true, |c| c.connected && !c.waiting);
     assert!(chat.id.is_some());
     assert_eq!(
-        chat.config_modes.len(),
+        chat.config.mode.choices.len(),
         4,
         "aicore advertises its permission modes"
     );
@@ -77,7 +77,7 @@ fn handshake_and_failed_prompt_keep_session_alive() {
     // Still connected: a mode change round-trips through set_config_option.
     t.send(chat.set_config("mode", "read-only").unwrap());
     drive(&t, &mut chat, &folder, true, |c| {
-        c.current_mode == "read-only"
+        c.config.mode.current == "read-only"
     });
     let _ = std::fs::remove_dir_all(&folder);
 }

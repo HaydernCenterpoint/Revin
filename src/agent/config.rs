@@ -8,78 +8,134 @@ pub struct ConfigChoice {
     pub icon: String,
 }
 
-#[derive(Default, Clone, Debug)]
-pub struct ParsedConfig {
-    pub modes: Vec<ConfigChoice>,
-    pub models: Vec<ConfigChoice>,
-    pub thoughts: Vec<ConfigChoice>,
-    pub speeds: Vec<ConfigChoice>,
-    pub cur_mode: Option<String>,
-    pub cur_model: Option<String>,
-    pub cur_thought: Option<String>,
-    pub cur_speed: Option<String>,
+impl ConfigChoice {
+    fn parse(item: &Value) -> Option<Self> {
+        let value = item["value"].as_str()?;
+        Some(Self {
+            value: value.into(),
+            name: item["name"].as_str().unwrap_or(value).into(),
+            description: item["description"].as_str().unwrap_or_default().into(),
+            icon: item["_meta"]["cognition.ai/icon"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+        })
+    }
 }
 
-pub fn parse_config_options(options: &Value) -> ParsedConfig {
-    let mut out = ParsedConfig::default();
-    let Some(arr) = options.as_array() else {
-        return out;
-    };
-    for opt in arr {
-        let id = opt["id"].as_str().unwrap_or_default();
-        let cur = opt["currentValue"].as_str().map(ToOwned::to_owned);
-        let mut flat = Vec::new();
-        if let Some(items) = opt["options"].as_array() {
-            for item in items {
-                if let Some(group_items) = item["options"].as_array() {
-                    for g in group_items {
-                        if let Some(v) = g["value"].as_str() {
-                            flat.push(ConfigChoice {
-                                value: v.to_string(),
-                                name: g["name"].as_str().unwrap_or(v).to_string(),
-                                description: g["description"]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_string(),
-                                icon: g["_meta"]["cognition.ai/icon"]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_string(),
-                            });
-                        }
-                    }
-                } else if let Some(v) = item["value"].as_str() {
-                    flat.push(ConfigChoice {
-                        value: v.to_string(),
-                        name: item["name"].as_str().unwrap_or(v).to_string(),
-                        description: item["description"].as_str().unwrap_or_default().to_string(),
-                        icon: item["_meta"]["cognition.ai/icon"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string(),
-                    });
-                }
-            }
+#[derive(Default)]
+pub struct Setting {
+    pub current: String,
+    pub choices: Vec<ConfigChoice>,
+}
+
+impl Setting {
+    fn update(&mut self, option: &Value) {
+        if let Some(value) = option["currentValue"].as_str() {
+            self.current = value.into();
         }
-        match id {
-            "mode" => {
-                out.modes = flat;
-                out.cur_mode = cur;
-            }
-            "model" => {
-                out.models = flat;
-                out.cur_model = cur;
-            }
-            "thought_level" => {
-                out.thoughts = flat;
-                out.cur_thought = cur;
-            }
-            "speed" => {
-                out.speeds = flat;
-                out.cur_speed = cur;
-            }
-            _ => {}
+        let Some(items) = option["options"].as_array() else {
+            return;
+        };
+        // ACP allows both individual choices and named groups in the same list.
+        let choices: Vec<_> = items
+            .iter()
+            .flat_map(|item| {
+                item["options"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| std::slice::from_ref(item))
+            })
+            .filter_map(ConfigChoice::parse)
+            .collect();
+        if !choices.is_empty() {
+            self.choices = choices;
         }
     }
-    out
+
+    pub(super) fn offers(&self, value: &str) -> bool {
+        self.choices.iter().any(|choice| choice.value == value)
+    }
+
+    pub(super) fn change(&self, desired: &str) -> Option<String> {
+        (!desired.is_empty() && desired != self.current).then(|| desired.to_owned())
+    }
+
+    pub(super) fn speed_change(&self, desired: &str) -> Option<String> {
+        if desired == self.current {
+            return None;
+        }
+        if self.choices.is_empty() || self.offers(desired) {
+            return self.change(desired);
+        }
+        match desired {
+            "fast" if self.offers("ultrafast") => self.change("ultrafast"),
+            "ultrafast" if self.offers("fast") => self.change("fast"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct SessionConfig {
+    pub mode: Setting,
+    pub model: Setting,
+    pub thought: Setting,
+    pub speed: Setting,
+}
+
+impl SessionConfig {
+    pub(super) fn setting_mut(&mut self, id: &str) -> Option<&mut Setting> {
+        match id {
+            "mode" => Some(&mut self.mode),
+            "model" => Some(&mut self.model),
+            "thought_level" => Some(&mut self.thought),
+            "speed" => Some(&mut self.speed),
+            _ => None,
+        }
+    }
+
+    pub(super) fn update(&mut self, options: &Value) {
+        let Some(options) = options.as_array() else {
+            return;
+        };
+        for id in ["mode", "model", "thought_level", "speed"] {
+            if let Some(option) = options.iter().rev().find(|option| option["id"] == id)
+                && let Some(setting) = self.setting_mut(id)
+            {
+                setting.update(option);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn partial_updates_keep_choices_and_flatten_mixed_groups() {
+        let mut config = SessionConfig::default();
+        config.update(&json!([{
+            "id":"model", "currentValue":"first", "options":[
+                {"value":"first"},
+                {"options":[{"name":"invalid"}, {"value":"second", "name":"Second",
+                    "description":"Grouped", "_meta":{"cognition.ai/icon":"star"}}]}
+            ]
+        }]));
+        config.update(&json!([
+            {"id":"model","currentValue":"second","options":[]},
+            {"id":"speed","currentValue":"fast"},
+            {"id":"unknown","currentValue":"ignored"}
+        ]));
+        assert_eq!(config.model.current, "second");
+        assert_eq!(config.model.choices.len(), 2);
+        assert_eq!(config.model.choices[0].name, "first");
+        let grouped = &config.model.choices[1];
+        assert_eq!(grouped.name, "Second");
+        assert_eq!(grouped.description, "Grouped");
+        assert_eq!(grouped.icon, "star");
+        assert_eq!(config.speed.current, "fast");
+    }
 }

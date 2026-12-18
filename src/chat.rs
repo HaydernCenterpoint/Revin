@@ -673,10 +673,10 @@ impl App {
             let place = if let Some(remote) = &self.chat.remote {
                 remote.display()
             } else if self.chat.is_aicore {
-                let model = if self.chat.current_model.is_empty() {
+                let model = if self.chat.config.model.current.is_empty() {
                     self.chat.desired_model.clone()
                 } else {
-                    self.chat.current_model.clone()
+                    self.chat.config.model.current.clone()
                 };
                 format!("aicore · {model} · {}", self.folder.display())
             } else {
@@ -1194,17 +1194,17 @@ impl App {
         art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., theme::fg2(), &slash);
         self.slash_menu(&slash);
 
-        let modes = if self.chat.is_aicore && self.chat.config_modes.is_empty() {
+        let modes = if self.chat.is_aicore && self.chat.config.mode.choices.is_empty() {
             byom::AicorePrefs::mode_choices()
-        } else if self.chat.config_modes.is_empty() {
-            self.hub.modes.clone()
+        } else if self.chat.config.mode.choices.is_empty() {
+            self.hub.config.mode.choices.clone()
         } else {
-            self.chat.config_modes.clone()
+            self.chat.config.mode.choices.clone()
         };
-        let cur_mode = if self.chat.current_mode.is_empty() {
+        let cur_mode = if self.chat.config.mode.current.is_empty() {
             self.mode_for(self.chat.is_aicore)
         } else {
-            self.chat.current_mode.clone()
+            self.chat.config.mode.current.clone()
         };
         let active_mode = modes
             .iter()
@@ -1360,35 +1360,35 @@ impl App {
 
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
 
-        let models = if self.chat.config_models.is_empty() && !self.chat.is_aicore {
-            &self.hub.acp_models
+        let models = if self.chat.config.model.choices.is_empty() && !self.chat.is_aicore {
+            &self.hub.config.model.choices
         } else {
-            &self.chat.config_models
+            &self.chat.config.model.choices
         };
-        let cur_model = if self.chat.current_model.is_empty() {
+        let cur_model = if self.chat.config.model.current.is_empty() {
             self.model_for(self.chat.is_aicore)
         } else {
-            self.chat.current_model.clone()
+            self.chat.config.model.current.clone()
         };
-        let cur_thought = if self.chat.current_thought.is_empty() {
+        let cur_thought = if self.chat.config.thought.current.is_empty() {
             self.thought_for()
         } else {
-            self.chat.current_thought.clone()
+            self.chat.config.thought.current.clone()
         };
-        let cur_speed = if self.chat.current_speed.is_empty() {
+        let cur_speed = if self.chat.config.speed.current.is_empty() {
             self.speed_for()
         } else {
-            self.chat.current_speed.clone()
+            self.chat.config.speed.current.clone()
         };
-        let live_thoughts = if self.chat.config_thoughts.is_empty() {
-            &self.hub.thought_levels
+        let live_thoughts = if self.chat.config.thought.choices.is_empty() {
+            &self.hub.config.thought.choices
         } else {
-            &self.chat.config_thoughts
+            &self.chat.config.thought.choices
         };
-        let live_speeds = if self.chat.config_speeds.is_empty() {
-            &self.hub.speeds
+        let live_speeds = if self.chat.config.speed.choices.is_empty() {
+            &self.hub.config.speed.choices
         } else {
-            &self.chat.config_speeds
+            &self.chat.config.speed.choices
         };
         let model_name = model_picker::button_label(
             models,

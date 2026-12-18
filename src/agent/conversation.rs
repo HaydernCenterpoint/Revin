@@ -1,4 +1,4 @@
-use super::config::{ConfigChoice, ParsedConfig, parse_config_options};
+use super::config::SessionConfig;
 use serde_json::{Value, json};
 use std::{io, path::Path};
 
@@ -127,14 +127,7 @@ pub struct Chat {
     pub desired_model: String,
     pub desired_thought: String,
     pub desired_speed: String,
-    pub current_mode: String,
-    pub current_model: String,
-    pub current_thought: String,
-    pub current_speed: String,
-    pub config_modes: Vec<ConfigChoice>,
-    pub config_models: Vec<ConfigChoice>,
-    pub config_thoughts: Vec<ConfigChoice>,
-    pub config_speeds: Vec<ConfigChoice>,
+    pub config: SessionConfig,
     pub stopped: bool,
     next_prompt_id: u64,
     active_prompt_id: Option<u64>,
@@ -286,14 +279,8 @@ impl Chat {
         let sid = self.id.as_ref()?;
         let id = self.next_prompt_id.max(100);
         self.next_prompt_id = id + 1;
-        if config_id == "mode" {
-            self.current_mode = value.to_string();
-        } else if config_id == "model" {
-            self.current_model = value.to_string();
-        } else if config_id == "thought_level" {
-            self.current_thought = value.to_string();
-        } else if config_id == "speed" {
-            self.current_speed = value.to_string();
+        if let Some(setting) = self.config.setting_mut(config_id) {
+            setting.current = value.into();
         }
         Some(json!({
             "id": id,
@@ -306,31 +293,86 @@ impl Chat {
         }))
     }
 
-    fn apply_config(&mut self, cfg: ParsedConfig) {
-        if !cfg.modes.is_empty() {
-            self.config_modes = cfg.modes;
+    fn session_request(&mut self, folder: &Path) -> Value {
+        if self.reconnecting.is_some() && self.id.is_some() {
+            // Server replays session transcript on session/load; clear to prevent duplicate rows.
+            self.items.clear();
+            self.transcript_layout = Default::default();
         }
-        if !cfg.models.is_empty() {
-            self.config_models = cfg.models;
+        let cwd_val = if self.is_cloud {
+            json!("/")
+        } else if let Some(remote) = &self.remote {
+            json!(remote.cwd)
+        } else {
+            json!(folder)
+        };
+        let mut params = json!({
+            "cwd": cwd_val,
+            "additionalDirectories": [],
+            "mcpServers": self.servers
+        });
+        let method = if let Some(id) = &self.id {
+            params["sessionId"] = json!(id);
+            "session/load"
+        } else {
+            "session/new"
+        };
+        json!({ "id": 2, "method": method, "params": params })
+    }
+
+    fn session_ready(&mut self, res: &Value) -> io::Result<Vec<Value>> {
+        if self.id.is_none() {
+            let sid = res["sessionId"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("Missing session ID"))?
+                .to_string();
+            if self.is_cloud {
+                self.web_url = format!("https://app.devin.ai/sessions/{sid}");
+            }
+            self.id = Some(sid);
         }
-        if !cfg.thoughts.is_empty() {
-            self.config_thoughts = cfg.thoughts;
+        if let Some(m) = res["modes"]["currentModeId"].as_str() {
+            self.config.mode.current = m.to_string();
         }
-        if !cfg.speeds.is_empty() {
-            self.config_speeds = cfg.speeds;
+        self.config.update(&res["configOptions"]);
+        self.connected = true;
+        self.reconnecting = None;
+
+        let mut replies = self.initial_settings();
+        if !self.pending.is_empty() {
+            let prompt = std::mem::take(&mut self.pending);
+            let atts = std::mem::take(&mut self.pending_attachments);
+            replies.push(self.prompt(prompt, &atts));
+        } else {
+            self.waiting = false;
         }
-        if let Some(m) = cfg.cur_mode {
-            self.current_mode = m;
+        Ok(replies)
+    }
+
+    fn initial_settings(&mut self) -> Vec<Value> {
+        let config = &self.config;
+        let mut changes = Vec::new();
+        if let Some(mode) = config.mode.change(&self.desired_mode) {
+            changes.push(("mode", mode));
         }
-        if let Some(m) = cfg.cur_model {
-            self.current_model = m;
+        // Models require an advertised choice. Older agents may omit thought and speed choices.
+        if config.model.offers(&self.desired_model)
+            && let Some(model) = config.model.change(&self.desired_model)
+        {
+            changes.push(("model", model));
         }
-        if let Some(t) = cfg.cur_thought {
-            self.current_thought = t;
+        if (config.thought.choices.is_empty() || config.thought.offers(&self.desired_thought))
+            && let Some(thought) = config.thought.change(&self.desired_thought)
+        {
+            changes.push(("thought_level", thought));
         }
-        if let Some(s) = cfg.cur_speed {
-            self.current_speed = s;
+        if let Some(speed) = config.speed.speed_change(&self.desired_speed) {
+            changes.push(("speed", speed));
         }
+        changes
+            .into_iter()
+            .filter_map(|(id, value)| self.set_config(id, &value))
+            .collect()
     }
 
     pub fn handle(&mut self, msg: Value, folder: &Path) -> io::Result<Vec<Value>> {
@@ -394,118 +436,8 @@ impl Chat {
             return Ok(vec![]);
         };
         match rid {
-            1 => {
-                if self.reconnecting.is_some() && self.id.is_some() {
-                    // Server replays session transcript on session/load; clear to prevent duplicate rows.
-                    self.items.clear();
-                    self.transcript_layout = Default::default();
-                }
-                let cwd_val = if self.is_cloud {
-                    json!("/")
-                } else if let Some(remote) = &self.remote {
-                    json!(remote.cwd)
-                } else {
-                    json!(folder)
-                };
-                let mut params = json!({
-                    "cwd": cwd_val,
-                    "additionalDirectories": [],
-                    "mcpServers": self.servers
-                });
-                let method = if let Some(id) = &self.id {
-                    params["sessionId"] = json!(id);
-                    "session/load"
-                } else {
-                    "session/new"
-                };
-                return Ok(vec![json!({ "id": 2, "method": method, "params": params })]);
-            }
-            2 => {
-                let res = &msg["result"];
-                if self.id.is_none() {
-                    let sid = res["sessionId"]
-                        .as_str()
-                        .ok_or_else(|| io::Error::other("Missing session ID"))?
-                        .to_string();
-                    if self.is_cloud {
-                        self.web_url = format!("https://app.devin.ai/sessions/{sid}");
-                    }
-                    self.id = Some(sid);
-                }
-                if let Some(m) = res["modes"]["currentModeId"].as_str() {
-                    self.current_mode = m.to_string();
-                }
-                self.apply_config(parse_config_options(&res["configOptions"]));
-                self.connected = true;
-                self.reconnecting = None;
-
-                let mut replies = Vec::new();
-                if !self.desired_mode.is_empty() && self.desired_mode != self.current_mode {
-                    let dm = self.desired_mode.clone();
-                    if let Some(req) = self.set_config("mode", &dm) {
-                        replies.push(req);
-                    }
-                }
-                if !self.desired_model.is_empty()
-                    && self.desired_model != self.current_model
-                    && self
-                        .config_models
-                        .iter()
-                        .any(|m| m.value == self.desired_model)
-                {
-                    let dm = self.desired_model.clone();
-                    if let Some(req) = self.set_config("model", &dm) {
-                        replies.push(req);
-                    }
-                }
-                if !self.desired_thought.is_empty()
-                    && self.desired_thought != self.current_thought
-                    && (self.config_thoughts.is_empty()
-                        || self
-                            .config_thoughts
-                            .iter()
-                            .any(|t| t.value == self.desired_thought))
-                {
-                    let dt = self.desired_thought.clone();
-                    if let Some(req) = self.set_config("thought_level", &dt) {
-                        replies.push(req);
-                    }
-                }
-                if !self.desired_speed.is_empty() && self.desired_speed != self.current_speed {
-                    let target = if self.config_speeds.is_empty()
-                        || self
-                            .config_speeds
-                            .iter()
-                            .any(|s| s.value == self.desired_speed)
-                    {
-                        Some(self.desired_speed.clone())
-                    } else if self.desired_speed == "ultrafast"
-                        && self.config_speeds.iter().any(|s| s.value == "fast")
-                    {
-                        Some("fast".into())
-                    } else if self.desired_speed == "fast"
-                        && self.config_speeds.iter().any(|s| s.value == "ultrafast")
-                    {
-                        Some("ultrafast".into())
-                    } else {
-                        None
-                    };
-                    if let Some(ds) = target
-                        && ds != self.current_speed
-                        && let Some(req) = self.set_config("speed", &ds)
-                    {
-                        replies.push(req);
-                    }
-                }
-                if !self.pending.is_empty() {
-                    let prompt = std::mem::take(&mut self.pending);
-                    let atts = std::mem::take(&mut self.pending_attachments);
-                    replies.push(self.prompt(prompt, &atts));
-                } else {
-                    self.waiting = false;
-                }
-                return Ok(replies);
-            }
+            1 => return Ok(vec![self.session_request(folder)]),
+            2 => return self.session_ready(&msg["result"]),
             id if Some(id) == self.active_prompt_id || id == 3 => {
                 self.waiting = false;
                 self.active_prompt_id = None;
@@ -518,7 +450,7 @@ impl Chat {
             }
             _ => {
                 if let Some(opts) = msg["result"].get("configOptions") {
-                    self.apply_config(parse_config_options(opts));
+                    self.config.update(opts);
                 }
             }
         }
@@ -641,11 +573,11 @@ impl Chat {
             }
             "current_mode_update" => {
                 if let Some(m) = u["currentModeId"].as_str() {
-                    self.current_mode = m.to_string();
+                    self.config.mode.current = m.to_string();
                 }
             }
             "config_option_update" => {
-                self.apply_config(parse_config_options(&u["configOptions"]));
+                self.config.update(&u["configOptions"]);
             }
             _ => {}
         }
@@ -675,6 +607,41 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sends_supported_settings_before_the_first_prompt() {
+        let mut chat = Chat {
+            desired_mode: "ask".into(),
+            desired_model: "m".into(),
+            desired_thought: "high".into(),
+            desired_speed: "ultrafast".into(),
+            pending: "hello".into(),
+            ..Default::default()
+        };
+        let response = json!({"id":2, "result":{
+            "sessionId":"abc",
+            "configOptions":[
+                {"id":"model","options":[{"options":[{"value":"m"}]}]},
+                {"id":"speed","options":[{"value":"fast"}]}
+            ]
+        }});
+        let replies = chat.handle(response, Path::new(".")).unwrap();
+        assert_eq!(replies.len(), 5);
+        for (reply, (id, value)) in replies.iter().zip([
+            ("mode", "ask"),
+            ("model", "m"),
+            ("thought_level", "high"),
+            ("speed", "fast"),
+        ]) {
+            assert_eq!(reply["method"], "session/set_config_option");
+            assert_eq!(reply["params"]["configId"], id);
+            assert_eq!(reply["params"]["value"], value);
+        }
+        assert_eq!(replies[4]["method"], "session/prompt");
+        assert_eq!(replies[4]["id"], 104);
+        chat.desired_model = "unavailable".into();
+        assert!(chat.initial_settings().is_empty());
+    }
 
     #[test]
     fn new_session_stream_thought_tools_usage_and_followup() {
