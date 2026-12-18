@@ -73,11 +73,11 @@ impl App {
                 pos2(x, r.top() + 66.),
                 '\u{e99a}',
                 "Bots",
-                self.side_panel == SidePanel::Bots,
+                self.view == View::Bots,
             )
             .clicked()
         {
-            self.show_panel(SidePanel::Bots);
+            self.open_bots_page();
         }
         if self
             .rail_button(
@@ -318,12 +318,12 @@ impl App {
                 let label = if self.cloud.loading {
                         "Loading bots..."
                     } else {
-                        "Open Bots on devin.ai"
+                        "Open Bots"
                     };
                 art::icon_resp(ui, pos2(er.left() + 16., er.center().y), snapicon::Icon::ExternalLink, 12., theme::primary(), &eresp);
                 text_fit(ui, pos2(er.left() + 30., er.center().y - 7.5), label, 12.5, theme::fg2(), er.width() - 36.);
                 if eresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    self.browse(&format!("{DEVIN_WEB}/bots"));
+                    self.open_bots_page();
                 }
             }
             for (i, bot) in bots.iter().enumerate() {
@@ -362,7 +362,7 @@ impl App {
                     row_r.width() - 48.,
                 );
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    self.browse(&format!("{DEVIN_WEB}/bots/{}", bot.id));
+                    self.open_cloud_bot_page(&bot.id);
                 }
                 ui.add_space(4.);
                 ui.set_opacity(opacity);

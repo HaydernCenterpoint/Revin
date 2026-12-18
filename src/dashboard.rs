@@ -59,9 +59,9 @@ impl App {
         top_ui.multiply_opacity(t);
         let p = top_ui.painter().clone();
         let logo_y = composer.top() - 20.;
-        art::devin_logo(&p, pos2(composer.left() + 10., logo_y), theme::fg());
+        art::devin_logo_sized(&p, pos2(composer.left() + 11., logo_y), 22., theme::fg());
         p.text(
-            pos2(composer.left() + 25., logo_y),
+            pos2(composer.left() + 27., logo_y),
             Align2::LEFT_CENTER,
             "Devin",
             semi(21.),

@@ -349,10 +349,16 @@ impl App {
     }
 
     pub fn resume_tab(&mut self, sel: &Selection) -> bool {
+        self.resume_tab_in(sel, false)
+    }
+
+    pub fn resume_tab_in(&mut self, sel: &Selection, keep_view: bool) -> bool {
         if self.selected.as_ref() == Some(sel)
             && (self.transport.is_some() || !self.chatting && !self.draft.is_empty())
         {
-            self.goto_view(View::Sessions);
+            if !keep_view {
+                self.goto_view(View::Sessions);
+            }
             return true;
         }
         if let Some(i) = self
@@ -360,7 +366,7 @@ impl App {
             .iter()
             .position(|t| t.selected.as_ref() == Some(sel))
         {
-            self.activate_tab(i);
+            self.activate_tab_in(i, keep_view);
             return true;
         }
         if self.chatting && self.selected.as_ref() == Some(sel) && self.transport.is_none() {
@@ -369,7 +375,7 @@ impl App {
         } else {
             self.park_chat();
         }
-        if self.view != View::Split {
+        if !keep_view && self.view != View::Split {
             self.goto_view(View::Sessions);
         }
         false
@@ -410,10 +416,16 @@ impl App {
             });
         }
         self.chat.pause_queue();
-        self.goto_view(View::Sessions);
+        if self.view != View::Bots {
+            self.goto_view(View::Sessions);
+        }
     }
 
     pub fn activate_tab(&mut self, index: usize) {
+        self.activate_tab_in(index, false);
+    }
+
+    pub fn activate_tab_in(&mut self, index: usize, keep_view: bool) {
         let tab = self.background.remove(index);
         self.park_chat();
         if self.folder != tab.folder {
@@ -426,7 +438,9 @@ impl App {
         self.attachments = tab.attachments;
         self.chatting = tab.chatting;
         self.focus_prompt = true;
-        self.goto_view(View::Sessions);
+        if !keep_view {
+            self.goto_view(View::Sessions);
+        }
         self.mark_read();
     }
 

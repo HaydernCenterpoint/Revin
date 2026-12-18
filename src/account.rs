@@ -330,9 +330,9 @@ impl App {
         self.art.panel(ui, card, 18);
         let p = ui.painter().clone();
         let cx = card.center().x;
-        art::devin_logo(&p, pos2(cx - 34., card.top() + 46.), theme::fg());
+        art::devin_logo_sized(&p, pos2(cx - 35., card.top() + 46.), 24., theme::fg());
         p.text(
-            pos2(cx - 18., card.top() + 46.),
+            pos2(cx - 17., card.top() + 46.),
             Align2::LEFT_CENTER,
             "Devin",
             semi(23.),

@@ -798,7 +798,7 @@ impl App {
 
         if self.editor.tabs.is_empty() {
             let c = area.center();
-            art::devin_logo(&p, c + vec2(0., -36.), theme::sub().gamma_multiply(0.55));
+            art::devin_logo_sized(&p, c + vec2(0., -36.), 36., theme::sub().gamma_multiply(0.55));
             p.text(
                 c,
                 Align2::CENTER_CENTER,

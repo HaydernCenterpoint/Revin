@@ -1631,7 +1631,9 @@ impl Chat {
                     .or_else(|| err["data"].as_str())
                     .or_else(|| err["message"].as_str())
                     .unwrap_or("Could not update session setting");
-                self.items.push(ChatItem::Notice(detail.to_string()));
+                if !detail.starts_with("Unknown configId:") {
+                    self.items.push(ChatItem::Notice(detail.to_string()));
+                }
                 return Ok(vec![]);
             }
             // A failed prompt ends that turn; the session stays usable for a retry.
@@ -1747,6 +1749,7 @@ impl Chat {
                 }
                 if !self.desired_thought.is_empty()
                     && self.desired_thought != self.current_thought
+                    && (self.is_aicore || !self.config_thoughts.is_empty())
                     && (self.config_thoughts.is_empty()
                         || self
                             .config_thoughts
@@ -1758,7 +1761,10 @@ impl Chat {
                         replies.push(req);
                     }
                 }
-                if !self.desired_speed.is_empty() && self.desired_speed != self.current_speed {
+                if !self.desired_speed.is_empty()
+                    && self.desired_speed != self.current_speed
+                    && (self.is_aicore || !self.config_speeds.is_empty())
+                {
                     let target = if self.config_speeds.is_empty()
                         || self.config_speeds.iter().any(|s| s.value == self.desired_speed)
                     {

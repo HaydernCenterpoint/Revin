@@ -477,22 +477,166 @@ pub fn stop_icon(p: &Painter, c: Pos2, color: Color32) {
     p.rect_filled(Rect::from_center_size(c, vec2(9., 9.)), 2, color);
 }
 
-/// The three connected nodes of the Devin mark, centered on c.
-pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
-    let a = c + vec2(-3.5, -5.);
-    let b = c + vec2(-3.5, 5.);
-    let d = c + vec2(5.5, 0.5);
-    let s = Stroke::new(2.2, color);
-    p.line_segment([a, d], s);
-    p.line_segment([b, d], s);
-    for (node, radius) in [(a, 4.3), (b, 3.6), (d, 4.)] {
-        p.circle_filled(node, radius, color);
+/// Official Devin 3-lobe hexagonal mark (normalized to [-0.5, 0.5] from the 48x48 brand SVG).
+const DEVIN_LOGO_VERTS: &[[f32; 2]] = &[
+    [-0.02513, -0.0906], [-0.04187, -0.09833], [-0.05945, -0.103], [-0.07747, -0.1045],
+    [-0.09551, -0.103], [-0.1131, -0.09833], [-0.1299, -0.0906], [-0.2177, -0.04042],
+    [-0.2283, -0.03775], [-0.238, -0.03777], [-0.2516, -0.04228], [-0.4196, -0.1389],
+    [-0.4338, -0.153], [-0.439, -0.1723], [-0.439, -0.365], [-0.4338, -0.3844],
+    [-0.4196, -0.3985], [-0.2524, -0.4948], [-0.233, -0.5], [-0.2137, -0.4948],
+    [-0.04643, -0.3985], [-0.03511, -0.3885], [-0.0302, -0.38], [-0.02755, -0.3695],
+    [-0.0272, -0.2685], [-0.02557, -0.2502], [-0.02082, -0.2327], [-0.01316, -0.2163],
+    [-0.002803, -0.2015], [0.01003, -0.1887], [0.02513, -0.1781], [0.04187, -0.1704],
+    [0.05945, -0.1657], [0.07747, -0.1642], [0.09551, -0.1657], [0.1131, -0.1704],
+    [0.1299, -0.1781], [0.2177, -0.2283], [0.2283, -0.231], [0.2381, -0.2311],
+    [0.2517, -0.2267], [0.4198, -0.1299], [0.4339, -0.1158], [0.4391, -0.09656],
+    [0.4391, 0.09615], [0.434, 0.1155], [0.4198, 0.1295], [0.2525, 0.2259],
+    [0.238, 0.2307], [0.2283, 0.2309], [0.2178, 0.2282], [0.1299, 0.1779],
+    [0.1132, 0.1702], [0.0956, 0.1656], [0.07759, 0.164], [0.05958, 0.1656],
+    [0.04199, 0.1702], [0.02526, 0.1779], [0.0102, 0.1885], [-0.002627, 0.2014],
+    [-0.01299, 0.2162], [-0.02067, 0.2326], [-0.02544, 0.2501], [-0.02708, 0.2685],
+    [-0.02737, 0.3694], [-0.03008, 0.3799], [-0.03508, 0.3885], [-0.04592, 0.3981],
+    [-0.2138, 0.4948], [-0.2232, 0.4987], [-0.2332, 0.5], [-0.2431, 0.4987],
+    [-0.2525, 0.4948], [-0.4198, 0.3985], [-0.4339, 0.3844], [-0.4391, 0.3651],
+    [-0.4391, 0.1724], [-0.434, 0.1531], [-0.4198, 0.139], [-0.2525, 0.04265],
+    [-0.2382, 0.03785], [-0.2284, 0.03786], [-0.2181, 0.04061], [-0.1302, 0.09083],
+    [-0.1135, 0.09857], [-0.09593, 0.1032], [-0.0779, 0.1048], [-0.05987, 0.1032],
+    [-0.04227, 0.09857], [-0.02552, 0.09083], [-0.01046, 0.08026], [0.00236, 0.06739],
+    [0.01272, 0.05258], [0.0204, 0.03621], [0.02517, 0.01866], [0.02681, 0.0003069],
+    [0.02518, -0.01804], [0.02043, -0.03556], [0.01277, -0.05191], [0.002414, -0.06671],
+    [-0.01042, -0.0796],
+];
+
+const DEVIN_LOGO_TRIS: &[u32] = &[
+    6, 7, 8, 6, 8, 9, 6, 9, 10, 5, 6, 10,
+    5, 10, 11, 4, 5, 11, 3, 4, 11, 2, 3, 11,
+    2, 11, 12, 2, 12, 13, 2, 13, 14, 1, 2, 14,
+    0, 1, 14, 0, 14, 15, 0, 15, 16, 100, 0, 16,
+    100, 16, 17, 100, 17, 18, 100, 18, 19, 100, 19, 20,
+    20, 21, 22, 20, 22, 23, 20, 23, 24, 100, 20, 24,
+    100, 24, 25, 100, 25, 26, 100, 26, 27, 100, 27, 28,
+    100, 28, 29, 100, 29, 30, 100, 30, 31, 100, 31, 32,
+    100, 32, 33, 100, 33, 34, 100, 34, 35, 100, 35, 36,
+    100, 36, 37, 100, 37, 38, 100, 38, 39, 100, 39, 40,
+    100, 40, 41, 100, 41, 42, 100, 42, 43, 100, 43, 44,
+    100, 44, 45, 100, 45, 46, 46, 47, 48, 46, 48, 49,
+    46, 49, 50, 46, 50, 51, 46, 51, 52, 46, 52, 53,
+    46, 53, 54, 46, 54, 55, 63, 64, 65, 63, 65, 66,
+    63, 66, 67, 62, 63, 67, 62, 67, 68, 61, 62, 68,
+    60, 61, 68, 59, 60, 68, 59, 68, 69, 59, 69, 70,
+    59, 70, 71, 59, 71, 72, 59, 72, 73, 58, 59, 73,
+    57, 58, 73, 57, 73, 74, 56, 57, 74, 56, 74, 75,
+    56, 75, 76, 55, 56, 76, 46, 55, 76, 46, 76, 77,
+    46, 77, 78, 78, 79, 80, 78, 80, 81, 78, 81, 82,
+    78, 82, 83, 78, 83, 84, 78, 84, 85, 78, 85, 86,
+    46, 78, 86, 46, 86, 87, 46, 87, 88, 46, 88, 89,
+    46, 89, 90, 46, 90, 91, 46, 91, 92, 46, 92, 93,
+    46, 93, 94, 46, 94, 95, 46, 95, 96, 46, 96, 97,
+    46, 97, 98, 46, 98, 99, 46, 99, 100,
+];
+
+fn point_in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let sign = |p1: Pos2, p2: Pos2, p3: Pos2| {
+        (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
+    };
+    let d1 = sign(p, a, b);
+    let d2 = sign(p, b, c);
+    let d3 = sign(p, c, a);
+    (d1 >= 0. && d2 >= 0. && d3 >= 0.) || (d1 <= 0. && d2 <= 0. && d3 <= 0.)
+}
+
+fn inside_rounded_square(x: f32, y: f32, size: f32, radius: f32) -> bool {
+    if x < 0. || y < 0. || x >= size || y >= size {
+        return false;
+    }
+    let cx = x.clamp(radius, size - radius);
+    let cy = y.clamp(radius, size - radius);
+    let dx = x - cx;
+    let dy = y - cy;
+    dx * dx + dy * dy <= radius * radius
+}
+
+/// The official three-lobe hexagonal Devin brand mark, centered on `c`.
+pub fn devin_logo_sized(p: &Painter, c: Pos2, size: f32, color: Color32) {
+    let mut mesh = Mesh::default();
+    mesh.vertices = DEVIN_LOGO_VERTS
+        .iter()
+        .map(|&[x, y]| epaint::Vertex {
+            pos: c + vec2(x * size, y * size),
+            uv: epaint::WHITE_UV,
+            color,
+        })
+        .collect();
+    mesh.indices = DEVIN_LOGO_TRIS.to_vec();
+    p.add(Shape::mesh(mesh));
+    if color.a() == 255 {
+        let outline = DEVIN_LOGO_VERTS
+            .iter()
+            .map(|&[x, y]| c + vec2(x * size, y * size))
+            .collect::<Vec<_>>();
+        p.add(Shape::closed_line(outline, Stroke::new(0.55, color)));
     }
 }
 
+/// The official Devin brand mark at the size used by most in-app headers.
+#[allow(dead_code)]
+pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
+    devin_logo_sized(p, c, 17.5, color);
+}
+
 pub fn status_mark(p: &Painter, base: Pos2, color: Color32) {
-    p.line_segment([base, base + vec2(0., -16.)], Stroke::new(4., color));
-    p.line_segment([base + vec2(0., -16.), base + vec2(-3.5, -12.5)], Stroke::new(3., color));
+    devin_logo_sized(p, base + vec2(0., -8.), 16., color);
+}
+
+/// Rasterizes the exact Devin mark on a rounded dark squircle for the native window icon.
+pub fn window_icon() -> IconData {
+    const SIZE: usize = 64;
+    const SS: usize = 4;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+    let badge = [15u8, 23, 42];
+    let logo = [248u8, 250, 252];
+    let tris = DEVIN_LOGO_TRIS
+        .chunks_exact(3)
+        .map(|tri| {
+            [
+                pos2(DEVIN_LOGO_VERTS[tri[0] as usize][0], DEVIN_LOGO_VERTS[tri[0] as usize][1]),
+                pos2(DEVIN_LOGO_VERTS[tri[1] as usize][0], DEVIN_LOGO_VERTS[tri[1] as usize][1]),
+                pos2(DEVIN_LOGO_VERTS[tri[2] as usize][0], DEVIN_LOGO_VERTS[tri[2] as usize][1]),
+            ]
+        })
+        .collect::<Vec<_>>();
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let mut badge_cov = 0usize;
+            let mut logo_cov = 0usize;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let px = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let py = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                    if inside_rounded_square(px, py, SIZE as f32, 14.) {
+                        badge_cov += 1;
+                    }
+                    let lp = pos2((px - 32.) / 40., (py - 32.) / 40.);
+                    if tris.iter().any(|tri| point_in_triangle(lp, tri[0], tri[1], tri[2])) {
+                        logo_cov += 1;
+                    }
+                }
+            }
+            let badge_a = badge_cov as f32 / (SS * SS) as f32;
+            let logo_a = logo_cov as f32 / (SS * SS) as f32;
+            let mut rgb = [0f32; 3];
+            for ch in 0..3 {
+                rgb[ch] = logo[ch] as f32 * logo_a + badge[ch] as f32 * (1. - logo_a);
+            }
+            let alpha = logo_a + badge_a * (1. - logo_a);
+            let i = (y * SIZE + x) * 4;
+            rgba[i] = rgb[0].round() as u8;
+            rgba[i + 1] = rgb[1].round() as u8;
+            rgba[i + 2] = rgb[2].round() as u8;
+            rgba[i + 3] = (alpha * 255.).round() as u8;
+        }
+    }
+    IconData { rgba, width: SIZE as u32, height: SIZE as u32 }
 }
 
 #[cfg(test)]
@@ -507,6 +651,24 @@ mod tests {
         let ember = theme_wave(ThemeId::Ember, 0.25, 0.60, 0.0);
         let moss = theme_wave(ThemeId::Moss, 0.25, 0.60, 0.0);
         assert_ne!(ember, moss);
+    }
+
+    #[test]
+    fn devin_logo_mesh_indices_are_valid() {
+        assert_eq!(DEVIN_LOGO_TRIS.len() % 3, 0);
+        assert!(DEVIN_LOGO_TRIS.iter().all(|&i| (i as usize) < DEVIN_LOGO_VERTS.len()));
+    }
+
+    #[test]
+    fn window_icon_contains_badge_and_logo_pixels() {
+        let icon = window_icon();
+        assert_eq!(icon.width, 64);
+        assert_eq!(icon.height, 64);
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        let has_dark_badge = icon.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] < 30 && px[1] < 40 && px[2] < 60);
+        let has_white_logo = icon.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] > 240 && px[1] > 240 && px[2] > 240);
+        assert!(has_dark_badge);
+        assert!(has_white_logo);
     }
 }
 

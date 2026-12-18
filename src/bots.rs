@@ -50,7 +50,7 @@ impl App {
                 }
                 ui.checkbox(&mut self.desktop.archived, "Show archived");
                 if ui.button("Cloud bots").clicked() {
-                    self.show_panel(rail::SidePanel::Bots);
+                    self.open_bots_page();
                 }
             });
             for bot in &self.prefs.bots {
@@ -174,7 +174,11 @@ impl App {
         }
     }
 
-    fn save_bot(&mut self, mut bot: LocalBot) {
+    pub(crate) fn save_bot(&mut self, bot: LocalBot) {
+        self.save_bot_in_view(bot, false);
+    }
+
+    pub(crate) fn save_bot_in_view(&mut self, mut bot: LocalBot, keep_view: bool) {
         let create = bot.id.is_empty();
         if create {
             bot.id = aicore::store::new_id();
@@ -199,11 +203,15 @@ impl App {
         self.desktop.bot = LocalBot::default();
         self.notice = format!("Saved {}", bot.name);
         if create {
-            self.open_bot(bot);
+            self.open_bot_in_view(bot, keep_view);
         }
     }
 
     pub fn open_bot(&mut self, bot: LocalBot) {
+        self.open_bot_in_view(bot, false);
+    }
+
+    pub fn open_bot_in_view(&mut self, bot: LocalBot, keep_view: bool) {
         if bot.archived {
             return;
         }
@@ -229,6 +237,18 @@ impl App {
                 return;
             }
         }
-        self.open_aicore(bot.id, bot.folder, bot.name);
+        if keep_view {
+            let sel = Selection::Aicore(bot.id.clone());
+            if self.resume_tab_in(&sel, true) {
+                return;
+            }
+            if bot.folder.is_dir() {
+                self.set_folder(bot.folder.clone());
+            }
+            self.selected = Some(sel);
+            self.connect_aicore_session(Some(bot.id), bot.name, String::new(), Vec::new());
+        } else {
+            self.open_aicore(bot.id, bot.folder, bot.name);
+        }
     }
 }

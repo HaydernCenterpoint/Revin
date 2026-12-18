@@ -235,7 +235,18 @@ impl App {
         pending: String,
         attachments: Vec<(String, String)>,
     ) {
-        let mut org_id = self.cloud.snap.billing.org_id.clone();
+        self.connect_cloud_session_in_org(None, session_id, title, pending, attachments);
+    }
+
+    pub fn connect_cloud_session_in_org(
+        &mut self,
+        org: Option<String>,
+        session_id: Option<String>,
+        title: String,
+        pending: String,
+        attachments: Vec<(String, String)>,
+    ) {
+        let mut org_id = org.unwrap_or_else(|| self.cloud.snap.billing.org_id.clone());
         if org_id.is_empty() {
             org_id.clone_from(&self.cloud.org_pref);
         }
@@ -427,6 +438,7 @@ impl App {
 
         self.poll_tabs();
         self.poll_call();
+        self.poll_bots_page();
     }
 
     /// Starts a requested call once the session is ready, and feeds local speech to Devin.
@@ -439,7 +451,22 @@ impl App {
             self.want_call = false;
             self.call = Some(match (self.chat.is_cloud, self.chat.id.clone()) {
                 (true, Some(id)) => {
-                    voice::Call::cloud(self.ctx.clone(), id, self.cloud.snap.billing.org_id.clone())
+                    let bot_org = if self.view == View::Bots {
+                        self.bots_page.active_cloud_bot_id().and_then(|bot_id| {
+                            self.cloud
+                                .snap
+                                .bots
+                                .iter()
+                                .find(|b| b.id == bot_id)
+                                .map(|b| b.org_id.clone())
+                        })
+                    } else {
+                        None
+                    };
+                    let org = bot_org
+                        .filter(|o| !o.is_empty())
+                        .unwrap_or_else(|| self.cloud.snap.billing.org_id.clone());
+                    voice::Call::cloud(self.ctx.clone(), id, org)
                 }
                 _ => voice::Call::local(self.ctx.clone()),
             });
@@ -467,7 +494,24 @@ impl App {
         }
     }
 
-    fn stop(&mut self) {
+    /// Sends a follow-up through the active ACP transport, queueing it while Devin is busy.
+    pub fn send_chat_prompt(&mut self, text: String, files: Vec<(String, String)>) {
+        if text.trim().is_empty() && files.is_empty() {
+            return;
+        }
+        if !self.chat.connected || self.chat.waiting || !self.chat.permissions.is_empty() {
+            self.chat.queue.push_back(sessions::FollowUp { text, files });
+            return;
+        }
+        let request = self.chat.prompt(text, &files);
+        if let Some(t) = &self.transport {
+            t.send(request);
+        } else {
+            self.notice = "The bot is not connected yet.".into();
+        }
+    }
+
+    pub fn stop(&mut self) {
         self.chat.pause_queue();
         if self.chat.stopped || !self.chat.connected {
             self.disconnect("Stopped by you.".into());
@@ -882,11 +926,7 @@ impl Chat {
                                 vec2(ui.available_width(), 22.),
                                 Sense::hover(),
                             );
-                            art::devin_logo(
-                                ui.painter(),
-                                pos2(head.left() + 7., head.center().y),
-                                theme::fg(),
-                            );
+                            art::devin_logo_sized(ui.painter(), pos2(head.left() + 8., head.center().y), 15., theme::fg());
                             ui.painter().text(
                                 pos2(head.left() + 22., head.center().y),
                                 Align2::LEFT_CENTER,
