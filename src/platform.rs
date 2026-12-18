@@ -9,6 +9,38 @@ use std::{
 /// Label for the primary shortcut modifier (egui's `Modifiers::COMMAND`).
 pub const SHORTCUT: &str = if cfg!(target_os = "macos") { "Cmd+" } else { "Ctrl+" };
 
+#[cfg(windows)]
+pub fn high_contrast() -> bool {
+    use windows_sys::Win32::UI::{
+        Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+        WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW},
+    };
+    let mut info = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: SPI_GETHIGHCONTRAST writes to the supplied HIGHCONTRASTW for this call only.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            info.cbSize,
+            std::ptr::from_mut(&mut info).cast(),
+            0,
+        )
+    };
+    ok != 0 && info.dwFlags & HCF_HIGHCONTRASTON != 0
+}
+
+#[cfg(target_os = "macos")]
+pub fn high_contrast() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn high_contrast() -> bool {
+    env::var("GTK_THEME").is_ok_and(|name| name.to_lowercase().starts_with("highcontrast"))
+}
+
 /// Starts the command without flashing a console window (Windows); a no-op elsewhere.
 #[cfg(windows)]
 pub fn background(cmd: &mut Command) -> &mut Command {

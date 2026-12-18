@@ -29,25 +29,25 @@ fn suffix(content: &str, cursor: usize) -> Option<&str> {
     (first.len() <= 96 && matches.all(|tail| tail == first)).then_some(first)
 }
 
-pub(super) fn accept(ui: &Ui, id: Id, pending: &mut Option<Suggestion>, content: &str) {
-    let Some(hint) = pending else { return };
+pub(super) fn accept(ui: &Ui, id: Id, pending: &mut Option<Suggestion>, content: &str) -> bool {
+    let Some(hint) = pending else { return false };
     if hint.editor != id || !ui.memory(|m| m.has_focus(id)) {
         *pending = None;
-        return;
+        return false;
     }
     if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         *pending = None;
-        return;
+        return false;
     }
     if !ui.input(|i| i.key_pressed(Key::Tab)) {
-        return;
+        return false;
     }
     let selection = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
     if !selection.is_some_and(|r| r.is_empty() && r.primary.index.0 == hint.cursor)
         || suffix(content, hint.cursor) != Some(hint.suffix.as_str())
     {
         *pending = None;
-        return;
+        return false;
     }
     // Let TextEdit insert the suggestion so undo and cursor movement work as usual.
     ui.input_mut(|i| {
@@ -60,13 +60,14 @@ pub(super) fn accept(ui: &Ui, id: Id, pending: &mut Option<Suggestion>, content:
                     ..
                 } if modifiers.is_none() => {
                     *event = Event::Text(hint.suffix.clone());
-                    break;
+                    return true;
                 }
                 Event::Text(_) | Event::Paste(_) | Event::Key { pressed: true, .. } => break,
                 _ => {}
             }
         }
-    });
+        false
+    })
 }
 
 pub(super) fn show(

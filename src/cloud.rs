@@ -1,6 +1,8 @@
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use eframe::egui::Context;
 use serde_json::{Value, json};
+pub mod connections;
+pub mod quota;
 use std::{
     fs,
     io::Write,
@@ -1453,6 +1455,39 @@ pub enum CloudEvent {
     Archived(Result<String, String>),
 }
 
+/// A settings request starts when its page is opened. Dropping it on account
+/// change also drops the receiver, so a late reply cannot update another account.
+#[derive(Default)]
+pub(crate) enum Request<T> {
+    #[default]
+    Idle,
+    Loading(Receiver<Option<T>>),
+    Ready(T),
+    Unavailable,
+}
+
+impl<T: Send + 'static> Request<T> {
+    fn start(&mut self, ctx: &Context, load: impl FnOnce() -> Option<T> + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        *self = Self::Loading(rx);
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(load());
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll(&mut self) {
+        if let Self::Loading(rx) = self {
+            match rx.try_recv() {
+                Ok(Some(data)) => *self = Self::Ready(data),
+                Err(mpsc::TryRecvError::Empty) => {}
+                _ => *self = Self::Unavailable,
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BillingSample {
     pub quota_used: Option<i64>,
@@ -1461,6 +1496,8 @@ pub struct BillingSample {
 
 #[derive(Default)]
 pub struct CloudState {
+    pub quota: quota::History,
+    pub connections: connections::Connections,
     /// Last observation per day in this process. Omitted dates have no measurements.
     pub daily_usage: std::collections::BTreeMap<NaiveDate, BillingSample>,
     pub snap: CloudSnapshot,
@@ -1588,6 +1625,14 @@ impl CloudState {
         match &ev {
             CloudEvent::Snapshot(s) => {
                 self.rx = None;
+                self.quota = Default::default();
+                if self.snap.billing.org_id != s.billing.org_id
+                    || self.snap.billing.user_id != s.billing.user_id
+                    || self.snap.billing.account_id != s.billing.account_id
+                    || !s.connected
+                {
+                    self.connections = Default::default();
+                }
                 self.record_usage(&s.billing, Local::now().date_naive());
                 self.snap = s.clone();
                 self.loading = false;

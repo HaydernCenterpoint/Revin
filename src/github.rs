@@ -185,20 +185,41 @@ impl GithubPrs {
         !self.loading && self.last_refresh.is_none_or(|t| t.elapsed() >= REFRESH_EVERY)
     }
 
-    pub fn poll(&mut self) {
+    /// Report only the signed-in user's open-to-merged transitions across refreshes.
+    pub fn poll(&mut self) -> bool {
         let Some(result) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
-            return;
+            return false;
         };
         self.loading = false;
         self.rx = None;
         match result {
             Ok((login, prs)) => {
+                let merged = self.new_merge(&login, &prs);
                 self.login = login;
                 self.prs = prs;
                 self.error.clear();
+                merged
             }
-            Err(e) => self.error = e,
+            Err(e) => {
+                self.error = e;
+                false
+            }
         }
+    }
+
+    fn new_merge(&self, login: &str, prs: &[CloudPr]) -> bool {
+        if login.is_empty() || self.login != login {
+            return false;
+        }
+        let open: HashSet<_> = self
+            .prs
+            .iter()
+            .filter(|pr| matches!(pr.state.as_str(), "OPEN" | "DRAFT") && !pr.url.is_empty())
+            .map(|pr| &pr.url)
+            .collect();
+        prs.iter().any(|pr| {
+            pr.state == "MERGED" && pr.author.eq_ignore_ascii_case(login) && open.contains(&pr.url)
+        })
     }
 }
 
@@ -206,6 +227,26 @@ impl GithubPrs {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn celebrate_only_a_new_merge_for_the_same_user() {
+        let mut github = GithubPrs::default();
+        let mut pr = parse_pr(&json!({
+            "html_url": "https://github.com/o/r/pull/4", "number": 4, "title": "Fix",
+            "user": {"login": "Me"}, "merged_at": "2026-12-16T10:00:00Z",
+            "base": {"repo": {"full_name": "o/r"}}
+        }))
+        .unwrap();
+        let merged = [pr.clone()];
+        github.login = "me".into();
+        assert!(!github.new_merge("me", &merged));
+        pr.state = "OPEN".into();
+        github.prs.push(pr);
+        assert!(!github.new_merge("other", &merged));
+        assert!(github.new_merge("me", &merged));
+        github.prs = merged.to_vec();
+        assert!(!github.new_merge("me", &merged));
+    }
 
     #[test]
     fn parses_remotes_and_prs() {

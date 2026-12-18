@@ -4,6 +4,32 @@ use eframe::egui::{emath::TSTransform, emath::easing, *};
 /// Length of open, appear and screen transitions in seconds.
 pub const OPEN: f32 = 0.22;
 
+/// Draw a short, non-interactive burst above the content when a PR merges.
+pub fn merge_confetti(ctx: &Context, screen: Rect, elapsed: f32) -> bool {
+    let t = elapsed / 1.6;
+    if t >= 1. {
+        return false;
+    }
+    let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("merge")));
+    let colors = [
+        Color32::LIGHT_BLUE,
+        Color32::GOLD,
+        Color32::LIGHT_GREEN,
+        Color32::LIGHT_RED,
+    ];
+    for i in 0..76 {
+        let seed = i as f32;
+        let x = ((seed * 0.618).fract() + t * 0.09 * seed.sin()) * screen.width();
+        let y = (1.4 * t * t - 0.3 * (seed * 0.39).fract()) * screen.height();
+        let start = screen.min + vec2(x, y);
+        let end = start + Vec2::angled(seed + t * 13.) * 7.;
+        let color = colors[i % colors.len()].gamma_multiply((1. - t).min(0.5) * 2.);
+        painter.line_segment([start, end], Stroke::new(3., color));
+    }
+    ctx.request_repaint();
+    true
+}
+
 /// Eased 0..1 progress `elapsed` seconds into an animation lasting `seconds`, repainting until done.
 pub fn progress(ctx: &Context, elapsed: f64, seconds: f32) -> f32 {
     let t = (elapsed as f32 / seconds).clamp(0., 1.);

@@ -67,7 +67,10 @@ pub struct Preferences {
     pub board: board::Board,
     pub split_fraction: Option<f32>,
     pub zoom: f32,
-    pub high_contrast: bool,
+    /// None follows system settings. Older explicit boolean choices deserialize as Some.
+    pub high_contrast: Option<bool>,
+    pub keep_errors: bool,
+    pub celebration_effects: bool,
     pub wide_chat: bool,
     pub hide_thoughts: bool,
     pub show_finished: bool,
@@ -92,7 +95,9 @@ impl Default for Preferences {
             board: Default::default(),
             split_fraction: None,
             zoom: 1.,
-            high_contrast: false,
+            high_contrast: None,
+            keep_errors: false,
+            celebration_effects: true,
             wide_chat: false,
             hide_thoughts: false,
             show_finished: true,
@@ -154,6 +159,8 @@ pub struct Desktop {
     pub inbox: bool,
     pub unread_only: bool,
     pub alerts: Vec<sessions::Alert>,
+    pub session_error: Option<(String, std::time::Instant)>,
+    pub merge_effect: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -311,6 +318,23 @@ pub(super) fn settings_row(ui: &mut Ui, title: &str, description: &str, width: f
         available,
     );
     rect(row.right_center() - vec2(width, 14.), width, 28.)
+}
+
+fn university_icon(p: &Painter, center: Pos2) {
+    let stroke = Stroke::new(1.4, theme::fg());
+    let left = center - vec2(11., 3.);
+    let right = center + vec2(11., -3.);
+    let top = vec![left, center - vec2(0., 8.), right, center + vec2(0., 2.)];
+    p.add(Shape::closed_line(top, stroke));
+    p.line_segment([right, right + vec2(0., 7.)], stroke);
+    let brim = vec![
+        center + vec2(-6., 0.),
+        center + vec2(-6., 5.),
+        center + vec2(0., 8.),
+        center + vec2(6., 5.),
+        center + vec2(6., 0.),
+    ];
+    p.add(Shape::line(brim, stroke));
 }
 
 impl App {
@@ -940,12 +964,56 @@ impl App {
     }
 
     pub fn connections(&mut self, ui: &mut Ui) {
-        let frame = card_frame().fill(theme::desktop_card());
-        let banner = frame.show(ui, |ui| {
+        use cloud::{Request, connections::Plan};
+        let connected = self.cloud.snap.connected && !self.cloud.loading;
+        if connected {
+            if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
+                self.cloud.connections.refresh();
+            }
+            self.cloud
+                .connections
+                .poll(ui.ctx(), &self.cloud.snap.billing.org_id);
+        }
+        let plan = self.cloud.connections.plan();
+        let plan_status = match plan {
+            Some(Plan::Linked(_)) => "ChatGPT account linked",
+            Some(Plan::NotConnected) => "Not linked",
+            Some(Plan::Ineligible) => "Unavailable for this account",
+            Some(Plan::Error) => "Check connection",
+            None => "",
+        };
+        let phone_state = self.cloud.connections.imessage();
+        let retry_phone = matches!(phone_state, Request::Unavailable);
+        let (phone, phone_hint) = match phone_state {
+            Request::Ready(true) => ("Linked", "Manage your number from a Bot’s settings"),
+            Request::Ready(false) => ("Not linked", "Link your number from a Bot’s settings"),
+            Request::Loading(_) => ("Checking connection…", "Phone number or Apple ID"),
+            Request::Unavailable => ("Could not load iMessage status", "Phone number or Apple ID"),
+            Request::Idle => (
+                "Phone number or Apple ID",
+                "Manage iMessage from a Bot’s settings",
+            ),
+        };
+        let frame = card_frame()
+            .fill(theme::desktop_card())
+            .inner_margin(Margin::symmetric(18, 11));
+        let banner = frame.inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("MCPs are now in Customize").font(semi(14.)));
-            ui.label(RichText::new("Connect your MCPs alongside skills, rules, and hooks across cloud and local plugins.").color(theme::fg2()));
-            ui.add_space(4.);
+            ui.spacing_mut().item_spacing.y = 4.;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().interact_size.y = 18.;
+                let (icon, _) = ui.allocate_exact_size(vec2(15., 16.), Sense::hover());
+                ui.painter().circle_filled(icon.center(), 7.5, theme::primary());
+                ui.painter().text(icon.center(), Align2::CENTER_CENTER, "i", semi(11.), theme::bg());
+                ui.label(RichText::new("MCPs are now in Customize").font(semi(14.)));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().interact_size.y = 18.;
+                ui.label(RichText::new("Connect your MCPs alongside skills, rules, and hooks across cloud and local using plugins.").size(13.).color(theme::fg2()));
+                ui.hyperlink_to("Learn more", "https://docs.devin.ai/cli/extensibility/plugins/overview");
+            });
+            ui.add_space(6.);
             if ui.add(Button::new(RichText::new("Go to Customize").color(theme::bg())).fill(theme::fg())).clicked() {
                 self.open_tools(ToolsTab::Mcp);
             }
@@ -957,30 +1025,32 @@ impl App {
             Stroke::new(3., theme::primary()),
         );
         ui.add_space(28.);
-        let connections = format!("{DEVIN_WEB}/settings/connections");
+        let connections = format!("{DEVIN_WEB}/account/connections");
+        const IMESSAGE: &str = "iMessage";
+        const CHATGPT: &str = "ChatGPT subscription";
         for (group, title, detail, action) in [
             (
                 None,
                 "Devin University",
                 "Learn how to use Devin most effectively",
-                "Open Connections",
+                "Log in to Devin University",
             ),
             (
-                Some("iMessage"),
-                "Phone number or Apple ID",
-                "Link your number from a Bot’s settings",
-                "Open Bots",
+                Some(IMESSAGE),
+                phone,
+                phone_hint,
+                if retry_phone { "Retry" } else { "Open Bots" },
             ),
             (
-                Some("ChatGPT subscription"),
+                Some(CHATGPT),
                 "ChatGPT account",
                 "Link your account to use your ChatGPT plan in Devin.",
                 "Manage in browser",
             ),
         ] {
             if let Some(group) = group {
-                ui.label(RichText::new(group).font(semi(14.)));
-                if group == "iMessage" {
+                ui.label(RichText::new(group).size(14.));
+                if group == IMESSAGE {
                     ui.label(
                         RichText::new("The number or Apple ID you text your Bots from")
                             .color(theme::fg2()),
@@ -988,33 +1058,90 @@ impl App {
                 }
                 ui.add_space(6.);
             }
+            let status = if group == Some(CHATGPT) {
+                plan_status
+            } else {
+                ""
+            };
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let open = if ui.available_width() >= 520. {
-                    let width = text_width(ui, action, FontId::proportional(14.)) + 28.;
-                    let slot = settings_row(ui, title, detail, width);
+                    ui.spacing_mut().button_padding.x = 6.;
+                    let width = text_width(ui, action, FontId::proportional(14.)) + 16.;
+                    let slot = if group.is_none() {
+                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+                        university_icon(ui.painter(), row.left_center() + vec2(13., 0.));
+                        let bounds = Rect::from_min_max(row.min + vec2(36., 0.), row.max);
+                        settings_row(&mut child(ui, bounds, "university"), title, detail, width)
+                    } else {
+                        settings_row(ui, title, detail, width)
+                    };
+                    if !status.is_empty() {
+                        let label = FontId::proportional(13.);
+                        let status_width = text_width(ui, status, label.clone());
+                        let left = slot.left() - 12. - status_width;
+                        if left - ui.min_rect().left() > text_width(ui, detail, label.clone()) + 10. {
+                            ui.painter().text(
+                                slot.left_center() - vec2(12., 0.),
+                                Align2::RIGHT_CENTER, status, label, theme::fg2(),
+                            );
+                        } else {
+                            ui.label(status);
+                        }
+                    }
                     ui.place(slot, Button::new(action)).clicked()
                 } else {
                     ui.strong(title);
                     ui.label(detail);
+                    if !status.is_empty() {
+                        ui.label(status);
+                    }
                     ui.button(action).clicked()
                 };
                 if open {
-                    if group == Some("iMessage") {
-                        self.open_bots_page();
-                    } else {
-                        cloud::open_url(&connections);
+                    match group {
+                        None => cloud::open_url(&format!("{connections}#personal-university")),
+                        Some(IMESSAGE) if retry_phone => {
+                            self.cloud.connections.refresh();
+                            ui.ctx().request_repaint();
+                        }
+                        Some(IMESSAGE) => self.open_bots_page(),
+                        _ => cloud::open_url(&format!("{connections}?viewer=web#personal-chatgpt-account")),
                     }
                 }
-                if group == Some("ChatGPT subscription") {
-                    ui.add_space(6.);
-                    ui.label("Use your ChatGPT plan");
-                    ui.label(RichText::new("Manage supported models and subscription preferences in Devin Connections.").color(theme::fg2()));
+                if group == Some(CHATGPT) {
+                    ui.add_space(4.);
+                    let title = "Use your ChatGPT plan";
+                    if let Some(Plan::Linked(on)) = plan {
+                        let slot = account::appearance_row(
+                            ui, title,
+                            "Run supported models on your ChatGPT subscription instead of your Devin plan.",
+                            38.,
+                        );
+                        let bounds = Rect::from_center_size(slot.center(), vec2(38., 21.));
+                        let mut toggle = child(ui, bounds, title);
+                        if !connected {
+                            toggle.disable();
+                        }
+                        if model_picker::toggle_switch(&mut toggle, title, on).clicked() {
+                            self.cloud.connections.toggle(ui.ctx(), &self.cloud.snap.billing.org_id);
+                        }
+                    } else if self.cloud.connections.pending() {
+                        ui.spinner();
+                    } else {
+                        ui.label(title);
+                        ui.label(RichText::new("Manage supported models and subscription preferences in Devin Connections.").size(13.).color(theme::fg2()));
+                        if plan == Some(Plan::Error) && ui.button("Retry").clicked() {
+                            self.cloud.connections.refresh();
+                            ui.ctx().request_repaint();
+                        }
+                    }
                 }
             });
             ui.add_space(28.);
         }
         section(ui, "Integrations", |ui| {
+            ui.hyperlink_to("Manage personal integrations", &connections);
             ui.label(if self.hub.ready {
                 "Devin CLI connected"
             } else {

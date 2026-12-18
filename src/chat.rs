@@ -285,7 +285,9 @@ impl App {
         self.catalog.poll();
         self.model_probe.poll();
         self.git.poll();
-        self.github.poll();
+        if self.github.poll() && self.prefs.desktop.celebration_effects {
+            self.desktop.merge_effect = Some(std::time::Instant::now());
+        }
         // Load GitHub PRs once the local sessions (and their repos) are known, then every few minutes.
         if self.github.stale() && !self.hub.loading {
             self.refresh_github();

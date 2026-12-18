@@ -23,6 +23,47 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
+    fn navigation_icon(self, ui: &Ui, center: Pos2, glyph: char, response: &Response) {
+        let color = if response.hovered() || response.has_focus() {
+            theme::fg()
+        } else {
+            theme::fg2()
+        };
+        let stroke = Stroke::new(1., color);
+        let p = ui.painter();
+        match self {
+            Self::Shortcuts => {
+                let body = Rect::from_center_size(center + vec2(0., 1.), vec2(14., 9.));
+                p.rect_stroke(body, 2, stroke, StrokeKind::Inside);
+                p.line_segment([center - vec2(2., 4.), center - vec2(0., 6.)], stroke);
+                p.hline((center.x - 3.)..=(center.x + 3.), center.y + 3., stroke);
+                for x in [-4., -1.5, 1.5, 4.] {
+                    p.circle_filled(center + vec2(x, -0.5), 0.75, color);
+                }
+            }
+            Self::Connections => {
+                for x in [-3.5, 3.5] {
+                    for y in [-3.5, 3.5] {
+                        p.circle_stroke(center + vec2(x, y), 2.1, stroke);
+                    }
+                }
+            }
+            Self::Analytics => {
+                let body = Rect::from_center_size(center - vec2(0., 1.), vec2(13., 10.));
+                p.rect_stroke(body, 2, stroke, StrokeKind::Inside);
+                for (x, height) in [(-3., 2.), (0., 5.), (3., 3.)] {
+                    p.vline(
+                        center.x + x,
+                        (center.y + 2. - height)..=(center.y + 2.),
+                        stroke,
+                    );
+                }
+                p.vline(center.x, (center.y + 4.)..=(center.y + 6.), stroke);
+            }
+            _ => art::glyph_resp(ui, center, glyph, 13., color, response),
+        }
+    }
+
     pub(super) fn title(self) -> &'static str {
         settings_tabs(true)
             .into_iter()
@@ -38,7 +79,7 @@ fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static s
             SettingsTab::Account,
             '\u{e77b}',
             if desktop { "Preferences" } else { "Account" },
-            "Account, profile, theme, high contrast, chat width, plan usage, connected services, and sign-in",
+            "Account, profile, theme, high contrast, error notifications, celebration effects, chat width, plan usage, connected services, and sign-in",
         ),
         (
             SettingsTab::Shortcuts,
@@ -242,6 +283,30 @@ pub(super) fn section_with_frame(
     } else {
         18.
     });
+}
+
+pub(super) fn appearance_row(ui: &mut Ui, title: &str, detail: &str, width: f32) -> Rect {
+    let available = (ui.available_width() - width - 16.).max(1.);
+    let painter = ui.painter();
+    let label = painter.layout(
+        title.into(),
+        FontId::proportional(14.),
+        theme::fg(),
+        available,
+    );
+    let hint = painter.layout(
+        detail.into(),
+        FontId::proportional(13.),
+        theme::fg2(),
+        available,
+    );
+    let height = label.size().y + 4. + hint.size().y;
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height + 20.), Sense::hover());
+    let top = row.left_top() + vec2(0., 10.);
+    let subtitle = top + vec2(0., label.size().y + 4.);
+    ui.painter().galley(top, label, theme::fg());
+    ui.painter().galley(subtitle, hint, theme::fg2());
+    rect(row.right_center() - vec2(width, 14.), width, 28.)
 }
 
 fn kv(ui: &mut Ui, key: &str, value: &str) {
@@ -641,7 +706,7 @@ impl App {
                 &keys,
                 theme::fg2(),
             );
-            nav_r.top() + 94.
+            nav_r.top() + 95.
         } else if narrow {
             nav_r.top() + 10.
         } else {
@@ -667,7 +732,11 @@ impl App {
         } else {
             String::new()
         };
-        let list = Rect::from_min_max(pos2(nav_r.left() + 8., nav_top), nav_r.max - vec2(8., 8.));
+        let inset = if search_visible { 9. } else { 8. };
+        let list = Rect::from_min_max(
+            pos2(nav_r.left() + inset, nav_top),
+            nav_r.max - vec2(8., 8.),
+        );
         let mut nav = child(ui, list, "settings_navigation");
         ScrollArea::vertical()
             .id_salt("settings_sections")
@@ -735,7 +804,9 @@ impl App {
                     } else {
                         r.left_center() + vec2(18., 0.)
                     };
-                    if tab == SettingsTab::Analytics {
+                    if desktop && (narrow || tab != SettingsTab::Organization) {
+                        tab.navigation_icon(ui, center, icon, &resp);
+                    } else if tab == SettingsTab::Analytics {
                         art::icon_resp(ui, center, snapicon::Icon::Gauge, 14., theme::fg2(), &resp);
                     } else if narrow || tab != SettingsTab::Organization {
                         art::glyph_resp(ui, center, icon, 14., theme::fg2(), &resp);
@@ -750,7 +821,7 @@ impl App {
                             ui,
                             r.left_center() + vec2(x, 0.),
                             label,
-                            FontId::proportional(14.),
+                            FontId::proportional(if desktop { 13. } else { 14. }),
                             theme::fg(),
                             r.width() - x - 6.,
                         );
@@ -764,6 +835,11 @@ impl App {
                     ui.label("No matching settings");
                 }
             });
+        if self.settings_tab == SettingsTab::Analytics && self.cloud.snap.connected {
+            self.cloud
+                .quota
+                .poll(ui.ctx(), &self.cloud.snap.billing.org_id);
+        }
         let (_, active_icon, active_title, active_desc) = tabs
             .iter()
             .find(|(tab, ..)| *tab == self.settings_tab)
@@ -878,24 +954,9 @@ impl App {
                 theme::fg(),
                 title_width,
             );
-            if self.settings_tab == SettingsTab::Analytics
-                && title_width >= 460.
-                && let Some((first, end)) = self.cloud.snap.billing.cycle_window
-                && let Some(last) = end.pred_opt()
-            {
-                paint_label(
-                    ui,
-                    pos2(hdr_r.right() - padding, hdr_r.top() + 99.),
-                    &format!(
-                        "{} – {}    Current cycle",
-                        first.format("%m/%d/%Y"),
-                        last.format("%m/%d/%Y")
-                    ),
-                    FontId::proportional(13.),
-                    theme::fg2(),
-                    title_width - 150.,
-                    Align2::RIGHT_CENTER,
-                );
+            if self.settings_tab == SettingsTab::Analytics && title_width >= 460. {
+                let actions = rect(hdr_r.right_top() + vec2(-padding - 315., 89.), 315., 32.);
+                self.cycle_picker(&mut child(ui, actions, "cycle_picker"));
             }
         } else {
             art::glyph(
@@ -954,7 +1015,9 @@ impl App {
                 match self.settings_tab {
                     SettingsTab::Account => self.settings_account(ui),
                     SettingsTab::Shortcuts => self.keyboard_shortcuts(ui),
-                    SettingsTab::Analytics => self.settings_analytics(ui),
+                    SettingsTab::Analytics => {
+                        self.settings_analytics(ui, !desktop || subtitle_width < 460.)
+                    }
                     SettingsTab::Desktop => self.desktop_settings(ui),
                     SettingsTab::Connections => {
                         if desktop && !mirroring && ui.button("Access Mirroring").clicked() {
@@ -976,44 +1039,106 @@ impl App {
             });
     }
 
+    fn cycle_picker(&mut self, ui: &mut Ui) {
+        let history = &mut self.cloud.quota;
+        if history.selected().is_some() || history.show_previous {
+            let has_previous = history.has_previous();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let previous = &mut history.show_previous;
+                ComboBox::from_id_salt("billing_cycle")
+                    .width(132.)
+                    .selected_text(if *previous {
+                        "Previous cycle"
+                    } else {
+                        "Current cycle"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(previous, false, "Current cycle");
+                        ui.add_enabled_ui(has_previous, |ui| {
+                            ui.selectable_value(previous, true, "Previous cycle");
+                        });
+                    });
+                if let Some(cycle) = history.selected() {
+                    let range = format!(
+                        "{} - {}",
+                        cycle.first.format("%-m/%-d/%Y"),
+                        cycle.last.format("%-m/%-d/%Y")
+                    );
+                    ui.label(RichText::new(range).size(13.).color(theme::fg2()));
+                }
+            });
+        } else if let Some((first, end)) = self.cloud.snap.billing.cycle_window
+            && let Some(last) = end.pred_opt()
+        {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let range = format!(
+                    "{} - {}    Current cycle",
+                    first.format("%-m/%-d/%Y"),
+                    last.format("%-m/%-d/%Y")
+                );
+                ui.label(RichText::new(range).size(13.).color(theme::fg2()));
+            });
+        }
+    }
+
     fn billing_chart(&self, ui: &mut Ui, quota: bool) {
         let billing = &self.cloud.snap.billing;
-        let Some((first, end)) = billing.cycle_window else {
-            return;
-        };
-        let span = (end - first).num_days();
-        if span <= 0 {
+        let cycle = self.cloud.quota.selected();
+        let mut points = Vec::new();
+        if let Some(cycle) = cycle {
+            let series = if quota { &cycle.weekly } else { &cycle.spend };
+            points.extend(series.iter().map(|&(date, n)| (date, Some(n))));
+        } else if let Some((first, end)) = billing.cycle_window {
+            let days = (end - first).num_days();
+            if !(1..=366).contains(&days) {
+                return;
+            }
+            for date in first.iter_days().take(days as usize) {
+                let value = self.cloud.daily_usage.get(&date).and_then(|sample| {
+                    if quota {
+                        sample.quota_used.map(|n| n as f64)
+                    } else {
+                        sample.cycle_used
+                    }
+                });
+                points.push((date, value));
+            }
+        } else {
             return;
         }
-        let last = end.pred_opt().unwrap_or(first);
         let ceiling = if quota {
             100.
         } else {
-            let peak = self
-                .cloud
-                .daily_usage
-                .values()
-                .filter_map(|d| d.cycle_used)
-                .fold(billing.cycle_used.unwrap_or_default(), f64::max);
+            let peak = points.iter().filter_map(|(_, n)| *n).fold(0., f64::max);
             (peak / 4.).ceil().max(1.) * 4.
         };
         let format_amount = |value: f64| {
             if quota {
                 format!("{value:.0}%")
-            } else if billing.cycle_in_dollars {
+            } else if cycle.is_some() || billing.cycle_in_dollars {
                 dollars(value)
             } else {
                 format!("{value:.2}")
             }
         };
         let (area, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 264.), Sense::hover());
+            ui.allocate_exact_size(vec2(ui.available_width(), 288.), Sense::hover());
         let axis_width = text_width(ui, &format_amount(ceiling), FontId::proportional(11.)) + 12.;
-        let plot = Rect::from_min_max(area.min + vec2(axis_width, 14.), area.max - vec2(18., 38.));
+        let plot = Rect::from_min_max(area.min + vec2(axis_width, 28.), area.max - vec2(12., 54.));
         let p = ui.painter();
         for i in 1..=4 {
             let y = plot.bottom() - plot.height() * i as f32 / 4.;
-            p.hline(plot.x_range(), y, Stroke::new(1., theme::tint(18)));
+            let grid = if quota && i == 4 {
+                theme::sub()
+            } else {
+                theme::tint(18)
+            };
+            p.extend(Shape::dashed_line(
+                &[pos2(plot.left(), y), pos2(plot.right(), y)],
+                Stroke::new(1., grid),
+                4.,
+                4.,
+            ));
             p.text(
                 pos2(plot.left() - 8., y),
                 Align2::RIGHT_CENTER,
@@ -1027,67 +1152,149 @@ impl App {
             plot.bottom(),
             Stroke::new(1., theme::border()),
         );
-        let intervals = (plot.width() / 58.).floor().clamp(1., 5.) as i64;
-        let x_at = |date: chrono::NaiveDate| {
-            plot.left() + plot.width() * (date - first).num_days() as f32 / (span - 1).max(1) as f32
-        };
-        for i in 0..=intervals.min(span - 1) {
-            let date =
-                first + chrono::Days::new(((span - 1) * i / intervals.min(span - 1).max(1)) as u64);
+        if points.is_empty() {
+            let message = if quota {
+                "No weekly usage"
+            } else {
+                "No on-demand usage"
+            };
             p.text(
-                pos2(x_at(date), plot.bottom() + 19.),
+                plot.center(),
                 Align2::CENTER_CENTER,
-                date.format("%m/%d").to_string(),
-                FontId::proportional(11.),
+                message,
+                FontId::proportional(14.),
                 theme::fg2(),
             );
+            return;
         }
-        for (&date, sample) in self.cloud.daily_usage.range(first..=last) {
-            let value = if quota {
-                sample.quota_used.map(|n| n as f64)
-            } else {
-                sample.cycle_used
-            };
-            if let Some(value) = value {
-                let y = plot.bottom() - plot.height() * (value / ceiling).clamp(0., 1.) as f32;
-                p.circle_filled(pos2(x_at(date), y), 4., theme::primary());
-                if response
-                    .hover_pos()
-                    .is_some_and(|pos| (pos.x - x_at(date)).abs() < 5.)
-                {
-                    response
-                        .clone()
-                        .on_hover_text(format!("{date} · {}", format_amount(value)));
-                }
+        let slot = plot.width() / points.len() as f32;
+        let ticks = (plot.width() / 56.).floor().clamp(1., 6.) as usize;
+        let step = if cycle.is_none()
+            && quota
+            && billing.weekly_quota_pct.is_some()
+            && points.len() <= ticks * 7
+        {
+            7
+        } else {
+            points.len().div_ceil(ticks)
+        };
+        for (index, (date, value)) in points.iter().enumerate() {
+            let x = plot.left() + (index as f32 + 0.5) * slot;
+            if index % step == 0 {
+                let label = p.layout_no_wrap(
+                    date.format("%m/%d").to_string(),
+                    FontId::proportional(11.),
+                    theme::fg2(),
+                );
+                let origin = pos2(x - label.size().x * 0.5, plot.bottom() + 18.);
+                p.add(
+                    epaint::TextShape::new(origin, label, theme::fg2())
+                        .with_angle_and_anchor(-std::f32::consts::FRAC_PI_4, Align2::CENTER_CENTER),
+                );
+            }
+            let Some(value) = *value else { continue };
+            let height = plot.height() * (value / ceiling).clamp(0., 1.) as f32;
+            let y = plot.bottom() - height;
+            if cycle.is_none() {
+                p.circle_filled(pos2(x, y), 4., theme::primary());
+            } else if height > 0. {
+                let width = slot * 0.8;
+                p.rect_filled(
+                    rect(pos2(x - width * 0.5, y), width, height),
+                    2,
+                    theme::primary(),
+                );
+            }
+            if response
+                .hover_pos()
+                .is_some_and(|pos| plot.contains(pos) && (pos.x - x).abs() < slot * 0.5)
+            {
+                let amount = if quota {
+                    format!("{value:.1}%")
+                } else {
+                    format_amount(value)
+                };
+                response.clone().on_hover_text(format!("{date} · {amount}"));
             }
         }
     }
 
-    fn settings_analytics(&mut self, ui: &mut Ui) {
+    fn settings_analytics(&mut self, ui: &mut Ui, inline_picker: bool) {
+        if inline_picker {
+            ui.allocate_ui(vec2(ui.available_width(), 32.), |ui| self.cycle_picker(ui));
+        }
         let billing = &self.cloud.snap.billing;
+        if self.cloud.quota.failed() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if self.cloud.quota.show_previous {
+                    "Could not load the previous cycle."
+                } else {
+                    "Could not load the current cycle history."
+                });
+                if ui.button("Retry").clicked() {
+                    self.cloud.quota.retry();
+                    ui.ctx().request_repaint();
+                }
+            });
+        } else if self.cloud.quota.loading() {
+            ui.spinner();
+        }
+        let cycle = self.cloud.quota.selected();
+        let has_history = cycle.is_some();
         let mut metrics = Vec::new();
-        if let Some((label, used)) = quota_used(billing) {
+        if let Some(cycle) = cycle {
             metrics.push((
-                format!("{label} used"),
-                "Your usage of the quota included as part of your seat",
-                "Current utilization",
-                format!("{used}%"),
+                "Weekly quota used".to_owned(),
+                "Your usage of your weekly quota included as part of your seat",
+                "Weekly average utilization",
+                cycle
+                    .average
+                    .map_or_else(|| "—".to_owned(), |n| format!("{n:.1}%")),
                 true,
             ));
-        }
-        if let Some(used) = billing.cycle_used {
-            let (title, total) = if billing.cycle_in_dollars {
-                ("On-demand spend", dollars(used))
-            } else {
-                ("Current cycle", format!("{used:.2} ACUs"))
-            };
             metrics.push((
-                title.to_owned(),
-                "Usage across Devin Cloud, Desktop, and CLI",
+                "On-demand spend".to_owned(),
+                "Your own on-demand spend across Devin Cloud, Desktop, and CLI.",
                 "Cycle total",
-                total,
+                dollars(cycle.total),
                 false,
             ));
+        } else if self.cloud.quota.show_previous {
+            if !self.cloud.quota.failed() {
+                ui.spinner();
+            }
+        } else {
+            if let Some((label, used)) = quota_used(billing) {
+                metrics.push((
+                    format!("{label} used"),
+                    if billing.weekly_quota_pct.is_some() {
+                        "Your usage of your weekly quota included as part of your seat"
+                    } else {
+                        "Your usage of your daily quota included as part of your seat"
+                    },
+                    "Current utilization",
+                    format!("{used}%"),
+                    true,
+                ));
+            }
+            if let Some(used) = billing.cycle_used {
+                let (title, total) = if billing.cycle_in_dollars {
+                    ("On-demand spend", dollars(used))
+                } else {
+                    ("Current cycle", format!("{used:.2} ACUs"))
+                };
+                metrics.push((
+                    title.to_owned(),
+                    if billing.cycle_in_dollars {
+                        "Your own on-demand spend across Devin Cloud, Desktop, and CLI."
+                    } else {
+                        "Usage across Devin Cloud, Desktop, and CLI"
+                    },
+                    "Cycle total",
+                    total,
+                    false,
+                ));
+            }
         }
         let columns = if ui.available_width() < 600. { 1 } else { 2 };
         for row in metrics.chunks(columns) {
@@ -1096,11 +1303,12 @@ impl App {
                 ui.columns(row.len(), |cols| {
                     for (col, (title, detail, label, number, quota)) in cols.iter_mut().zip(row) {
                         card_frame()
-                            .inner_margin(Margin::symmetric(15, 19))
+                            .inner_margin(Margin::symmetric(15, 24))
                             .fill(theme::desktop_card())
                             .show(col, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.label(RichText::new(title).font(semi(16.)));
+                                ui.add_space(2.);
                                 ui.label(RichText::new(*detail).color(theme::fg2()));
                                 ui.add_space(10.);
                                 ui.label(RichText::new(*label).size(12.).color(theme::fg2()));
@@ -1112,22 +1320,22 @@ impl App {
             });
             ui.add_space(16.);
         }
-        if !metrics.is_empty() && billing.cycle_window.is_some() {
+        if !metrics.is_empty() && !has_history && billing.cycle_window.is_some() {
             ui.label(
                 RichText::new("Daily observations since opening Devin Rust")
                     .size(12.)
                     .color(theme::fg2()),
             );
-            ui.add_space(12.);
         }
-        if self.hub.ready || !self.hub.sessions.is_empty() {
-            self.local_usage(ui);
-            ui.add_space(16.);
+        if has_history {
+            ui.add_space(13.);
         }
+        self.local_usage(ui);
+        ui.add_space(16.);
         let (activity, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 162.), Sense::hover());
         self.activity_card(ui, activity);
-        if self.cloud.snap.billing.cycle_used.is_some() {
+        if !self.cloud.quota.show_previous && self.cloud.snap.billing.cycle_used.is_some() {
             ui.add_space(12.);
             let (usage, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 112.), Sense::hover());
@@ -1148,7 +1356,8 @@ impl App {
             format!("{} plan", b.plan_name)
         };
         let profile_url = format!("{DEVIN_WEB}/settings/preferences");
-        section(ui, "Profile", |ui| {
+        let profile_frame = card_frame().inner_margin(Margin::symmetric(18, 11));
+        section_with_frame(ui, "Profile", profile_frame, |ui| {
             if theme::desktop() {
                 ui.spacing_mut().item_spacing.y = 12.;
             }
@@ -1180,11 +1389,33 @@ impl App {
                 let value_area =
                     desktop::settings_row(ui, title, description, ui.available_width() * 0.52);
                 let value_area = if title == "Name" && value_area.width() >= 100. {
-                    let edit = rect(value_area.right_top() - vec2(56., 0.), 56., 28.);
-                    if ui.place(edit, Button::new("Edit")).clicked() {
+                    let size = text_width(ui, value, FontId::proportional(13.)) + 42.;
+                    let edit = rect(value_area.right_top() - vec2(28., 0.), 28., 28.);
+                    let button = rect(
+                        value_area.right_top() - vec2(size.min(value_area.width()), 0.),
+                        size.min(value_area.width()),
+                        28.,
+                    );
+                    let pencil = hit(ui, edit, "edit_name").on_hover_text("Edit profile");
+                    ui.painter().rect_filled(button, 5, theme::tint(14));
+                    ui.painter().rect_stroke(
+                        button,
+                        5,
+                        Stroke::new(1., theme::border()),
+                        StrokeKind::Inside,
+                    );
+                    art::icon_resp(
+                        ui,
+                        edit.center(),
+                        snapicon::Icon::Edit,
+                        14.,
+                        theme::fg2(),
+                        &pencil,
+                    );
+                    if pencil.clicked() {
                         cloud::open_url(&profile_url);
                     }
-                    Rect::from_min_max(value_area.min, value_area.max - vec2(64., 0.))
+                    Rect::from_min_max(button.min + vec2(8., 0.), edit.left_bottom())
                 } else {
                     value_area
                 };
@@ -1211,50 +1442,85 @@ impl App {
         let mut theme_id = self.prefs.theme;
         let mut contrast = self.prefs.desktop.high_contrast;
         let mut wide_chat = self.prefs.desktop.wide_chat;
+        let mut changed = false;
         section(ui, "Appearance", |ui| {
             let width = 180_f32.min(ui.available_width() * 0.45);
             let r = desktop::settings_row(ui, "Theme", "Select your preferred color theme", width);
             let mut picker = child(ui, r, "appearance");
             ComboBox::from_id_salt("theme")
                 .width(r.width())
-                .selected_text(theme_id.palette().name)
+                .selected_text(theme_id.palette().name.trim_start_matches("Desktop "))
                 .show_ui(&mut picker, |ui| {
                     for id in theme::ThemeId::ALL {
-                        ui.selectable_value(&mut theme_id, id, id.palette().name);
+                        ui.selectable_value(
+                            &mut theme_id,
+                            id,
+                            id.palette().name.trim_start_matches("Desktop "),
+                        );
                     }
                 });
-            for (title, description, setting, labels) in [
+            let r = appearance_row(
+                ui,
+                "High contrast mode",
+                "Increase color contrast across the app, or follow your operating system setting.",
+                width,
+            );
+            let mut picker = child(ui, r, "contrast");
+            ComboBox::from_id_salt("contrast")
+                .width(width)
+                .selected_text(match contrast {
+                    None => "System",
+                    Some(false) => "Off",
+                    Some(true) => "On",
+                })
+                .show_ui(&mut picker, |ui| {
+                    ui.selectable_value(&mut contrast, None, "System");
+                    ui.selectable_value(&mut contrast, Some(false), "Off");
+                    ui.selectable_value(&mut contrast, Some(true), "On");
+                });
+
+            for (title, detail, tip, enabled) in [
                 (
-                    "High contrast mode",
-                    "Increase contrast across the app",
-                    &mut contrast,
-                    ["Off", "On"],
+                    "Keep error notifications until dismissed",
+                    "Session errors stay on screen until you close them",
+                    "Otherwise session errors close after 10 seconds.",
+                    &mut self.prefs.desktop.keep_errors,
                 ),
                 (
-                    "Chat width",
-                    "Set the width of the conversation",
-                    &mut wide_chat,
-                    ["Default", "Full width"],
+                    "Celebration effects",
+                    "Plays confetti when one of your pull requests merges",
+                    "Show confetti when a GitHub refresh detects a merge.",
+                    &mut self.prefs.desktop.celebration_effects,
                 ),
             ] {
-                let r = desktop::settings_row(ui, title, description, width);
-                let mut picker = child(ui, r, title);
-                ComboBox::from_id_salt(title)
-                    .width(width)
-                    .selected_text(labels[usize::from(*setting)])
-                    .show_ui(&mut picker, |ui| {
-                        ui.selectable_value(setting, false, labels[0]);
-                        ui.selectable_value(setting, true, labels[1]);
-                    });
+                let slot = appearance_row(ui, title, detail, 38.);
+                let bounds = Rect::from_center_size(slot.center(), vec2(38., 21.));
+                let mut toggle = child(ui, bounds, title);
+                if model_picker::toggle_switch(&mut toggle, title, *enabled)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    *enabled = !*enabled;
+                    changed = true;
+                }
             }
+            let r = appearance_row(ui, "Chat width", "Set the width of the conversation", width);
+            let mut picker = child(ui, r, "chat_width");
+            ComboBox::from_id_salt("chat_width")
+                .width(width)
+                .selected_text(if wide_chat { "Full width" } else { "Default" })
+                .show_ui(&mut picker, |ui| {
+                    ui.selectable_value(&mut wide_chat, false, "Default");
+                    ui.selectable_value(&mut wide_chat, true, "Full width");
+                });
         });
+        changed |= self.prefs.desktop.wide_chat != wide_chat;
+        self.prefs.desktop.wide_chat = wide_chat;
         if theme_id != self.prefs.theme || contrast != self.prefs.desktop.high_contrast {
             self.prefs.desktop.high_contrast = contrast;
-            theme::set_high_contrast(contrast);
+            theme::set_high_contrast(contrast.unwrap_or_else(platform::high_contrast));
             self.set_theme(theme_id);
-        }
-        if wide_chat != self.prefs.desktop.wide_chat {
-            self.prefs.desktop.wide_chat = wide_chat;
+        } else if changed {
             self.save_prefs();
         }
 
@@ -1392,6 +1658,8 @@ impl App {
         self.prefs.org_id = org_id.clone();
         self.save_prefs();
         self.cloud.org_pref = org_id;
+        self.cloud.quota = Default::default();
+        self.cloud.connections = Default::default();
         self.cloud.snap = Default::default();
         self.cloud.refresh(self.ctx.clone());
         self.notice = "Switching organization...".into();

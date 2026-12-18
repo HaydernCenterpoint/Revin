@@ -19,6 +19,8 @@ pub struct Session {
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
     #[serde(default)]
+    pub local_usage: crate::dashboard::LocalUsage,
+    #[serde(default)]
     pub theme: crate::theme::ThemeId,
     #[serde(default)]
     pub desktop: crate::desktop::Preferences,
@@ -216,6 +218,11 @@ fn prefs_round_trip() -> io::Result<()> {
     p.desktop.board = serde_json::from_value(board.clone())?;
     p.desktop.split_fraction = Some(0.375);
     p.desktop.flash_window = true;
+    assert_eq!(p.desktop.high_contrast, None);
+    assert!(p.desktop.celebration_effects);
+    p.desktop.high_contrast = Some(false);
+    p.desktop.keep_errors = true;
+    p.desktop.celebration_effects = false;
     save_prefs(&path, &p)?;
     let loaded = load_prefs(&path);
     assert!(loaded.done_ids.contains("slimy-slipper"));
@@ -223,5 +230,8 @@ fn prefs_round_trip() -> io::Result<()> {
     assert_eq!(serde_json::to_value(loaded.desktop.board)?, board);
     assert_eq!(loaded.desktop.split_fraction, Some(0.375));
     assert!(loaded.desktop.flash_window);
+    assert_eq!(loaded.desktop.high_contrast, Some(false));
+    assert!(loaded.desktop.keep_errors);
+    assert!(!loaded.desktop.celebration_effects);
     Ok(())
 }

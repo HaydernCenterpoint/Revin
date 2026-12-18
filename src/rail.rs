@@ -14,6 +14,12 @@ pub enum SidePanel {
 }
 
 impl App {
+    // Keep the seven navigation actions within the 185 px above the session
+    // list in Board and Split, including while the sidebar is animating.
+    fn compact_navigation(&self) -> bool {
+        theme::desktop() && matches!(self.view, View::Board | View::Split) && !self.desktop_shell()
+    }
+
     /// One unified sidebar item: icon stays anchored at x = RAIL_W / 2 while the pill and label expand smoothly.
     fn sidebar_item(
         &self,
@@ -26,7 +32,13 @@ impl App {
         expand_t: f32,
     ) -> Response {
         let row_w = (r.width() - 16.).max(36.);
-        let height = if self.desktop_shell() { 36. } else { 32. };
+        let height = if self.compact_navigation() {
+            24.
+        } else if self.desktop_shell() {
+            36.
+        } else {
+            32.
+        };
         let row = rect(pos2(r.left() + 8., row_y - height * 0.5), row_w, height);
         let mut resp = ui
             .interact(row, ui.scope_id().with(("rail", label)), Sense::click())
@@ -77,8 +89,9 @@ impl App {
 
     /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
     pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
-        // Reserve scrollable space for sessions below the expanded navigation.
-        let min_height = if !self.desktop_shell() && r.width() >= 180. {
+        // Only force space for the list on session views. At high zoom the
+        // Home footer should come directly after navigation.
+        let min_height = if self.compact_navigation() && r.width() >= 180. {
             510.
         } else if self.desktop_shell() {
             // Five rows above the divider and four controls in the footer.
@@ -120,8 +133,14 @@ impl App {
     fn rail_navigation(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) -> f32 {
         let desktop = self.desktop_shell();
         let x = r.left() + RAIL_W * 0.5;
-        let step = if desktop { 38. } else { 34. };
-        let mut row_y = r.top() + if desktop { 22. } else { 24. };
+        let (top, step, bottom) = if self.compact_navigation() {
+            (15., 26., 14.)
+        } else if desktop {
+            (22., 38., 22.)
+        } else {
+            (24., 34., 22.)
+        };
+        let mut row_y = r.top() + top;
         let home_active = self.view == View::Sessions
             && self.side_panel == SidePanel::Sessions
             && !self.chatting;
@@ -319,7 +338,7 @@ impl App {
             None => {}
         }
 
-        row_y + 22.
+        row_y + bottom
     }
 
     fn sidebar_footer(
