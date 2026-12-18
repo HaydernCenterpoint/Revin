@@ -778,7 +778,7 @@ impl App {
     }
 
     pub fn workspace(&mut self, ui: &mut Ui, mut area: Rect) {
-        let split = self.view == View::Split && self.compact_chat(ui);
+        let split = theme::desktop() && self.view == View::Split && self.chatting;
         let desktop_editor = theme::desktop() && self.view == View::Editor;
         let paper = if (split || desktop_editor) && theme::is_light() {
             theme::surface()
@@ -944,7 +944,7 @@ impl App {
             return;
         }
 
-        let show_shortcut = bar.width() >= 390.;
+        let show_shortcut = !compact_tabs && bar.width() >= 390.;
         let save_width = if show_shortcut { 112. } else { 56. };
         let save_r = rect(
             pos2(bar.right() - save_width - 10., bar.center().y - 14.),
@@ -1069,35 +1069,96 @@ impl App {
             return;
         }
 
-        pill(ui, save_r);
-        let save_resp = ui
-            .interact(save_r, ui.scope_id().with("editor_save"), Sense::click())
-            .on_hover_text(format!("Save ({}S)", platform::SHORTCUT))
-            .on_hover_cursor(CursorIcon::PointingHand);
-        selection_fill(
-            ui,
-            save_r,
-            &save_resp,
-            self.editor.tabs[self.editor.active].dirty(),
-        );
-        p.text(
-            pos2(save_r.left() + 12., save_r.center().y),
-            Align2::LEFT_CENTER,
-            "Save",
-            FontId::proportional(13.),
-            theme::fg(),
-        );
-        if show_shortcut {
-            p.text(
-                pos2(save_r.right() - 10., save_r.center().y),
-                Align2::RIGHT_CENTER,
-                format!("{}S", platform::SHORTCUT),
-                FontId::proportional(11.),
-                theme::sub(),
+        let save = if compact_tabs {
+            let split_button = rect(save_r.min, 28., 28.);
+            let split_response =
+                hit(ui, split_button, "toggle_editor_split").on_hover_text(if split {
+                    "Open editor"
+                } else {
+                    "Show agents side by side"
+                });
+            selection_fill(ui, split_button, &split_response, false);
+            art::icon_resp(
+                ui,
+                split_button.center(),
+                snapicon::Icon::PanelLeft,
+                15.,
+                theme::fg2(),
+                &split_response,
             );
-        }
-        let save =
-            save_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
+            if split_response.clicked() {
+                if split {
+                    self.open_editor_mode(ide::IdeEngine::BuiltIn);
+                } else {
+                    self.goto_view(View::Split);
+                }
+            }
+            let more = rect(split_button.right_top(), 28., 28.);
+            let actions = hit(ui, more, "editor_actions").on_hover_text("Editor actions");
+            selection_fill(ui, more, &actions, false);
+            art::icon_resp(
+                ui,
+                more.center(),
+                snapicon::Icon::More,
+                14.,
+                theme::fg2(),
+                &actions,
+            );
+            let mut save = false;
+            motion::menu_end(&actions, 190., |ui| {
+                if ui
+                    .button(format!("Save    {}S", platform::SHORTCUT))
+                    .clicked()
+                {
+                    save = true;
+                    ui.close();
+                }
+                for (label, line) in [("Go to File…", false), ("Go to Line…", true)] {
+                    if ui.button(label).clicked() {
+                        self.editor.open_picker(&self.folder, line);
+                        ui.close();
+                    }
+                }
+                if ui
+                    .selectable_label(self.terminal.open, "Terminal")
+                    .clicked()
+                {
+                    self.terminal.open = !self.terminal.open;
+                    ui.close();
+                }
+            });
+            save
+        } else {
+            pill(ui, save_r);
+            let save_resp = ui
+                .interact(save_r, ui.scope_id().with("editor_save"), Sense::click())
+                .on_hover_text(format!("Save ({}S)", platform::SHORTCUT))
+                .on_hover_cursor(CursorIcon::PointingHand);
+            selection_fill(
+                ui,
+                save_r,
+                &save_resp,
+                self.editor.tabs[self.editor.active].dirty(),
+            );
+            p.text(
+                pos2(save_r.left() + 12., save_r.center().y),
+                Align2::LEFT_CENTER,
+                "Save",
+                FontId::proportional(13.),
+                theme::fg(),
+            );
+            if show_shortcut {
+                p.text(
+                    pos2(save_r.right() - 10., save_r.center().y),
+                    Align2::RIGHT_CENTER,
+                    format!("{}S", platform::SHORTCUT),
+                    FontId::proportional(11.),
+                    theme::sub(),
+                );
+            }
+            save_resp.clicked()
+        };
+        let save = save || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
 
         let tab = &mut self.editor.tabs[self.editor.active];
         let mut body = child(ui, body_r, "code");

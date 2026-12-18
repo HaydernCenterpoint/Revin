@@ -867,6 +867,7 @@ impl App {
             self.bots_page.sidebar_open = true;
             if self.loading_bots() {
                 art::devin_logo_sized(ui.painter(), center.center(), 44., theme::desktop_card());
+                self.bot_loading_preview(ui, center);
             } else {
                 ui.painter().text(center.center(), Align2::CENTER_CENTER,
                     "Select or create a bot", semi(14.), theme::sub());
@@ -882,6 +883,52 @@ impl App {
             && self.cloud.loading
             && self.cloud.snap.bots.is_empty()
             && self.prefs.bots.is_empty()
+    }
+
+    fn bot_loading_preview(&self, ui: &Ui, area: Rect) {
+        if area.height() < 320. {
+            return;
+        }
+        let p = ui.painter();
+        let fill = theme::desktop_card();
+        let avatar = Rect::from_center_size(area.center_top() + vec2(0., 39.), Vec2::splat(60.));
+        p.rect_filled(avatar, 14, fill);
+        p.rect_filled(
+            Rect::from_center_size(avatar.center_bottom() + vec2(0., 22.), vec2(98., 32.)),
+            16,
+            fill,
+        );
+
+        // Reserve the composer without binding the previous session's draft to an unknown bot.
+        let width = (area.width() - 20.).min(712.);
+        let layout = Composer::session(width, true);
+        let height = layout.height(ui, width, "", false, 0.);
+        let field = Rect::from_center_size(
+            area.center_bottom() - vec2(0., 9. + height / 2.),
+            vec2(width, height),
+        );
+        p.rect_filled(field, layout.radius, fill);
+        p.rect_stroke(
+            field,
+            layout.radius,
+            Stroke::new(1., theme::border()),
+            StrokeKind::Inside,
+        );
+        p.rect_filled(
+            rect(field.min + vec2(18., 20.), 172_f32.min(width - 36.), 12.),
+            5,
+            theme::tint(16),
+        );
+        let y = layout.toolbar_top(field) + 14.;
+        for x in [
+            field.left() + 27.,
+            field.left() + 55.,
+            field.right() - 82.,
+            field.right() - 54.,
+        ] {
+            p.circle_filled(pos2(x, y), 7., theme::tint(16));
+        }
+        p.circle_filled(pos2(field.right() - 27., y), 14., theme::tint(46));
     }
 
     fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect, narrow: bool) {
@@ -912,9 +959,15 @@ impl App {
                 self.bots_page.narrow_picker = false;
             }
         } else {
-            ui.painter().text(pos2(header.left() + 2., header.center().y), Align2::LEFT_CENTER, "Bots", semi(15.), theme::fg());
+            ui.painter().text(
+                pos2(header.left() + 3., header.center().y),
+                Align2::LEFT_CENTER,
+                "Bots",
+                semi(if desktop { 14. } else { 15. }),
+                theme::fg(),
+            );
         }
-        let mut x = header.right() - 15.;
+        let mut x = header.right() - if desktop { 10. } else { 15. };
         let more_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
         let more = icon_button(ui, more_r, Icon::More, "More", "bots_more");
         x -= 29.;
@@ -962,7 +1015,8 @@ impl App {
         ScrollArea::vertical().auto_shrink([false, false]).show(&mut body_ui, |ui| {
             if self.loading_bots() {
                 let fill = theme::desktop_card();
-                ui.add_space(4.);
+                ui.spacing_mut().item_spacing.y = 6.;
+                ui.add_space(2.);
                 for _ in 0..3 {
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
                     ui.painter().circle_filled(row.left_center() + vec2(28., 0.), 18., fill);
@@ -974,7 +1028,7 @@ impl App {
                 if self.cloud.snap.sessions.is_empty() {
                     ui.add_space(6.);
                     ui.separator();
-                    ui.add_space(10.);
+                    ui.add_space(7.);
                     let (panel, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 190.), Sense::hover());
                     let start = panel.min + vec2(10., 0.);

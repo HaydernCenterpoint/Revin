@@ -282,7 +282,7 @@ impl App {
         );
         if !compact {
             p.text(
-                side.min + vec2(16., 21.),
+                side.min + vec2(15., 21.),
                 Align2::LEFT_CENTER,
                 "Customizations",
                 semi(14.),
@@ -309,7 +309,7 @@ impl App {
         let mut nav = child(
             ui,
             Rect::from_min_max(
-                side.min + vec2(8., if compact { 8. } else { 44. }),
+                side.min + vec2(8., if compact { 8. } else { 45. }),
                 side.max - vec2(8., 8.),
             ),
             "customize_sidebar",
@@ -338,12 +338,17 @@ impl App {
                     }
                 }
                 if !compact {
+                    ui.add_space(4.);
                     let (header, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
                     centered_label(
                         ui,
                         header.left_center() + vec2(10., 0.),
-                        "Installed",
+                        &if self.hub.plugins.is_empty() {
+                            "Installed".to_owned()
+                        } else {
+                            format!("Installed  {}", self.hub.plugins.len())
+                        },
                         semi(13.),
                         theme::fg(),
                         header.width() - 42.,
@@ -356,7 +361,10 @@ impl App {
                         .on_hover_text("Install plugins in Devin Cloud");
                     art::icon_resp(ui, plus.center(), Icon::Plus, 14., theme::fg2(), &add);
                     if add.clicked() {
-                        self.browse(&format!("{}/customize?tab=plugins", account::DEVIN_WEB));
+                        self.browse(&format!(
+                            "{}/customize?tab=plugins&scope=personal&browse=true",
+                            account::DEVIN_WEB
+                        ));
                     }
                     let mut selected = None;
                     for plugin in &self.hub.plugins {
@@ -385,17 +393,61 @@ impl App {
         let panel = Rect::from_min_max(side.right_top(), area.max);
         let width = (panel.width() - 32.).min(700.);
         let x = panel.center().x - width / 2.;
-        let y = panel.top() + if panel.height() >= 560. { 124. } else { 30. };
+        let y = panel.top() + if panel.height() >= 560. { 123. } else { 30. };
         let plugins = self.tools_tab == Plugins;
         let mut focus_filter = false;
         if plugins {
             let org = &self.cloud.snap.billing.org_name;
-            let title = if org.is_empty() {
-                "Installed plugins".to_owned()
+            let prefix = if width >= 365. {
+                "Install plugins for"
             } else {
-                format!("Installed plugins in {org}")
+                "Plugins"
             };
-            centered_label(ui, pos2(x, y), &title, semi(17.), theme::fg(), width - 98.);
+            let title =
+                centered_label(ui, pos2(x, y), prefix, semi(17.), theme::fg(), width - 190.);
+            let picker = rect(title.right_center() + vec2(4., -14.), 80., 28.);
+            let scope =
+                hit(ui, picker, "plugin_scope").on_hover_text("Choose where to install plugins");
+            let color = if theme::is_light() {
+                theme::primary()
+            } else {
+                Color32::from_rgb(70, 181, 255)
+            };
+            ui.painter().text(
+                picker.left_center() + vec2(4., 0.),
+                Align2::LEFT_CENTER,
+                "Myself",
+                semi(17.),
+                color,
+            );
+            art::chevron(
+                ui.painter(),
+                picker.right_center() - vec2(10., 0.),
+                Vec2::Y,
+                color,
+            );
+            if !org.is_empty() && width > 440. {
+                let start = picker.right_center() + vec2(7., 0.);
+                centered_label(
+                    ui,
+                    start,
+                    &format!("in {org}"),
+                    FontId::proportional(17.),
+                    theme::fg2(),
+                    x + width - start.x - 100.,
+                );
+            }
+            motion::menu(&scope, 195., |ui| {
+                for (name, target) in [("Myself", "personal"), ("Organization", "organization")] {
+                    if ui.button(name).clicked() {
+                        self.browse(&format!(
+                            "{}/customize?tab=plugins&scope={target}&browse=true",
+                            account::DEVIN_WEB
+                        ));
+                        ui.close();
+                    }
+                }
+            });
             let search = hit(
                 ui,
                 rect(pos2(x + width - 94., y - 14.), 28., 28.),
@@ -448,11 +500,16 @@ impl App {
                 &manage,
             );
             if manage.clicked() {
-                self.browse(&format!("{}/customize?tab={slug}", account::DEVIN_WEB));
+                let query = if plugins {
+                    "plugins&scope=personal&browse=true"
+                } else {
+                    slug
+                };
+                self.browse(&format!("{}/customize?tab={query}", account::DEVIN_WEB));
             }
         }
         let bounds = Rect::from_min_max(
-            pos2(x, y + if plugins { 19. } else { 30. }),
+            pos2(x, y + if plugins { 23. } else { 30. }),
             pos2(x + width, panel.bottom() - 16.),
         );
         let mut body = child(ui, bounds, "customize_content");
@@ -648,7 +705,7 @@ impl App {
     }
 
     fn installed_plugins(&mut self, ui: &mut Ui, focus_filter: bool) {
-        ui.label(RichText::new("Bundles of rules, skills, hooks, MCPs, and subagents installed across cloud and local").color(theme::fg2()));
+        ui.label(RichText::new("Bundles of skills, rules, hooks, MCPs, and subagents installed across cloud and local").size(13.).color(theme::fg2()));
         ui.add_space(18.);
         let search_id = ui.make_persistent_id("plugin_search");
         if focus_filter
@@ -676,11 +733,13 @@ impl App {
             .id_salt("installed_plugins")
             .show(ui, |ui| {
                 let columns = if ui.available_width() >= 540. { 2 } else { 1 };
+                ui.spacing_mut().item_spacing = vec2(28., 2.);
                 if plugins.is_empty() {
                     if self.hub.loading {
                         let fill = theme::desktop_card();
                         let (heading, _) = ui.allocate_exact_size(vec2(96., 20.), Sense::hover());
                         ui.painter().rect_filled(heading, 6, fill);
+                        ui.add_space(10.);
                         for _ in 0..2 {
                             ui.columns(columns, |panes| {
                                 for pane in panes {
@@ -690,12 +749,12 @@ impl App {
                                     );
                                     let start = row.left_center() - vec2(0., 18.);
                                     pane.painter().rect_filled(rect(start, 36., 36.), 8, fill);
-                                    for (dy, fraction) in [(4., 0.45), (24., 0.72)] {
+                                    for (dy, fraction) in [(3., 0.39), (23., 0.61)] {
                                         pane.painter().rect_filled(
                                             rect(
-                                                start + vec2(48., dy),
-                                                (row.width() - 48.).max(0.) * fraction,
-                                                10.,
+                                                start + vec2(46., dy),
+                                                (row.width() - 46.).max(0.) * fraction,
+                                                12.,
                                             ),
                                             4,
                                             fill,
@@ -712,16 +771,22 @@ impl App {
                         ui.label("No installed plugins found");
                     }
                 }
+                if !plugins.is_empty() {
+                    ui.label(
+                        RichText::new(format!("Installed  {}", plugins.len())).font(semi(14.)),
+                    );
+                    ui.add_space(10.);
+                }
                 for pair in plugins.chunks(columns) {
                     ui.columns(columns, |panes| {
                         for (pane, plugin) in panes.iter_mut().zip(pair) {
                             let (row, _) = pane.allocate_exact_size(
-                                vec2(pane.available_width(), 64.),
+                                vec2(pane.available_width(), 52.),
                                 Sense::hover(),
                             );
                             let tile = Rect::from_center_size(
-                                row.left_center() + vec2(20., 0.),
-                                vec2(38., 38.),
+                                row.left_center() + vec2(18., 0.),
+                                vec2(36., 36.),
                             );
                             pane.painter().rect_filled(tile, 8, theme::desktop_card());
                             snapicon::paint(
@@ -732,7 +797,7 @@ impl App {
                                 theme::fg2(),
                                 0.,
                             );
-                            let start = row.left_center() + vec2(52., 0.);
+                            let start = row.left_center() + vec2(46., 0.);
                             let color = if plugin.active {
                                 theme::green()
                             } else {
@@ -748,7 +813,13 @@ impl App {
                                 theme::fg(),
                                 row.width() - 56.,
                             );
-                            let status = format!("v{} · {}", plugin.version, plugin.state);
+                            let status = if plugin.version.is_empty() {
+                                plugin.state.clone()
+                            } else if plugin.state.is_empty() {
+                                format!("v{}", plugin.version)
+                            } else {
+                                format!("v{} · {}", plugin.version, plugin.state)
+                            };
                             centered_label(
                                 pane,
                                 start + vec2(15., 10.),

@@ -947,9 +947,14 @@ impl App {
             } else {
                 subtitle_width
             };
+            let title_y = if self.settings_tab == SettingsTab::Desktop {
+                91.
+            } else {
+                99.
+            };
             centered_label(
                 ui,
-                hdr_r.min + vec2(padding, 99.),
+                hdr_r.min + vec2(padding, title_y),
                 active_title,
                 semi(17.),
                 theme::fg(),
@@ -1444,7 +1449,12 @@ impl App {
         let mut contrast = self.prefs.desktop.high_contrast;
         let mut wide_chat = self.prefs.desktop.wide_chat;
         let mut changed = false;
-        section(ui, "Appearance", |ui| {
+        if theme::desktop() {
+            ui.add_space(-4.);
+        }
+        let appearance = card_frame().inner_margin(Margin::symmetric(18, 11));
+        section_with_frame(ui, "Appearance", appearance, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.;
             let width = 180_f32.min(ui.available_width() * 0.45);
             let r = desktop::settings_row(ui, "Theme", "Select your preferred color theme", width);
             let mut picker = child(ui, r, "appearance");
@@ -1661,6 +1671,7 @@ impl App {
         self.cloud.org_pref = org_id;
         self.cloud.quota = Default::default();
         self.cloud.connections = Default::default();
+        self.cloud.notifications = Default::default();
         self.cloud.snap = Default::default();
         self.cloud.refresh(self.ctx.clone());
         self.notice = "Switching organization...".into();

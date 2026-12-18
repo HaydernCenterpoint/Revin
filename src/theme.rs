@@ -374,7 +374,7 @@ pub fn surface() -> Color32 {
 }
 pub fn window_bar() -> Color32 {
     if current_id() == ThemeId::DesktopDark {
-        Color32::from_gray(48)
+        Color32::from_rgb(49, 50, 50)
     } else {
         chrome()
     }

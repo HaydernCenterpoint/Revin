@@ -98,6 +98,7 @@ pub enum Selection {
 /// One row in the session lists: a local ACP session, a Devin Cloud session or an unsent draft.
 #[derive(Clone)]
 pub struct Entry {
+    pub pinned: bool,
     pub sel: Selection,
     pub title: String,
     pub when: String,
@@ -738,6 +739,7 @@ impl App {
         let mut out = Vec::new();
         for cs in &self.cloud.snap.sessions {
             out.push(Entry {
+                pinned: cs.pinned,
                 sel: Selection::Cloud(cs.id.clone()),
                 title: cs.title.clone(),
                 when: cloud::format_relative_time(&cs.updated_at),
@@ -754,6 +756,7 @@ impl App {
         for s in &self.hub.sessions {
             let when = cloud::format_relative_time(&s.updated_at);
             out.push(Entry {
+                pinned: false,
                 sel: Selection::Remote(s.id.clone()),
                 title: s.title.clone(),
                 when: if s.is_locked {
@@ -777,6 +780,7 @@ impl App {
             }
             let iso = byom::iso(a.updated);
             out.push(Entry {
+                pinned: false,
                 sel: Selection::Aicore(a.id.clone()),
                 title: a.title.clone(),
                 when: format!("{} · aicore", cloud::format_relative_time(&iso)),
@@ -795,6 +799,7 @@ impl App {
                 continue;
             }
             out.push(Entry {
+                pinned: false,
                 sel: Selection::Draft(i),
                 title: d.prompt.clone(),
                 when: format!("{} · Draft", cloud::format_relative_time(&d.day)),
@@ -1649,7 +1654,10 @@ impl eframe::App for App {
                             Rect::from_min_max(area.min, pos2(page.left() - 1., area.bottom())),
                         );
                     }
-                    if let Some(text) = self.desktop.browser.show(ui, frame, page, self.chatting) {
+                    if !self.browser_start(ui, page)
+                        && let Some(text) =
+                            self.desktop.browser.show(ui, frame, page, self.chatting)
+                    {
                         self.attachments
                             .push(("page-selection.txt".into(), text.into()));
                         self.goto_view(View::Sessions);

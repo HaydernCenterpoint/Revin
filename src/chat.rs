@@ -559,6 +559,79 @@ impl App {
         left
     }
 
+    fn session_toolbar(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+        use snapicon::Icon;
+        let bar = rect(area.min, area.width(), 40.);
+        let y = bar.center().y;
+        let mut end = bar.right() - 6.;
+        for (icon, label) in [
+            (Icon::PanelLeft, "Toggle split"),
+            (Icon::More, "Session actions"),
+            (Icon::Folder, "Toggle file explorer"),
+            (Icon::Share, "Share"),
+        ] {
+            if icon == Icon::Folder && self.view != View::Split {
+                continue;
+            }
+            let show_label = icon == Icon::Share && bar.width() >= 400.;
+            let width = if show_label { 66. } else { 28. };
+            end -= width + 2.;
+            let bounds = rect(pos2(end, y - 14.), width, 28.);
+            let button = hit(ui, bounds, label).on_hover_text(label);
+            selection_fill(ui, bounds, &button, false);
+            art::icon_resp(
+                ui,
+                bounds.left_center() + vec2(14., 0.),
+                icon,
+                14.,
+                theme::fg2(),
+                &button,
+            );
+            if show_label {
+                ui.painter().text(
+                    pos2(end + 25., y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.),
+                    theme::fg2(),
+                );
+            }
+            if icon == Icon::More {
+                self.chat_actions(ui, bar, Some(&button));
+            } else if button.clicked() {
+                match icon {
+                    Icon::Folder => self.editor.split_explorer = !self.editor.split_explorer,
+                    Icon::Share => self.share_session(),
+                    _ if self.view == View::Browser => self.desktop.browser.split = false,
+                    _ => self.goto_view(if self.view == View::Split {
+                        View::Sessions
+                    } else {
+                        View::Split
+                    }),
+                }
+            }
+        }
+        let start = bar.left_center() + vec2(17., 0.);
+        let icon = if self.chat.is_cloud() {
+            Icon::Cloud
+        } else {
+            Icon::Terminal
+        };
+        snapicon::paint(ui.painter(), start, icon, 15., theme::fg2(), 0.);
+        let title = self.chat_title();
+        let label = centered_label(
+            ui,
+            start + vec2(13., 0.),
+            &title,
+            FontId::proportional(13.),
+            theme::fg(),
+            (end - start.x - 20.).max(0.),
+        );
+        ui.interact(label, ui.scope_id().with("session_title"), Sense::hover())
+            .on_hover_text(title);
+        bar.bottom()
+    }
+
     fn chat_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = ui.painter().clone();
         let rule_y = area.top() + 58.;
@@ -577,7 +650,7 @@ impl App {
             title_x += 20.;
         }
 
-        let actions_left = if self.renaming || self.compact_chat(ui) {
+        let actions_left = if self.renaming || (self.compact_chat(ui) && !self.desktop_shell()) {
             area.right()
         } else {
             self.chat_actions(ui, area, None)
@@ -1617,14 +1690,26 @@ impl App {
         } else {
             780.
         };
-        let margin = if self.view == View::Split && theme::desktop() { 16. } else { 28. };
+        let split = theme::desktop()
+            && (self.view == View::Split
+                || (self.view == View::Browser && self.desktop.browser.split));
+        let margin = if split { 16. } else { 28. };
         let col_w = (area.width() - 2. * margin)
             .clamp(300., max_width)
             .min(area.width() - 16.);
         let left = area.center().x - col_w / 2.;
         let compact = self.compact_chat(ui);
-        let mut top = if compact && !self.renaming && self.chat.connected && self.chat.reconnecting.is_none() {
-            area.top() + 8.
+        let show_toolbar = self.desktop_shell() && area.width() >= 200.;
+        let mut top = if (compact || show_toolbar)
+            && !self.renaming
+            && self.chat.connected
+            && self.chat.reconnecting.is_none()
+        {
+            if self.desktop_shell() {
+                self.session_toolbar(ui, area) + 8.
+            } else {
+                area.top() + 8.
+            }
         } else {
             self.chat_header(ui, area) + 14.
         };
@@ -1640,7 +1725,6 @@ impl App {
             );
             top += plan_h + 18.;
         }
-        let split = self.view == View::Split && theme::desktop();
         let running_cloud = theme::desktop()
             && self.chat.is_cloud()
             && self.chat.waiting
@@ -1685,7 +1769,10 @@ impl App {
             && !Popup::is_any_open(ui.ctx());
         let composer = if running_cloud {
             rect(
-                pos2(area.center().x - width * 0.5, area.bottom() - 9. - comp_h),
+                pos2(
+                    area.center().x - width * 0.5 + 1.,
+                    area.bottom() - 9. - comp_h,
+                ),
                 width,
                 comp_h,
             )

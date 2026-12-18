@@ -55,37 +55,7 @@ impl App {
                 self.chat_title(),
             ),
         };
-        let mut end = right - 6.;
-        if self.compact_chat(ui) {
-            for (icon, label) in [
-                (Icon::More, "Session actions"),
-                (Icon::Share, "Share session"),
-                (Icon::PanelLeft, "Toggle split"),
-                (Icon::Folder, "Toggle file explorer"),
-            ] {
-                if icon == Icon::Folder && self.view != View::Split {
-                    continue;
-                }
-                end -= 29.;
-                let button =
-                    hit(ui, rect(pos2(end, y - 13.), 26., 26.), label).on_hover_text(label);
-                art::icon_resp(ui, button.rect.center(), icon, 15., theme::fg2(), &button);
-                if icon == Icon::More {
-                    self.chat_actions(ui, bar, Some(&button));
-                } else if button.clicked() {
-                    match icon {
-                        Icon::Folder => self.editor.split_explorer = !self.editor.split_explorer,
-                        Icon::Share => self.share_session(),
-                        _ if self.view == View::Browser => self.desktop.browser.split = false,
-                        _ => self.goto_view(if self.view == View::Split {
-                            View::Sessions
-                        } else {
-                            View::Split
-                        }),
-                    }
-                }
-            }
-        }
+        let end = right - 6.;
         let start = x + 162.;
         // Reserve the overflow button while more tabs might follow.
         let overflow_width = 30.;
@@ -423,6 +393,9 @@ impl App {
         let menu = rect(pos2(x + 13., y - 13.), 71., 26.);
         self.agents_switcher(ui, menu);
         let content_left = bar.left() + chrome_w;
+        if matches!(self.view, View::Board | View::Split) && content_left >= menu.right() + 64. {
+            self.history_buttons(ui, pos2(content_left - 41., y), "sidebar_history");
+        }
         let vline_alpha = ((content_left - (menu.right() + 6.)) / 24.).clamp(0., 1.);
         if vline_alpha > 0. {
             p.vline(
@@ -692,6 +665,9 @@ impl App {
         .into_iter()
         .enumerate()
         {
+            if icon == Icon::Search && self.desktop_shell() {
+                continue;
+            }
             let c = pos2(area.right() - 108. + 26. * index as f32, y);
             let button =
                 hit(ui, Rect::from_center_size(c, vec2(24., 24.)), label).on_hover_text(label);

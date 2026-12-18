@@ -1,10 +1,13 @@
 //! Use the default browser on Linux, including native Wayland sessions.
 use super::*;
+#[path = "browser_start.rs"]
+mod start;
 
 #[derive(Default)]
 pub struct Browser {
     pub split: bool,
     address: String,
+    error: String,
 }
 
 impl App {
@@ -19,6 +22,24 @@ impl App {
 }
 
 impl Browser {
+    fn show_start_page(&self) -> bool {
+        true
+    }
+
+    fn valid_address(&self) -> bool {
+        let url = self.address.trim();
+        url.starts_with("https://") || url.starts_with("http://")
+    }
+
+    fn go(&mut self, _ctx: &Context) {
+        if self.valid_address() {
+            self.error.clear();
+            platform::open_url(self.address.trim());
+        } else {
+            self.error = "Enter a full http:// or https:// address.".into();
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -36,7 +57,7 @@ impl Browser {
                 .hint_text("https:// or http://localhost:port"),
         );
         let url = self.address.trim();
-        let valid = url.starts_with("https://") || url.starts_with("http://");
+        let valid = self.valid_address();
         if panel.add_enabled(valid, Button::new("Open")).clicked()
             || (valid && address.lost_focus() && panel.input(|i| i.key_pressed(Key::Enter)))
         {
