@@ -884,14 +884,14 @@ impl Chat {
                             );
                             art::devin_logo(
                                 ui.painter(),
-                                pos2(head.left() + 7., head.center().y),
-                                theme::fg(),
+                                pos2(head.left() + 9., head.center().y),
+                                theme::primary(),
                             );
                             ui.painter().text(
-                                pos2(head.left() + 22., head.center().y),
+                                pos2(head.left() + 26., head.center().y),
                                 Align2::LEFT_CENTER,
                                 speaker_name,
-                                semi(13.),
+                                semi(14.),
                                 theme::fg(),
                             );
                             ui.add_space(2.);
@@ -1088,24 +1088,18 @@ impl Chat {
 
 impl App {
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
-        if self.view == View::Editor {
-            ui.painter()
-                .rect_filled(c, 10, theme::surface());
-            ui.painter().rect_stroke(
-                c,
-                10,
-                Stroke::new(1., theme::border()),
-                StrokeKind::Inside,
-            );
+        let radius = if self.view == View::Editor { 10 } else { 16 };
+        if self.transport.is_some() {
+            composer_frame(ui, c, radius);
         } else {
-            self.art.panel(ui, c, 14);
+            self.art.panel(ui, c, radius);
         }
         let p = ui.painter().clone();
         if self.transport.is_none() {
             p.text(
                 pos2(c.center().x, c.top() + 32.),
                 Align2::CENTER_CENTER,
-                "This session is disconnected",
+                "Session disconnected",
                 FontId::proportional(13.5),
                 theme::sub(),
             );
@@ -1155,10 +1149,7 @@ impl App {
             ui,
             Rect::from_min_max(
                 pos2(c.left() + 18., text_top),
-                pos2(
-                    c.right() - 18. - queue_space,
-                    c.bottom() - 40. - model_picker::extra_height(c.width()),
-                ),
+                pos2(c.right() - 18. - queue_space, composer_toolbar_top(c) - 4.),
             ),
             "reply",
         );
@@ -1175,6 +1166,7 @@ impl App {
                         RichText::new("Ask Devin a follow-up").color(theme::sub()),
                     ),
             );
+            focus_outline(&p, c, radius, &prompt);
             if self.focus_prompt {
                 prompt.request_focus();
                 self.focus_prompt = false;

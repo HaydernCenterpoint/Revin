@@ -221,22 +221,24 @@ fn push_disc(mesh: &mut epaint::Mesh, center: Pos2, radius: f32, color: Color32,
     }
 }
 
-/// Build one mesh for the Polymet halftone wave and drifting sparkles.
+/// Build the visible part of the halftone wave as one mesh.
 fn dot_wave(canvas: Rect, painted: Rect, id: ThemeId, time: f32) -> Shape {
     let p = id.palette();
 
-    let cell = 13.0_f32;
+    let cell = 11.0_f32;
     let cw = canvas.width().max(1.);
     let ch = canvas.height().max(1.);
     let col_start = (((painted.left() - canvas.left()) / cell).floor().max(0.)) as usize;
     let col_end = (((painted.right() - canvas.left()) / cell).ceil().max(0.)) as usize;
-    let row_start = (((painted.top() - canvas.top()) / cell).floor().max(0.)) as usize;
+    // Anchor the halftone at the lower edge, clear of the prompt and page title.
+    let wave_top = canvas.top() + ch * 0.64;
+    let row_start = ((painted.top().max(wave_top) - canvas.top()) / cell).floor() as usize;
     let row_end = (((painted.bottom() - canvas.top()) / cell).ceil().max(0.)) as usize;
 
     let mut mesh = epaint::Mesh::default();
     for row in row_start..=row_end {
         let cy = canvas.top() + (row as f32 + 0.5) * cell;
-        let ny = (cy - canvas.top()) / ch;
+        let ny = (cy - wave_top) / (ch * 0.46);
         for col in col_start..=col_end {
             let cx = canvas.left() + (col as f32 + 0.5) * cell;
             let nx = (cx - canvas.left()) / cw;
@@ -244,58 +246,9 @@ fn dot_wave(canvas: Rect, painted: Rect, id: ThemeId, time: f32) -> Shape {
             if density < 0.07 {
                 continue;
             }
-            let rad = (density.powf(0.88) * 0.54 * cell).clamp(0.6, 0.53 * cell);
-            let dot_col = lerp_rgb(p.primary, p.accent, mix);
+            let rad = (density.powf(0.88) * 0.38 * cell).max(0.6);
+            let dot_col = lerp_rgb(p.primary, p.accent, mix).gamma_multiply(0.72);
             push_disc(&mut mesh, pos2(cx, cy), rad, dot_col, 10);
-        }
-    }
-
-    // Animated 4-dot geometric sparkles and drifting stars customized per theme.
-    let star_col = if p.light { p.primary } else { p.accent };
-    let drift_up = matches!(id, ThemeId::Ember | ThemeId::Moss | ThemeId::Cherry);
-    for (i, &(sx, sy, base_r, cross)) in [
-        (0.08, 0.14, 3.6, true),
-        (0.24, 0.09, 2.8, false),
-        (0.42, 0.16, 3.2, true),
-        (0.58, 0.08, 2.5, false),
-        (0.71, 0.12, 3.8, true),
-        (0.89, 0.18, 2.7, false),
-        (0.14, 0.84, 2.8, false),
-        (0.32, 0.90, 3.6, true),
-        (0.52, 0.88, 2.6, false),
-        (0.68, 0.85, 3.5, true),
-        (0.84, 0.82, 2.7, false),
-        (0.93, 0.68, 3.4, true),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let phase = i as f32 * 1.17;
-        let twinkle = 0.65 + 0.35 * (time * 1.9 + phase).sin();
-        let dx = (time * 0.55 + phase).sin() * 7.0;
-        let dy = if drift_up {
-            -(((time * 10.0 + phase * 18.0) % 60.0) - 30.0) * 0.35
-        } else {
-            (time * 0.72 + phase * 1.3).cos() * 6.0
-        };
-        let c = pos2(canvas.left() + sx * cw + dx, canvas.top() + sy * ch + dy);
-        if !painted.expand(24.).contains(c) {
-            continue;
-        }
-        let col = if i % 3 == 0 {
-            lerp_rgb(star_col, p.primary, 0.4)
-        } else {
-            star_col
-        };
-        let r = base_r * twinkle;
-        push_disc(&mut mesh, c, r, col, 10);
-        if cross {
-            let off = r * 2.1 + 2.4;
-            let sat = (r * 0.46).max(1.2);
-            push_disc(&mut mesh, pos2(c.x + off, c.y), sat, col, 8);
-            push_disc(&mut mesh, pos2(c.x - off, c.y), sat, col, 8);
-            push_disc(&mut mesh, pos2(c.x, c.y + off), sat, col, 8);
-            push_disc(&mut mesh, pos2(c.x, c.y - off), sat, col, 8);
         }
     }
 
@@ -432,7 +385,7 @@ impl Horizon {
                 .with_texture(self.glass.id(), self.uv(r));
             ui.painter().add(shape);
         } else {
-            let alpha = if p.light { 226 } else { 216 };
+            let alpha = if p.light { 250 } else { 246 };
             let fill = Color32::from_rgba_unmultiplied(p.surface.r(), p.surface.g(), p.surface.b(), alpha);
             ui.painter().rect_filled(r, radius, fill);
         }
@@ -513,11 +466,6 @@ pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
     for (node, radius) in [(a, 4.3), (b, 3.6), (d, 4.)] {
         p.circle_filled(node, radius, color);
     }
-}
-
-pub fn status_mark(p: &Painter, base: Pos2, color: Color32) {
-    p.line_segment([base, base + vec2(0., -16.)], Stroke::new(4., color));
-    p.line_segment([base + vec2(0., -16.), base + vec2(-3.5, -12.5)], Stroke::new(3., color));
 }
 
 #[cfg(test)]

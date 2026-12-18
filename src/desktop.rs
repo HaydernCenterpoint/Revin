@@ -435,15 +435,19 @@ impl App {
         }
     }
 
+    pub fn open_command_palette(&mut self) {
+        self.desktop.palette = true;
+        self.desktop.query.clear();
+        self.desktop.cursor = 0;
+    }
+
     pub fn desktop_shortcuts(&mut self, ctx: &Context) {
         if ctx.memory(|m| m.top_modal_layer().is_some()) || !self.chat.permissions.is_empty() {
             return;
         }
         let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
         if key(Key::K) {
-            self.desktop.palette = true;
-            self.desktop.query.clear();
-            self.desktop.cursor = 0;
+            self.open_command_palette();
         } else if key(Key::N) {
             self.open_new();
             self.goto_view(View::Sessions);
@@ -558,11 +562,8 @@ impl App {
                     i.consume_key(Modifiers::NONE, Key::Enter),
                 )
             });
-            let field = ui.add(
-                TextEdit::singleline(&mut d.query)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Search commands and sessions"),
-            );
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+            let field = search_field(ui, r, &mut d.query, "Search commands and sessions");
             field.request_focus();
             if field.changed() {
                 d.cursor = 0;

@@ -386,32 +386,12 @@ impl App {
                 self.slash.was_open = true;
             }
 
-            let prev_query = self.slash.query.clone();
-            Frame::new()
-                .fill(theme::tint(8))
-                .stroke(Stroke::new(1., theme::tint(18)))
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(8, 5))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (icon_r, _) = ui.allocate_exact_size(vec2(14., 16.), Sense::hover());
-                        art::glyph(ui.painter(), icon_r.center(), '\u{e721}', 12., theme::sub());
-                        let resp = ui.add(
-                            TextEdit::singleline(&mut self.slash.query)
-                                .desired_width(f32::INFINITY)
-                                .frame(Frame::NONE)
-                                .font(FontId::proportional(13.))
-                                .text_color(theme::fg())
-                                .hint_text(
-                                    RichText::new("Search commands and skills").color(theme::sub()),
-                                ),
-                        );
-                        if just_opened {
-                            resp.request_focus();
-                        }
-                    });
-                });
-            if self.slash.query != prev_query {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+            let search = search_field(ui, r, &mut self.slash.query, "Search commands and skills");
+            if just_opened {
+                search.request_focus();
+            }
+            if search.changed() {
                 self.slash.selected = 0;
             }
             ui.add_space(2.);
@@ -800,4 +780,3 @@ mod tests {
         assert_eq!(entry.source_path, "/skills/commit/SKILL.md");
     }
 }
-

@@ -461,9 +461,9 @@ impl App {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let name_r = text_fit_font(
+        let name_r = centered_label(
             ui,
-            body.min + vec2(4., 4.),
+            body.min + vec2(4., 13.),
             &name,
             semi(13.),
             theme::fg(),
@@ -702,9 +702,9 @@ impl App {
         );
 
         if let Some((rel, diff_text)) = self.editor.diff_view.clone() {
-            text_fit_font(
+            centered_label(
                 ui,
-                pos2(bar.left() + 16., bar.center().y - 9.),
+                pos2(bar.left() + 16., bar.center().y),
                 &rel,
                 semi(13.5),
                 theme::fg(),
@@ -749,17 +749,39 @@ impl App {
 
         if self.editor.tabs.is_empty() {
             let c = area.center();
-            art::devin_logo(&p, c + vec2(0., -36.), theme::sub().gamma_multiply(0.55));
-            let hint = p.layout(
-                "Open a file from the explorer to start editing".into(),
-                FontId::proportional(14.),
+            snapicon::paint(
+                &p,
+                c - vec2(0., 48.),
+                snapicon::Icon::FileText,
+                28.,
+                theme::sub(),
+                0.,
+            );
+            p.text(
+                c - vec2(0., 12.),
+                Align2::CENTER_CENTER,
+                "No file open",
+                semi(18.),
+                theme::fg(),
+            );
+            let hint = if self.sidebar {
+                "Select a file in the sidebar"
+            } else {
+                "Show the sidebar to select a file"
+            };
+            let mut job = text::LayoutJob::simple(
+                hint.into(),
+                FontId::proportional(13.5),
                 theme::sub(),
                 (area.width() - 24.).max(1.),
             );
-            let hint_rect = Rect::from_center_size(c, hint.size());
-            p.galley(hint_rect.min, hint, theme::sub());
-            let open_r = Rect::from_center_size(c + vec2(0., 36.), vec2(120., 30.));
-            if ui.place(open_r, Button::new("Open folder...")).clicked() {
+            job.halign = Align::Center;
+            let galley = p.layout_job(job);
+            let top = c + vec2(0., 6.);
+            let open_r =
+                Rect::from_center_size(top + vec2(0., galley.size().y + 32.), vec2(130., 32.));
+            p.galley(top, galley, theme::sub());
+            if ui.place(open_r, Button::new("Open folder…")).clicked() {
                 self.pick_folder();
             }
             return;
@@ -789,12 +811,7 @@ impl App {
                     let w = text_width(ui, &name, FontId::proportional(13.)) + 46.;
                     let (r, resp) = ui.allocate_exact_size(vec2(w, 30.), Sense::click());
                     let active = i == self.editor.active;
-                    let selected =
-                        ui.ctx()
-                            .animate_bool_with_time(resp.id.with("active"), active, 0.15);
-                    let alpha = (selected * 30.).max(motion::hover(ui.ctx(), &resp) * 10.);
-                    ui.painter()
-                        .rect_filled(r, 8, theme::tint(alpha as u8));
+                    selection_fill(ui, r, &resp, active);
                     ui.painter().text(
                         pos2(r.left() + 12., r.center().y),
                         Align2::LEFT_CENTER,
@@ -846,7 +863,12 @@ impl App {
             .interact(save_r, ui.scope_id().with("editor_save"), Sense::click())
             .on_hover_text(format!("Save ({}S)", platform::SHORTCUT))
             .on_hover_cursor(CursorIcon::PointingHand);
-        p.rect_filled(save_r, 8, motion::hover_fill(ui.ctx(), &save_resp, 10));
+        selection_fill(
+            ui,
+            save_r,
+            &save_resp,
+            self.editor.tabs[self.editor.active].dirty(),
+        );
         p.text(
             pos2(save_r.left() + 12., save_r.center().y),
             Align2::LEFT_CENTER,

@@ -256,12 +256,8 @@ impl App {
     /// Search box and matching paths for the Files and Directories submenus.
     fn path_list(&mut self, ui: &mut Ui, list: &[String], make: fn(String) -> Pick) -> Option<Pick> {
         ui.set_min_width(300.);
-        ui.add(
-            TextEdit::singleline(&mut self.context.query)
-                .hint_text("Search")
-                .desired_width(f32::INFINITY),
-        )
-        .request_focus();
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
+        search_field(ui, r, &mut self.context.query, "Search").request_focus();
         let matches = self.context.matching(list);
         if matches.is_empty() {
             ui.label(RichText::new("No matches").color(theme::sub()));
@@ -363,4 +359,3 @@ fn clips_long_text_on_char_boundaries() {
     assert_eq!(head("short"), "short");
     assert_eq!(tail("short"), "short");
 }
-
