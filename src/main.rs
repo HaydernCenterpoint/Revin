@@ -2,7 +2,9 @@
 mod account;
 mod add_menu;
 mod agent;
+mod analysis;
 mod art;
+mod attachments;
 mod audio;
 mod automations;
 mod bots;
@@ -25,6 +27,7 @@ mod ide_win;
 mod model_picker;
 mod motion;
 mod platform;
+mod quotes;
 mod rail;
 mod sessions;
 mod slash_menu;
@@ -456,7 +459,7 @@ struct App {
     history_read_only: bool,
     selected: Option<Selection>,
     draft: String,
-    attachments: Vec<(String, String)>,
+    attachments: Vec<crate::attachments::Attachment>,
     /// Workspace files and folders for the composer's + menu.
     context: add_menu::ContextIndex,
     /// Search and selection state for the composer's / menu.
@@ -665,19 +668,6 @@ impl App {
                 .to_string_lossy()
                 .to_string();
             self.attach_path(&path, name);
-        }
-    }
-
-    /// Attaches a text file up to 200 KB as context named `name`.
-    pub fn attach_path(&mut self, path: &std::path::Path, name: String) {
-        match fs::metadata(path) {
-            Ok(m) if m.len() <= 200_000 => match fs::read_to_string(path) {
-                Ok(content) if !content.contains('\0') => self.attachments.push((name, content)),
-                Ok(_) => self.notice = "Binary files cannot be attached as text context.".into(),
-                Err(e) => self.notice = format!("Could not read file: {e}"),
-            },
-            Ok(_) => self.notice = "Attach text files up to 200 KB.".into(),
-            Err(e) => self.notice = e.to_string(),
         }
     }
 
@@ -1612,7 +1602,8 @@ impl eframe::App for App {
                         );
                     }
                     if let Some(text) = self.desktop.browser.show(ui, frame, page, self.chatting) {
-                        self.attachments.push(("page-selection.txt".into(), text));
+                        self.attachments
+                            .push(("page-selection.txt".into(), text.into()));
                         self.goto_view(View::Sessions);
                         self.focus_prompt = true;
                     }
@@ -1805,6 +1796,7 @@ fn main() -> eframe::Result {
                 style.text_styles.insert(TextStyle::Heading, semi(18.));
             });
 
+            ctx.add_plugin(quotes::TranscriptSelection::default());
             let dir = platform::data_dir().join("DevinRust");
             let path = dir.join("sessions.json");
             let prefs_path = dir.join("prefs.json");

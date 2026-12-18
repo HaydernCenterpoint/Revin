@@ -667,7 +667,13 @@ impl App {
 }
 
 impl Chat {
-    fn transcript(&mut self, ui: &mut Ui, r: Rect, hide_thoughts: bool) {
+    fn transcript(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        hide_thoughts: bool,
+    ) -> Option<analysis::Location> {
+        let mut selected = None;
         let mut history = child(ui, r, "transcript");
         let speaker_name = self.agent_name();
         let bubble_w = r.width() * 0.78;
@@ -774,7 +780,15 @@ impl Chat {
                                 theme::fg(),
                             );
                             ui.add_space(2.);
-                            render_assistant_body(ui, body);
+                            let structured = match self.backend {
+                                Backend::Analysis(profile) => {
+                                    analysis::show(ui, profile, body, &mut selected)
+                                }
+                                _ => false,
+                            };
+                            if !structured {
+                                render_assistant_body(ui, body);
+                            }
                             ui.add_space(12.);
                         }
                         ChatItem::Thought { text, expanded } => {
@@ -962,6 +976,7 @@ impl Chat {
                 }
                 ui.add_space(12.);
             });
+        selected
     }
 }
 
@@ -995,35 +1010,21 @@ impl App {
             return;
         }
 
-        let mut text_top = c.top() + 14.;
-        if !self.attachments.is_empty() {
-            let mut chips = child(
-                ui,
-                rect(c.min + vec2(14., 10.), c.width() - 28., 24.),
-                "chat_files",
-            );
-            let mut remove = None;
-            chips.horizontal(|ui| {
-                for (i, (name, _)) in self.attachments.iter().enumerate() {
-                    if ui
-                        .small_button(format!("{name}  ×"))
-                        .on_hover_text("Remove attachment")
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                }
-            });
-            if let Some(i) = remove {
-                self.attachments.remove(i);
-            }
-            text_top += 28.;
-        }
         let queue_space = if self.chat.waiting && self.prefs.desktop.queue {
             84.
         } else {
             0.
         };
+        let mut text_top = c.top() + 14.;
+        if !self.attachments.is_empty() {
+            let mut chips = child(
+                ui,
+                rect(c.min + vec2(14., 10.), c.width() - 28. - queue_space, 24.),
+                "chat_files",
+            );
+            self.attachment_chips(&mut chips);
+            text_top += 28.;
+        }
         let mut input = child(
             ui,
             Rect::from_min_max(
@@ -1204,6 +1205,14 @@ impl App {
                 };
                 let atts = std::mem::take(&mut self.attachments);
                 self.start_child_with(rest, atts);
+            } else if clicked
+                && has_draft
+                && !self.chat.supports_images
+                && crate::attachments::has_image(&self.attachments)
+            {
+                self.notice =
+                    "This agent cannot accept images. Remove them or choose a different agent."
+                        .into();
             } else if clicked && has_draft {
                 let prompt = std::mem::take(&mut self.draft);
                 let atts = std::mem::take(&mut self.attachments);
@@ -1510,8 +1519,13 @@ impl App {
             pos2(left, top),
             pos2(left + col_w, transcript_bottom.max(top + 60.)),
         );
-        self.chat
-            .transcript(ui, history, self.prefs.desktop.hide_thoughts);
+        self.quote_transcript(ui, history);
+        if let Some(location) = self
+            .chat
+            .transcript(ui, history, self.prefs.desktop.hide_thoughts)
+        {
+            self.open_location(location);
+        }
         if has_plan {
             // Soft edge so messages fade out below the plan card instead of being cut off.
             let fade = rect(history.min, col_w, 18.);

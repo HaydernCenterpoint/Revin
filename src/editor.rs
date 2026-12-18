@@ -316,6 +316,12 @@ impl Editor {
         Ok(())
     }
 
+    pub fn open_location(&mut self, path: PathBuf, line: usize) -> io::Result<()> {
+        self.open(path)?;
+        self.tabs[self.active].jump_line = Some(line);
+        Ok(())
+    }
+
     pub fn show_diff(&mut self, folder: &Path, rel: &str) {
         self.diff_view = Some((rel.to_string(), git::diff_file(folder, rel)));
         self.mode = SidebarMode::Git;
@@ -575,11 +581,10 @@ impl App {
                 }
             }
         });
-        if let Some((path, line)) = open {
-            match self.editor.open(path) {
-                Ok(()) => self.editor.tabs[self.editor.active].jump_line = Some(line),
-                Err(e) => self.notice = e.to_string(),
-            }
+        if let Some((path, line)) = open
+            && let Err(e) = self.editor.open_location(path, line)
+        {
+            self.notice = e.to_string();
         }
     }
 
@@ -903,6 +908,7 @@ impl App {
         } else {
             ScrollArea::both()
         };
+        let mut quote = None;
         scroll.id_salt(&tab.path).show(&mut body, |ui| {
             ui.horizontal_top(|ui| {
                 if !wrap {
@@ -942,9 +948,27 @@ impl App {
                     output.state.cursor.set_char_range(Some(range));
                     output.state.store(ui.ctx(), output.response.id);
                 }
+                if output.response.has_focus()
+                    && let Some(selection) = output.cursor_range
+                    && !selection.is_empty()
+                    && ui.memory(|m| m.top_modal_layer().is_none())
+                    && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
+                {
+                    let path = tab.path.strip_prefix(&self.folder).unwrap_or(&tab.path);
+                    quote = Some(crate::quotes::code_selection(path, &tab.content, selection));
+                }
             });
         });
 
+        if let Some(file) = quote {
+            self.attachments.push(file);
+            self.focus_prompt = true;
+            if self.view != View::Split {
+                self.goto_view(View::Sessions);
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
         let path_text = tab.path.display().to_string();
         let dirty = tab.dirty();
         text_fit(

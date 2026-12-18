@@ -54,6 +54,12 @@
     ],
     "keybindings": [
       {
+        "command": "devinAi.addContext",
+        "key": "ctrl+l",
+        "mac": "cmd+l",
+        "when": "editorTextFocus && editorHasSelection"
+      },
+      {
         "command": "devinAi.askSelection",
         "key": "ctrl+alt+l",
         "mac": "cmd+alt+l",

@@ -295,12 +295,12 @@ impl App {
                     self.folder.display(),
                     listing.join("\n")
                 );
-                self.attachments.push((prefix, head(&body)));
+                self.attachments.push((prefix, head(&body).into()));
             }
             Pick::WorkingChanges => {
                 match git::run_cmd("git", &["diff", "HEAD"], &self.folder) {
                     Some(diff) if !diff.trim().is_empty() => {
-                        self.attachments.push(("git diff".into(), head(&diff)))
+                        self.attachments.push(("git diff".into(), head(&diff).into()))
                     }
                     _ => self.notice = "No uncommitted changes".into(),
                 }
@@ -309,7 +309,7 @@ impl App {
                 match git::run_cmd("git", &["show", "--stat", "--patch", &hash], &self.folder) {
                     Some(show) => self
                         .attachments
-                        .push((format!("commit {hash} {subject}"), head(&show))),
+                        .push((format!("commit {hash} {subject}"), head(&show).into())),
                     None => self.notice = format!("Could not read commit {hash}"),
                 }
             }
@@ -337,7 +337,8 @@ impl App {
                     entry.when,
                     entry.hint
                 );
-                self.attachments.push((format!("conversation: {}", entry.title), body));
+                self.attachments
+                    .push((format!("conversation: {}", entry.title), body.into()));
             }
             Pick::Terminal => {
                 if self.terminal.output.trim().is_empty() {
@@ -345,7 +346,7 @@ impl App {
                     self.notice = "Run a command in the terminal, then attach its output.".into();
                 } else {
                     self.attachments
-                        .push(("terminal output".into(), tail(&self.terminal.output)));
+                        .push(("terminal output".into(), tail(&self.terminal.output).into()));
                 }
             }
         }
