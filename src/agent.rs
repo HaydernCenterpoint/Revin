@@ -24,6 +24,35 @@ use std::process::Command;
 
 pub use crate::platform::devin_binary;
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum CloudPlatform {
+    #[default]
+    Automatic,
+    Ubuntu,
+    MacOs,
+    Windows,
+}
+
+impl CloudPlatform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Auto",
+            Self::Ubuntu => "Ubuntu",
+            Self::MacOs => "macOS",
+            Self::Windows => "Windows",
+        }
+    }
+
+    fn value(self) -> Option<&'static str> {
+        match self {
+            Self::Automatic => None,
+            Self::Ubuntu => Some("linux"),
+            Self::MacOs => Some("macos"),
+            Self::Windows => Some("windows"),
+        }
+    }
+}
+
 pub fn devin_cmd() -> Command {
     let mut cmd = Command::new(devin_binary());
     crate::platform::background(&mut cmd).env("NO_COLOR", "1");

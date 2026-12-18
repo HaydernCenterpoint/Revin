@@ -9,6 +9,8 @@ pub const DEVIN_WEB: &str = "https://app.devin.ai";
 pub enum SettingsTab {
     #[default]
     Account,
+    Shortcuts,
+    Analytics,
     Desktop,
     Connections,
     Notifications,
@@ -18,6 +20,93 @@ pub enum SettingsTab {
     Organization,
     Harness,
     About,
+}
+
+impl SettingsTab {
+    pub(super) fn title(self) -> &'static str {
+        settings_tabs(true)
+            .into_iter()
+            .find(|item| item.0 == self)
+            .unwrap()
+            .2
+    }
+}
+
+fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 12] {
+    [
+        (
+            SettingsTab::Account,
+            '\u{e77b}',
+            if desktop { "Preferences" } else { "Account" },
+            "Account, profile, plan usage, connected services, and sign-in",
+        ),
+        (
+            SettingsTab::Shortcuts,
+            '\u{e756}',
+            "Keyboard Shortcuts",
+            "Keyboard commands for sessions and the editor",
+        ),
+        (
+            SettingsTab::Notifications,
+            '\u{ea8f}',
+            "Notifications",
+            "Alerts when sessions finish, need approval, or error",
+        ),
+        (
+            SettingsTab::Connections,
+            '\u{e71b}',
+            "Connections",
+            "MCP servers and external tool connections",
+        ),
+        (
+            SettingsTab::Analytics,
+            '\u{e787}',
+            "My Analytics",
+            "Activity, usage, and billing",
+        ),
+        (
+            SettingsTab::Desktop,
+            '\u{e713}',
+            if desktop { "App Settings" } else { "Desktop" },
+            "Desktop, themes, wallpaper, interface scale, zoom, editor, wrapping, queue, reasoning and agent instructions",
+        ),
+        (
+            SettingsTab::Organization,
+            '\u{e902}',
+            "Organization",
+            "Active Devin organization and team settings",
+        ),
+        (
+            SettingsTab::Directory,
+            '\u{e774}',
+            "Cloud settings",
+            "Devin Cloud workspace defaults and links",
+        ),
+        (
+            SettingsTab::Bots,
+            '\u{e99a}',
+            "Local bots",
+            "Custom local agent personas and system prompts",
+        ),
+        (
+            SettingsTab::Automations,
+            '\u{e895}',
+            "Automations",
+            "Scheduled tasks and automated session runs",
+        ),
+        (
+            SettingsTab::Harness,
+            '\u{e943}',
+            "Harness",
+            "Built-in aicore model gateway and custom providers",
+        ),
+        (
+            SettingsTab::About,
+            '\u{e897}',
+            "About",
+            "Version details, runtime paths, and diagnostics",
+        ),
+    ]
 }
 
 enum AccountAction {
@@ -120,9 +209,23 @@ fn value_row(ui: &mut Ui, label: &str, value: &str) {
 
 /// Titled card used by every Settings tab.
 pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).font(semi(14.)).color(theme::fg()));
-    ui.add_space(6.);
-    card_frame().show(ui, |ui| {
+    let mut frame = card_frame();
+    if theme::desktop() {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+        ui.painter().text(
+            r.left_center(),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(14.),
+            theme::fg(),
+        );
+        ui.add_space(4.);
+        frame = frame.fill(theme::desktop_card()).corner_radius(10);
+    } else {
+        ui.label(RichText::new(title).font(semi(14.)).color(theme::fg()));
+        ui.add_space(6.);
+    }
+    frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -213,6 +316,7 @@ impl App {
 
     pub fn open_settings(&mut self, tab: SettingsTab) {
         self.settings_tab = tab;
+        self.desktop.settings_search.clear();
         self.goto_view(View::Settings);
     }
 
@@ -419,18 +523,7 @@ impl App {
         if !desktop {
             self.backdrop(ui, area);
         }
-        let tabs = [
-            (SettingsTab::Account, '\u{e77b}', "Account", "Profile, plan usage, connected services, and sign-in"),
-            (SettingsTab::Desktop, '\u{e7f4}', "Desktop", "Color themes, wallpaper motion, interface scale, and shortcuts"),
-            (SettingsTab::Connections, '\u{e71b}', "Connections", "MCP servers and external tool connections"),
-            (SettingsTab::Notifications, '\u{ea8f}', "Notifications", "Alerts when sessions finish, need approval, or error"),
-            (SettingsTab::Bots, '\u{e99a}', "Local bots", "Custom local agent personas and system prompts"),
-            (SettingsTab::Automations, '\u{e895}', "Automations", "Scheduled tasks and automated session runs"),
-            (SettingsTab::Organization, '\u{e902}', "Organization", "Active Devin organization and team settings"),
-            (SettingsTab::Harness, '\u{e943}', "Harness", "Built-in aicore model gateway and custom providers"),
-            (SettingsTab::Directory, '\u{e774}', "Cloud settings", "Devin Cloud workspace defaults and links"),
-            (SettingsTab::About, '\u{e897}', "About", "Version details, runtime paths, and diagnostics"),
-        ];
+        let tabs = settings_tabs(desktop);
         let col_w = (area.width() - 48.).min(1040.);
         let shell = if desktop {
             area
@@ -440,12 +533,25 @@ impl App {
                 pos2(area.center().x + col_w / 2., area.bottom() - 18.),
             )
         };
-        let narrow = shell.width() < 700.;
-        let nav_w = if narrow { 52. } else { 200. };
+        let narrow = shell.width() < 700. || (desktop && self.prefs.desktop.compact_settings);
+        let nav_w = if narrow {
+            52.
+        } else if desktop {
+            300.
+        } else {
+            200.
+        };
         let nav_r = Rect::from_min_max(shell.min, pos2(shell.left() + nav_w, shell.max.y));
         let mut main_r = Rect::from_min_max(pos2(nav_r.right(), shell.top()), shell.max);
         if desktop {
-            main_r = main_r.shrink2(vec2(((main_r.width() - 700.) * 0.5).max(0.), 0.));
+            let max_width = if self.settings_tab == SettingsTab::Analytics {
+                1044.
+            } else if self.settings_tab == SettingsTab::Desktop {
+                700.
+            } else {
+                760.
+            };
+            main_r = main_r.shrink2(vec2(((main_r.width() - max_width) * 0.5).max(0.), 0.));
         }
 
         // Elevated frosted two-pane Settings window shell.
@@ -466,7 +572,7 @@ impl App {
         );
         if desktop {
             p.rect_filled(shell, 0, bg);
-            p.rect_filled(nav_r, 0, ch);
+            p.rect_filled(nav_r, 0, bg);
         } else {
             p.rect_filled(shell, 14, main_fill);
             p.rect_filled(
@@ -490,9 +596,49 @@ impl App {
             [pos2(nav_r.right(), shell.top()), pos2(nav_r.right(), shell.bottom())],
             Stroke::new(1., theme::border_subtle()),
         );
-        if !narrow {
+        let search_visible = desktop && !narrow;
+        let nav_top = if search_visible {
             p.text(
-                pos2(nav_r.left() + 18., nav_r.top() + 26.),
+                nav_r.min + vec2(15., 21.),
+                Align2::LEFT_CENTER,
+                "Settings",
+                semi(14.),
+                theme::fg(),
+            );
+            let search = rect(nav_r.min + vec2(8., 51.), nav_w - 16., 28.);
+            let response = search_with_trailing_space(
+                ui,
+                search,
+                &mut self.desktop.settings_search,
+                "Search settings...",
+                60.,
+            );
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+                response.request_focus();
+            }
+            if (response.has_focus() || response.lost_focus())
+                && ui.input(|i| i.key_pressed(Key::Escape))
+            {
+                self.desktop.settings_search.clear();
+            }
+            let keys = if cfg!(target_os = "macos") {
+                ["⌘", "F"]
+            } else {
+                ["Ctrl", "F"]
+            };
+            model_picker::paint_keycaps(
+                ui,
+                search.right() - 6.,
+                search.center().y,
+                &keys,
+                theme::fg2(),
+            );
+            nav_r.top() + 94.
+        } else if narrow {
+            nav_r.top() + 10.
+        } else {
+            p.text(
+                nav_r.min + vec2(18., 26.),
                 Align2::LEFT_CENTER,
                 "Settings",
                 semi(18.),
@@ -500,107 +646,215 @@ impl App {
             );
             let theme_sub = format!("{} theme", self.prefs.theme.palette().name);
             p.text(
-                pos2(nav_r.left() + 18., nav_r.top() + 45.),
+                nav_r.min + vec2(18., 45.),
                 Align2::LEFT_CENTER,
                 theme_sub,
                 FontId::proportional(11.5),
                 theme::sub(),
             );
-        }
-
-        let nav_top = nav_r.top() + if narrow { 10. } else { 66. };
-        let step = ((nav_r.bottom() - nav_top - 10.) / tabs.len() as f32).clamp(24., 36.);
-        let row_y = |i: usize| nav_top + i as f32 * step;
-        let active = tabs
-            .iter()
-            .position(|(tab, _, _, _)| *tab == self.settings_tab)
-            .unwrap_or(0);
-        let y =
-            ui.ctx()
-                .animate_value_with_time(Id::unique("settings_tab_slide"), row_y(active), 0.2);
-        let pill_r = rect(pos2(nav_r.left() + 10., y), nav_w - 20., step - 4.);
-        let selected = if desktop {
-            theme::tint(16)
-        } else {
-            theme::primary().gamma_multiply(0.16)
+            nav_r.top() + 66.
         };
-        p.rect_filled(pill_r, 6, selected);
-        for (i, (tab, icon, label, _)) in tabs.into_iter().enumerate() {
-            let r = rect(pos2(nav_r.left() + 10., row_y(i)), nav_w - 20., step - 4.);
-            let resp = hit(ui, r, label);
-            let resp = if narrow {
-                resp.on_hover_text(label)
-            } else {
-                resp
-            };
-            if resp.clicked() {
-                self.settings_tab = tab;
+        let query = if search_visible {
+            self.desktop.settings_search.trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let list = Rect::from_min_max(pos2(nav_r.left() + 8., nav_top), nav_r.max - vec2(8., 8.));
+        let mut nav = child(ui, list, "settings_navigation");
+        ScrollArea::vertical()
+            .id_salt("settings_sections")
+            .show(&mut nav, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                let mut found = false;
+                let mut selected_tab = None;
+                for (tab, icon, label, description) in tabs {
+                    let organization = &self.cloud.snap.billing.org_name;
+                    let label = if tab == SettingsTab::Organization && !organization.is_empty() {
+                        organization.as_str()
+                    } else {
+                        label
+                    };
+                    if !query.is_empty()
+                        && !label.to_lowercase().contains(&query)
+                        && !description.to_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    if search_visible && query.is_empty() {
+                        let group = match tab {
+                            SettingsTab::Account => Some("Personal"),
+                            SettingsTab::Organization => Some("Organization"),
+                            SettingsTab::Bots => Some("Devin Rust"),
+                            _ => None,
+                        };
+                        if let Some(group) = group {
+                            if found {
+                                ui.add_space(10.);
+                            }
+                            let (r, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 30.),
+                                Sense::hover(),
+                            );
+                            ui.painter().text(
+                                r.left_center() + vec2(10., 0.),
+                                Align2::LEFT_CENTER,
+                                group,
+                                FontId::proportional(12.),
+                                theme::fg2(),
+                            );
+                        }
+                    }
+                    found = true;
+                    let (r, resp) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                    let resp = if narrow {
+                        resp.on_hover_text(label)
+                    } else {
+                        resp
+                    };
+                    if resp.clicked() {
+                        selected_tab = Some(tab);
+                    }
+                    let selected = self.settings_tab == tab;
+                    if selected || resp.hovered() {
+                        ui.painter()
+                            .rect_filled(r, 6, theme::tint(if selected { 14 } else { 9 }));
+                    }
+                    focus_outline(ui.painter(), r, 6, &resp);
+                    let center = if narrow {
+                        r.center()
+                    } else {
+                        r.left_center() + vec2(18., 0.)
+                    };
+                    if tab == SettingsTab::Analytics {
+                        art::icon_resp(ui, center, snapicon::Icon::Gauge, 14., theme::fg2(), &resp);
+                    } else if narrow || tab != SettingsTab::Organization {
+                        art::glyph_resp(ui, center, icon, 14., theme::fg2(), &resp);
+                    }
+                    if !narrow {
+                        let x = if tab == SettingsTab::Organization {
+                            10.
+                        } else {
+                            34.
+                        };
+                        centered_label(
+                            ui,
+                            r.left_center() + vec2(x, 0.),
+                            label,
+                            FontId::proportional(14.),
+                            theme::fg(),
+                            r.width() - x - 6.,
+                        );
+                    }
+                }
+                if let Some(tab) = selected_tab {
+                    self.settings_tab = tab;
+                    self.goto_view(View::Settings);
+                }
+                if !found {
+                    ui.label("No matching settings");
+                }
+            });
+        let (_, active_icon, active_title, active_desc) = tabs
+            .iter()
+            .find(|(tab, ..)| *tab == self.settings_tab)
+            .copied()
+            .unwrap_or(tabs[0]);
+        let padding = if desktop { 30. } else { 24. };
+        let subtitle = match self.settings_tab {
+            SettingsTab::Account => "Manage your personal preferences",
+            SettingsTab::Shortcuts => {
+                "Select a global shortcut to add or remove Shift. Changes apply on this device."
             }
-            let is_cur = tab == self.settings_tab;
-            let color = if is_cur || resp.hovered() {
-                theme::fg()
-            } else {
-                theme::fg2()
-            };
-            art::glyph_resp(
-                ui,
-                if narrow {
-                    r.center()
-                } else {
-                    pos2(r.left() + 20., r.center().y)
-                },
-                icon,
-                13.,
-                color,
-                &resp,
+            SettingsTab::Notifications => "Choose which notifications reach your inbox.",
+            SettingsTab::Connections => {
+                "Connect your personal accounts to use integrations and MCPs."
+            }
+            _ => "",
+        };
+        let top = if !desktop {
+            16.
+        } else if subtitle.is_empty() {
+            72.
+        } else {
+            94.
+        };
+        let hdr_r = rect(main_r.min, main_r.width(), top + 48.);
+        if desktop {
+            let bar = rect(nav_r.right_top(), shell.right() - nav_r.right(), 40.);
+            p.line_segment(
+                [bar.left_bottom(), bar.right_bottom()],
+                Stroke::new(1., theme::border_subtle()),
             );
-            if narrow {
-                continue;
-            }
-            ui.painter().text(
-                pos2(r.left() + 38., r.center().y),
+            p.text(
+                bar.left_center() + vec2(16., 0.),
                 Align2::LEFT_CENTER,
-                label,
-                if is_cur {
-                    semi(13.)
-                } else {
-                    FontId::proportional(13.)
-                },
-                color,
+                "Settings",
+                FontId::proportional(13.),
+                theme::fg(),
+            );
+            p.text(
+                bar.left_center() + vec2(79., 0.),
+                Align2::LEFT_CENTER,
+                "/",
+                FontId::proportional(13.),
+                theme::fg2(),
+            );
+            centered_label(
+                ui,
+                bar.left_center() + vec2(96., 0.),
+                active_title,
+                FontId::proportional(13.),
+                theme::fg(),
+                bar.width() - 110.,
+            );
+            centered_label(
+                ui,
+                hdr_r.min + vec2(padding, 116.),
+                subtitle,
+                FontId::proportional(13.),
+                theme::fg2(),
+                hdr_r.width() - 2. * padding,
+            );
+            p.text(
+                hdr_r.min + vec2(padding, 92.),
+                Align2::LEFT_CENTER,
+                active_title,
+                semi(17.),
+                theme::fg(),
+            );
+        } else {
+            art::glyph(
+                &p,
+                pos2(hdr_r.left() + padding + 8., hdr_r.top() + top + 10.),
+                active_icon,
+                15.,
+                theme::primary(),
+            );
+            p.text(
+                pos2(hdr_r.left() + padding + 24., hdr_r.top() + top + 10.),
+                Align2::LEFT_CENTER,
+                active_title,
+                semi(17.),
+                theme::fg(),
+            );
+            centered_label(
+                ui,
+                pos2(hdr_r.left() + padding, hdr_r.top() + top + 31.),
+                active_desc,
+                FontId::proportional(13.),
+                theme::sub(),
+                hdr_r.width() - 2. * padding,
+            );
+            p.line_segment(
+                [
+                    pos2(hdr_r.left(), hdr_r.bottom()),
+                    pos2(hdr_r.right(), hdr_r.bottom()),
+                ],
+                Stroke::new(1., theme::border_subtle()),
             );
         }
-
-        // Right pane header bar.
-        let (_, active_icon, active_title, active_desc) = tabs[active];
-        let padding = if desktop { 30. } else { 24. };
-        let top = if desktop { 40. } else { 16. };
-        let hdr_r = rect(main_r.min, main_r.width(), top + 48.);
-        art::glyph(
-            &p,
-            pos2(hdr_r.left() + padding + 8., hdr_r.top() + top + 10.),
-            active_icon,
-            15.,
-            theme::primary(),
-        );
-        p.text(
-            pos2(hdr_r.left() + padding + 24., hdr_r.top() + top + 10.),
-            Align2::LEFT_CENTER,
-            active_title,
-            semi(17.),
-            theme::fg(),
-        );
-        centered_label(
-            ui,
-            pos2(hdr_r.left() + padding, hdr_r.top() + top + 31.),
-            active_desc,
-            FontId::proportional(13.),
-            theme::sub(),
-            hdr_r.width() - 2. * padding,
-        );
-        p.line_segment(
-            [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
-            Stroke::new(1., theme::border_subtle()),
-        );
 
         let t = motion::appear(
             ui.ctx(),
@@ -626,6 +880,58 @@ impl App {
                 ui.set_width(ui.available_width());
                 match self.settings_tab {
                     SettingsTab::Account => self.settings_account(ui),
+                    SettingsTab::Shortcuts => self.keyboard_shortcuts(ui),
+                    SettingsTab::Analytics => {
+                        let billing = &self.cloud.snap.billing;
+                        let mut metrics = Vec::new();
+                        if let Some((label, used)) = quota_used(billing) {
+                            metrics.push((
+                                format!("{label} used"),
+                                format!("{used}%"),
+                                resets_in(billing),
+                            ));
+                        }
+                        if let Some(used) = billing.cycle_used {
+                            let total = if billing.cycle_in_dollars {
+                                dollars(used)
+                            } else {
+                                format!("{used:.2} ACUs")
+                            };
+                            metrics.push((
+                                "Current cycle".to_owned(),
+                                total,
+                                billing.cycle_resets.clone(),
+                            ));
+                        }
+                        if !metrics.is_empty() {
+                            ui.columns(metrics.len(), |cols| {
+                                for (col, (title, number, reset)) in cols.iter_mut().zip(metrics) {
+                                    card_frame().fill(theme::desktop_card()).show(col, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(title).font(semi(15.)));
+                                        ui.label(RichText::new(number).size(19.));
+                                        ui.label(RichText::new(reset).color(theme::fg2()));
+                                    });
+                                }
+                            });
+                            ui.add_space(16.);
+                        }
+                        let (activity, _) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 162.), Sense::hover());
+                        self.activity_card(ui, activity);
+                        if self.cloud.snap.billing.cycle_used.is_some() {
+                            ui.add_space(12.);
+                            let (usage, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 112.),
+                                Sense::hover(),
+                            );
+                            self.usage_card(ui, usage);
+                        }
+                        ui.hyperlink_to(
+                            "Open My Analytics",
+                            format!("{DEVIN_WEB}/settings/my-analytics"),
+                        );
+                    }
                     SettingsTab::Desktop => self.desktop_settings(ui),
                     SettingsTab::Connections => self.connections(ui),
                     SettingsTab::Notifications => self.notifications(ui),
@@ -651,28 +957,52 @@ impl App {
             format!("{} plan", b.plan_name)
         };
         section(ui, "Profile", |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(60., 60.), Sense::hover());
-                avatar(ui.painter(), r.center(), 27., &name);
-                ui.add_space(10.);
-                ui.vertical(|ui| {
-                    ui.add_space(2.);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&name).font(semi(17.)).color(theme::fg()));
-                        ui.add_space(4.);
-                        Frame::new()
-                            .fill(theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.24 }))
-                            .stroke(Stroke::new(1., theme::primary().gamma_multiply(0.35)))
-                            .corner_radius(99)
-                            .inner_margin(Margin::symmetric(9, 2))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(&plan).font(semi(11.5)).color(theme::primary()));
-                            });
-                    });
-                    ui.label(RichText::new(&email).color(theme::sub()));
-                });
-            });
+            let picture = desktop::settings_row(ui, "Picture", "Set your profile picture", 40.);
+            avatar(ui.painter(), picture.center(), 16., &name);
+            for (title, description, value) in [
+                ("Name", "Your display name", &name),
+                ("Email", "Your account email", &email),
+                ("Account ID", "Your account identifier", &b.account_id),
+            ] {
+                if value.is_empty() {
+                    continue;
+                }
+                let value_area =
+                    desktop::settings_row(ui, title, description, ui.available_width() * 0.52);
+                let response =
+                    hit(ui, value_area, title).on_hover_text(format!("{value} · Click to copy"));
+                let font = FontId::proportional(13.);
+                let width = text_width(ui, value, font.clone()).min(value_area.width());
+                centered_label(
+                    ui,
+                    value_area.right_center() - vec2(width, 0.),
+                    value,
+                    font,
+                    theme::fg(),
+                    width,
+                );
+                if response.clicked() {
+                    ui.ctx().copy_text(value.clone());
+                }
+            }
+            ui.hyperlink_to("Edit profile", format!("{DEVIN_WEB}/settings/preferences"));
         });
+        let mut theme_id = self.prefs.theme;
+        section(ui, "Appearance", |ui| {
+            let r = desktop::settings_row(ui, "Theme", "Select your preferred color theme", 180.);
+            let mut picker = child(ui, r, "appearance");
+            ComboBox::from_id_salt("theme")
+                .width(r.width())
+                .selected_text(theme_id.palette().name)
+                .show_ui(&mut picker, |ui| {
+                    for id in theme::ThemeId::ALL {
+                        ui.selectable_value(&mut theme_id, id, id.palette().name);
+                    }
+                });
+        });
+        if theme_id != self.prefs.theme {
+            self.set_theme(theme_id);
+        }
 
         let mut manage_usage = false;
         section(ui, "Plan and usage", |ui| {
@@ -802,6 +1132,7 @@ impl App {
         }
         self.background.retain(|t| !t.chat.is_cloud());
         self.desktop.automations = Default::default();
+        self.desktop.cloud_platform = Default::default();
         self.bots_page = Default::default();
         self.prefs.desktop.board.clear_filters();
         self.prefs.org_id = org_id.clone();

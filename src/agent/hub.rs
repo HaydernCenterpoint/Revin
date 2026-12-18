@@ -174,6 +174,7 @@ impl Default for Hub {
                             icon: "shield-off".into(),
                         },
                     ],
+                    ..Default::default()
                 },
                 ..Default::default()
             },

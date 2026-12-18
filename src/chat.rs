@@ -236,7 +236,7 @@ impl App {
         self.chat.permissions.clear();
         self.chat.items.push(ChatItem::Notice(error));
         if self.view == View::Editor {
-            self.view = View::Sessions;
+            self.goto_view(View::Sessions);
         }
     }
 
@@ -388,8 +388,12 @@ impl App {
 
     pub(super) fn compact_chat(&self, ui: &Ui) -> bool {
         let width = ui.ctx().content_rect().width();
-        self.chatting && width >= 840. && self.agents_window(width)
-            && self.view != View::Board && theme::desktop()
+        let browser_chat = self.view == View::Browser && self.desktop.browser.split;
+        self.chatting
+            && width >= 840.
+            && (self.agents_window(width) || browser_chat)
+            && self.view != View::Board
+            && theme::desktop()
     }
 
     pub(super) fn chat_title(&self) -> String {
@@ -1095,7 +1099,12 @@ impl App {
         }
     }
 
-    pub(super) fn session_mode_picker(&mut self, ui: &mut Ui, c: Rect, bot_slot: Option<Rect>) -> Rect {
+    pub(super) fn session_mode_picker(
+        &mut self,
+        ui: &mut Ui,
+        c: Rect,
+        mode_slot: Option<Rect>,
+    ) -> Rect {
         let modes = if self.chat.is_aicore() && self.chat.config.mode.choices.is_empty() {
             byom::AicorePrefs::mode_choices()
         } else if self.chat.config.mode.choices.is_empty() {
@@ -1119,7 +1128,7 @@ impl App {
                 icon: String::new(),
             });
         let width = model_picker::mode_button_width(ui, &active_mode.name);
-        let mode_r = if let Some(slot) = bot_slot {
+        let mode_r = if let Some(slot) = mode_slot {
             rect(slot.right_top() - vec2(width.min(slot.width()), 0.), width.min(slot.width()), slot.height())
         } else {
             model_picker::mode_rect(c, 70., width)
@@ -1141,8 +1150,8 @@ impl App {
         mode_r
     }
 
-    fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
-        let layout = Composer::new(c.width(), false);
+    fn chat_composer(&mut self, ui: &mut Ui, c: Rect, running_cloud: bool) {
+        let layout = Composer::session(c.width(), running_cloud);
         let radius = if theme::desktop() {
             layout.radius
         } else if self.view == View::Editor {
@@ -1150,7 +1159,15 @@ impl App {
         } else {
             8
         };
-        if self.transport.is_some() {
+        if running_cloud && !theme::is_light() {
+            ui.painter().rect_filled(c, radius, Color32::from_gray(37));
+            ui.painter().rect_stroke(
+                c,
+                radius,
+                Stroke::new(1., theme::border()),
+                StrokeKind::Inside,
+            );
+        } else if self.transport.is_some() {
             composer_frame(ui, c, radius);
         } else {
             self.art.panel(ui, c, radius);
@@ -1177,11 +1194,14 @@ impl App {
             return;
         }
 
-        self.prompt_field(ui, c, false, self.queue_space(), radius);
-        let y = model_picker::toolbar_y(c);
-
-        let mode_r = self.session_mode_picker(ui, c, None);
-        let send = layout.send(c);
+        self.prompt_field(ui, c, false, self.queue_space(), radius, running_cloud);
+        let has_draft = !self.draft.trim().is_empty() || !self.attachments.is_empty();
+        let mut send = layout.send(c);
+        let y = send.center().y;
+        let stop_only = running_cloud && !has_draft && !self.chat.stopped;
+        if stop_only {
+            send.min.x = send.right() - 28.;
+        }
         let primary_tip = if self.chat.waiting {
             if self.chat.stopped {
                 "Disconnect".to_string()
@@ -1191,22 +1211,39 @@ impl App {
         } else {
             format!("Send ({}Enter)", platform::SHORTCUT)
         };
-        let (send_resp, more_resp) = model_picker::send_split_button(
-            ui,
-            send,
-            "chat_send",
-            self.chat.waiting,
-            &primary_tip,
-        );
-        let has_draft = !self.draft.trim().is_empty() || !self.attachments.is_empty();
-        let menu_action = model_picker::show_chat_send_menu(
-            &more_resp,
-            self.chat.waiting,
-            self.chat.stopped,
-            has_draft,
-            self.prefs.desktop.queue,
-            self.chat.id.is_some(),
-        );
+        let (send_resp, menu_action) = if stop_only {
+            let resp = hit(ui, send, "chat_stop").on_hover_text(primary_tip);
+            let fill = if theme::is_light() {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+            p.circle_filled(send.center(), 14., fill);
+            p.rect_filled(
+                Rect::from_center_size(send.center(), Vec2::splat(14.)),
+                2,
+                theme::bg(),
+            );
+            focus_outline(&p, send, 14, &resp);
+            (resp, None)
+        } else {
+            let (main, more) = model_picker::send_split_button(
+                ui,
+                send,
+                "chat_send",
+                self.chat.waiting,
+                &primary_tip,
+            );
+            let action = model_picker::show_chat_send_menu(
+                &more,
+                self.chat.waiting,
+                self.chat.stopped,
+                has_draft,
+                self.prefs.desktop.queue,
+                self.chat.id.is_some(),
+            );
+            (main, action)
+        };
         let mut do_send = false;
         let mut do_queue = false;
         let mut do_side_chat = false;
@@ -1296,13 +1333,26 @@ impl App {
             }
         }
 
-        let voice_left = self.voice_buttons(ui, send.left() - 6., y);
-
-        let models = if self.chat.config.model.choices.is_empty() && !self.chat.is_aicore() {
-            &self.hub.config.model.choices
+        let voice_left = if running_cloud && c.width() < 310. {
+            send.left() - 4.
         } else {
-            &self.chat.config.model.choices
+            self.voice_buttons(ui, send.left() - if running_cloud { 5. } else { 6. }, y)
         };
+
+        let mode_r = if !running_cloud {
+            self.session_mode_picker(ui, c, None)
+        } else if self.chat.config.mode.choices.len() > 1 {
+            let slot = rect(pos2(c.left() + 72., y - 13.), 28., 26.);
+            self.session_mode_picker(ui, c, Some(slot))
+        } else {
+            Rect::from_min_size(pos2(c.left() + 72., y), Vec2::ZERO)
+        };
+        let model_options = if self.chat.config.model.choices.is_empty() && !self.chat.is_aicore() {
+            &self.hub.config.model
+        } else {
+            &self.chat.config.model
+        };
+        let models = &model_options.choices;
         let cur_model = if self.chat.config.model.current.is_empty() {
             self.model_for(self.chat.is_aicore())
         } else {
@@ -1335,32 +1385,45 @@ impl App {
             &cur_speed,
             self.chat.is_aicore(),
         );
-        let model_width = label_w(ui, &model_name, 200.) + 32.;
-        let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
-        let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
-
-        let folder_limit = if model_picker::extra_height(c.width()) > 0. {
-            voice_left
+        let (model, folder_action) = if running_cloud {
+            let width = (text_width(ui, &model_name, FontId::proportional(13.)) + 32.)
+                .min((voice_left - mode_r.right() - 2.).max(0.));
+            let r = rect(pos2(voice_left - width, y - 14.), width, 28.);
+            (
+                model_picker::cloud_button(ui, r, &cur_model, &model_name),
+                None,
+            )
         } else {
-            model_r.left() - 4.
+            let model_width = label_w(ui, &model_name, 200.) + 32.;
+            let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
+            let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
+
+            let folder_limit = if model_picker::extra_height(c.width()) > 0. {
+                voice_left
+            } else {
+                model_r.left() - 4.
+            };
+            let folder_w =
+                model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
+            let (folder_r, folder_icon_only) =
+                model_picker::folder_rect(c, mode_r, folder_limit, folder_w);
+            let folder = model_picker::folder_button(
+                ui,
+                folder_r,
+                "chat_folder",
+                &self.folder,
+                &self.git.info.branch,
+                folder_icon_only,
+            );
+            let folder_action =
+                model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
+            (model, folder_action)
         };
-        let folder_w = model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
-        let (folder_r, folder_icon_only) =
-            model_picker::folder_rect(c, mode_r, folder_limit, folder_w);
-        let folder = model_picker::folder_button(
-            ui,
-            folder_r,
-            "chat_folder",
-            &self.folder,
-            &self.git.info.branch,
-            folder_icon_only,
-        );
-        let folder_action =
-            model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
         let outcome = model_picker::show_menu(
             &model,
             &mut self.model_picker_state,
             models,
+            (theme::desktop() && self.chat.is_cloud()).then_some(&model_options.groups),
             &self.catalog.models,
             &self.prefs.pinned_models,
             &self.prefs.recent_models,
@@ -1404,13 +1467,7 @@ impl App {
         } else if outcome.manage {
             self.open_tools(tools_view::ToolsTab::Models);
         }
-        match folder_action {
-            Some(model_picker::FolderAction::Select(dir)) => self.set_folder(dir),
-            Some(model_picker::FolderAction::Pick) => self.pick_folder(),
-            Some(model_picker::FolderAction::Workspaces) => self.desktop.workspaces.open = true,
-            Some(model_picker::FolderAction::OpenEditor) => self.goto_view(View::Editor),
-            None => {}
-        }
+        self.apply_folder_action(folder_action);
 
         let usage = &self.chat.usage;
         if usage.size > 0 {
@@ -1421,7 +1478,7 @@ impl App {
                 format!("{pct:.0}% context")
             };
             let w = text_width(ui, &label, FontId::proportional(11.5));
-            let usage_r = rect(pos2(model_r.left() - 8. - w, y - 8.), w, 16.);
+            let usage_r = rect(pos2(model.rect.left() - 8. - w, y - 8.), w, 16.);
             if usage_r.left() > mode_r.right() + 8. {
                 p.text(
                     usage_r.left_center(),
@@ -1556,10 +1613,25 @@ impl App {
             top += plan_h + 18.;
         }
         let split = self.view == View::Split && theme::desktop();
-        let width = if split { area.width() - 20. } else { col_w };
-        let comp_h = model_picker::extra_height(width)
+        let running_cloud = theme::desktop()
+            && self.chat.is_cloud()
+            && self.chat.waiting
+            && self.transport.is_some();
+        let width = if running_cloud {
+            (area.width() - 28.).min(max_width)
+        } else if split {
+            area.width() - 20.
+        } else {
+            col_w
+        };
+        let extra = if running_cloud {
+            0.
+        } else {
+            model_picker::extra_height(width)
+        };
+        let comp_h = extra
             + if theme::desktop() && self.transport.is_some() {
-                Composer::new(width, false)
+                Composer::session(width, running_cloud)
                     .height(
                         ui,
                         width,
@@ -1574,6 +1646,7 @@ impl App {
                 140.
             };
         let compact_reply = compact
+            && !running_cloud
             && self.view == View::Split
             && self.transport.is_some()
             && !self.focus_prompt
@@ -1582,7 +1655,13 @@ impl App {
             && self.chat.queue.is_empty()
             && !ui.memory(|m| m.has_focus(Id::unique(("chat_prompt", self.chat.tab_id))))
             && !Popup::is_any_open(ui.ctx());
-        let composer = if compact_reply {
+        let composer = if running_cloud {
+            rect(
+                pos2(area.center().x - width * 0.5, area.bottom() - 8. - comp_h),
+                width,
+                comp_h,
+            )
+        } else if compact_reply {
             rect(pos2(area.left() + 10., area.bottom() - 50.), area.width() - 20., 40.)
         } else if split {
             rect(
@@ -1735,7 +1814,7 @@ impl App {
                 ui.ctx().request_repaint();
             }
         } else {
-            self.chat_composer(ui, composer);
+            self.chat_composer(ui, composer, running_cloud);
         }
         self.permission_modal(ui);
     }

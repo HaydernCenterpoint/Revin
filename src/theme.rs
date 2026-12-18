@@ -362,6 +362,22 @@ pub fn bg() -> Color32 {
 pub fn surface() -> Color32 {
     current().surface
 }
+pub fn window_bar() -> Color32 {
+    if current_id() == ThemeId::DesktopDark {
+        Color32::from_gray(48)
+    } else {
+        chrome()
+    }
+}
+
+pub fn desktop_card() -> Color32 {
+    if current_id() == ThemeId::DesktopDark {
+        Color32::from_gray(37)
+    } else {
+        surface()
+    }
+}
+
 pub fn surface_alt() -> Color32 {
     current().surface_alt
 }

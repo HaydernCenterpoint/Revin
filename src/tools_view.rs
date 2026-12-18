@@ -1,4 +1,6 @@
 use super::*;
+use ToolsTab::*;
+use snapicon::Icon;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 pub enum ToolsTab {
@@ -7,6 +9,60 @@ pub enum ToolsTab {
     Models,
     RulesSkills,
     Account,
+    Plugins,
+    Skills,
+    Rules,
+}
+
+impl ToolsTab {
+    pub(super) fn for_theme(self) -> Self {
+        match (theme::desktop(), self) {
+            (true, RulesSkills) => Rules,
+            (false, Plugins | Skills | Rules) => RulesSkills,
+            _ => self,
+        }
+    }
+}
+
+const CUSTOMIZE: &[(ToolsTab, Icon, &str, &str)] = &[
+    (Plugins, Icon::Folder, "Plugins", "plugins"),
+    (Skills, Icon::Zap, "Skills", "skills"),
+    (Mcp, Icon::Wrench, "MCPs", "mcps"),
+    (Rules, Icon::FileText, "Rules", "rules"),
+    (Models, Icon::Sparkles, "Models", ""),
+    (Account, Icon::Gauge, "Account & billing", ""),
+];
+
+pub(super) const HOSTED: &[(Icon, &str, &str)] = &[
+    (Icon::Code, "Hooks", "/customize?tab=hooks"),
+    (Icon::Users, "Subagents", "/customize?tab=subagents"),
+    (Icon::BookOpen, "Memory", "/customize?tab=memory"),
+    (Icon::Cloud, "Cloud Setup", "/customize?tab=cloud-setup"),
+];
+
+fn navigation_item(ui: &mut Ui, compact: bool, icon: Icon, label: &str, active: bool) -> Response {
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+    selection_fill(ui, row, &response, active);
+    art::icon_resp(
+        ui,
+        row.left_center() + vec2(17., 0.),
+        icon,
+        14.,
+        theme::fg2(),
+        &response,
+    );
+    if compact {
+        return response.on_hover_text(label);
+    }
+    centered_label(
+        ui,
+        row.left_center() + vec2(34., 0.),
+        label,
+        FontId::proportional(14.),
+        theme::fg(),
+        row.width() - 40.,
+    );
+    response
 }
 
 const TABS: [ToolsTab; 4] = [
@@ -40,26 +96,22 @@ fn key_values(ui: &mut Ui, salt: &str, rows: &[(&str, String)]) {
 
 impl App {
     pub fn tools_screen(&mut self, ui: &mut Ui, area: Rect) {
-        let desktop = theme::desktop();
-        if desktop {
-            ui.painter().rect_filled(area, 0, theme::bg());
-        } else {
-            self.backdrop(ui, area);
+        self.tools_tab = self.tools_tab.for_theme();
+        if theme::desktop() {
+            self.customize_screen(ui, area);
+            return;
         }
-        let col_w = if desktop {
-            area.width().min(700.)
-        } else {
-            (area.width() - 48.).min(1020.)
-        };
-        let margin = if desktop { 0. } else { 18. };
+        self.backdrop(ui, area);
+        let col_w = (area.width() - 48.).min(1020.);
+        let margin = 18.;
         let shell = Rect::from_min_max(
             pos2(area.center().x - col_w / 2., area.top() + margin),
             pos2(area.center().x + col_w / 2., area.bottom() - margin),
         );
-        let hdr_h = if desktop { 122. } else { 98. };
+        let hdr_h = 98.;
         let hdr_r = rect(shell.min, shell.width(), hdr_h);
         let p = ui.painter().clone();
-        if !desktop {
+        {
             let bg = theme::bg();
             let ch = theme::chrome();
             p.rect_filled(
@@ -95,19 +147,23 @@ impl App {
             );
         }
         p.line_segment(
-            [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
+            [
+                pos2(hdr_r.left(), hdr_r.bottom()),
+                pos2(hdr_r.right(), hdr_r.bottom()),
+            ],
             Stroke::new(1., theme::border_subtle()),
         );
-        let padding = if shell.width() < 420. {
-            12.
-        } else if desktop {
-            30.
-        } else {
-            24.
-        };
+        let padding = if shell.width() < 420. { 12. } else { 24. };
         let left = shell.left() + padding;
         let top = shell.top() + hdr_h - 82.;
-        snapicon::paint(&p, pos2(left + 9., top + 13.), snapicon::Icon::Wrench, 15., theme::primary(), 0.);
+        snapicon::paint(
+            &p,
+            pos2(left + 9., top + 13.),
+            snapicon::Icon::Wrench,
+            15.,
+            theme::primary(),
+            0.,
+        );
         p.text(
             pos2(left + 26., top + 13.),
             Align2::LEFT_CENTER,
@@ -129,12 +185,15 @@ impl App {
             .iter()
             .map(|tab| match tab {
                 ToolsTab::Mcp if compact => "MCP".into(),
-                ToolsTab::RulesSkills if compact => "Rules & skills".into(),
+                RulesSkills | Plugins | Skills | Rules if compact => "Rules & skills".into(),
                 ToolsTab::Account if compact => "Billing".into(),
                 ToolsTab::Mcp => format!("MCP servers  {}", self.hub.mcp_servers.len()),
                 ToolsTab::Models => format!("Models  {}", self.catalog.models.len()),
-                ToolsTab::RulesSkills => {
-                    format!("Rules & skills  {}", self.hub.rules.len() + self.hub.skills.len())
+                RulesSkills | Plugins | Skills | Rules => {
+                    format!(
+                        "Rules & skills  {}",
+                        self.hub.rules.len() + self.hub.skills.len()
+                    )
                 }
                 ToolsTab::Account => "Account & billing".to_string(),
             })
@@ -148,12 +207,14 @@ impl App {
                 .selected_text(&labels[active])
                 .show_ui(&mut tabs_ui, |ui| {
                     for (tab, label) in TABS.into_iter().zip(&labels) {
-                        ui.selectable_value(&mut self.tools_tab, tab, label);
+                        if ui.selectable_label(self.tools_tab == tab, label).clicked() {
+                            self.open_tools(tab);
+                        }
                     }
                 });
         } else if let Some(i) = segmented(ui, pos2(left, top + 48.), &labels, active, "tools_tabs")
         {
-            self.tools_tab = TABS[i];
+            self.open_tools(TABS[i]);
         }
 
         let refresh_r = rect(pos2(shell.right() - padding - 34., top + 2.), 34., 30.);
@@ -161,33 +222,198 @@ impl App {
         let refresh = hit(ui, refresh_r.shrink(2.), "tools_refresh")
             .on_hover_text("Refresh MCP servers, models, skills and billing");
         if refresh.clicked() {
-            let folder = self.folder.clone();
-            if self.hub.ready {
-                self.hub.refresh_all(&folder);
-            } else {
-                self.hub.start(self.ctx.clone(), &folder);
-            }
-            self.catalog.fetch(self.ctx.clone());
-            self.cloud.refresh(self.ctx.clone());
-            self.auth = agent::Auth::check(self.ctx.clone(), false);
+            self.refresh_tools();
         }
-        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12.5, theme::fg2(), &refresh);
+        art::glyph_resp(
+            ui,
+            refresh_r.center(),
+            '\u{e72c}',
+            12.5,
+            theme::fg2(),
+            &refresh,
+        );
 
         // Switching tabs fades the new tab's content up into place.
         let tab_index = TABS.iter().position(|t| *t == self.tools_tab).unwrap_or(0);
-        let t = motion::appear(ui.ctx(), ui.scope_id().with(("tools_tab", tab_index)), motion::OPEN);
+        let t = motion::appear(
+            ui.ctx(),
+            ui.scope_id().with(("tools_tab", tab_index)),
+            motion::OPEN,
+        );
         let body_r = Rect::from_min_max(
             pos2(left, hdr_r.bottom() + 14.),
             pos2(shell.right() - padding, shell.bottom() - 16.),
         );
         let mut body = child(ui, body_r.translate(vec2(0., (1. - t) * 10.)), "tools_body");
         body.multiply_opacity(t);
+        self.tool_content(&mut body);
+    }
+
+    fn tool_content(&mut self, body: &mut Ui) {
         match self.tools_tab {
-            ToolsTab::Mcp => self.tools_mcp(&mut body),
-            ToolsTab::Models => self.tools_models(&mut body),
-            ToolsTab::RulesSkills => self.tools_rules_skills(&mut body),
-            ToolsTab::Account => self.tools_account(&mut body),
+            Mcp => self.tools_mcp(body),
+            Models => self.tools_models(body),
+            Plugins => self.installed_plugins(body),
+            RulesSkills | Skills | Rules => self.tools_rules_skills(body),
+            Account => self.tools_account(body),
         }
+    }
+
+    fn refresh_tools(&mut self) {
+        let folder = self.folder.clone();
+        if self.hub.ready {
+            self.hub.refresh_all(&folder);
+        } else {
+            self.hub.start(self.ctx.clone(), &folder);
+        }
+        self.catalog.fetch(self.ctx.clone());
+        self.cloud.refresh(self.ctx.clone());
+        self.auth = agent::Auth::check(self.ctx.clone(), false);
+    }
+
+    fn customize_screen(&mut self, ui: &mut Ui, area: Rect) {
+        let compact = area.width() < 700. || self.prefs.desktop.compact_tools;
+        let side = rect(area.min, if compact { 52. } else { 300. }, area.height());
+        let p = ui.painter().clone();
+        p.vline(
+            side.right(),
+            side.y_range(),
+            Stroke::new(1., theme::border_subtle()),
+        );
+        if !compact {
+            p.text(
+                side.min + vec2(16., 21.),
+                Align2::LEFT_CENTER,
+                "Customizations",
+                semi(14.),
+                theme::fg(),
+            );
+        }
+        let mut nav = child(
+            ui,
+            Rect::from_min_max(
+                side.min + vec2(8., if compact { 8. } else { 44. }),
+                side.max - vec2(8., 8.),
+            ),
+            "customize_sidebar",
+        );
+        ScrollArea::vertical()
+            .id_salt("customizations")
+            .show(&mut nav, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                let (primary, extra) = CUSTOMIZE.split_at(4);
+                for &(tab, icon, name, _) in primary {
+                    if navigation_item(ui, compact, icon, name, self.tools_tab == tab).clicked() {
+                        self.open_tools(tab);
+                    }
+                    let hosted = match tab {
+                        Mcp => &HOSTED[..1],
+                        Rules => &HOSTED[1..],
+                        _ => continue,
+                    };
+                    for &(icon, name, path) in hosted {
+                        if navigation_item(ui, compact, icon, name, false)
+                            .on_hover_text("Open in Devin Cloud")
+                            .clicked()
+                        {
+                            self.browse(&format!("{}{path}", account::DEVIN_WEB));
+                        }
+                    }
+                }
+                if !compact {
+                    let (header, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
+                    centered_label(
+                        ui,
+                        header.left_center() + vec2(10., 0.),
+                        "Installed",
+                        semi(13.),
+                        theme::fg(),
+                        header.width() - 42.,
+                    );
+                    let plus = Rect::from_center_size(
+                        header.right_center() - vec2(16., 0.),
+                        vec2(24., 24.),
+                    );
+                    let add = hit(ui, plus, "install_plugin")
+                        .on_hover_text("Install plugins in Devin Cloud");
+                    art::icon_resp(ui, plus.center(), Icon::Plus, 14., theme::fg2(), &add);
+                    if add.clicked() {
+                        self.browse(&format!("{}/customize?tab=plugins", account::DEVIN_WEB));
+                    }
+                    let mut selected = None;
+                    for plugin in &self.hub.plugins {
+                        let active = self.tools_tab == Plugins && self.skill_filter == plugin.name;
+                        if navigation_item(ui, false, Icon::Folder, &plugin.name, active).clicked()
+                        {
+                            selected = Some(plugin.name.clone());
+                        }
+                    }
+                    if let Some(name) = selected {
+                        self.open_tools(Plugins);
+                        self.skill_filter = name;
+                    }
+                }
+                ui.separator();
+                for &(tab, icon, name, _) in extra {
+                    if navigation_item(ui, compact, icon, name, self.tools_tab == tab).clicked() {
+                        self.open_tools(tab);
+                    }
+                }
+            });
+        let (_, _, name, slug) = CUSTOMIZE
+            .iter()
+            .find(|entry| entry.0 == self.tools_tab)
+            .unwrap();
+        let panel = Rect::from_min_max(side.right_top(), area.max);
+        let width = (panel.width() - 32.).min(700.);
+        let x = panel.center().x - width / 2.;
+        let y = panel.top() + if panel.height() >= 560. { 124. } else { 30. };
+        let title = if self.tools_tab == Plugins {
+            "Installed plugins"
+        } else {
+            name
+        };
+        centered_label(ui, pos2(x, y), title, semi(17.), theme::fg(), width - 90.);
+        let refresh = hit(
+            ui,
+            rect(pos2(x + width - 30., y - 14.), 28., 28.),
+            "customize_refresh",
+        )
+        .on_hover_text("Refresh");
+        art::icon_resp(
+            ui,
+            refresh.rect.center(),
+            Icon::Refresh,
+            16.,
+            theme::fg2(),
+            &refresh,
+        );
+        if refresh.clicked() {
+            self.refresh_tools();
+        }
+        if !slug.is_empty() {
+            let manage = hit(
+                ui,
+                rect(pos2(x + width - 64., y - 14.), 28., 28.),
+                "customize_manage",
+            )
+            .on_hover_text(format!("Manage {name} in Devin Cloud"));
+            art::icon_resp(
+                ui,
+                manage.rect.center(),
+                Icon::Plus,
+                16.,
+                theme::fg2(),
+                &manage,
+            );
+            if manage.clicked() {
+                self.browse(&format!("{}/customize?tab={slug}", account::DEVIN_WEB));
+            }
+        }
+        let bounds = Rect::from_min_max(pos2(x, y + 30.), pos2(x + width, panel.bottom() - 16.));
+        let mut body = child(ui, bounds, "customize_content");
+        self.tool_content(&mut body);
     }
 
     fn tools_mcp(&mut self, ui: &mut Ui) {
@@ -378,109 +604,234 @@ impl App {
         }
     }
 
+    fn installed_plugins(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Bundles of rules, skills, hooks, MCPs, and subagents installed across cloud and local").color(theme::fg2()));
+        ui.add_space(18.);
+        let (field, _) =
+            ui.allocate_exact_size(vec2(ui.available_width().min(360.), 30.), Sense::hover());
+        search_field(ui, field, &mut self.skill_filter, "Search plugins");
+        ui.add_space(12.);
+        let filter = self.skill_filter.trim().to_lowercase();
+        let plugins: Vec<_> = self
+            .hub
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.name.to_lowercase().contains(&filter))
+            .collect();
+        ScrollArea::vertical()
+            .id_salt("installed_plugins")
+            .show(ui, |ui| {
+                let columns = if ui.available_width() >= 540. { 2 } else { 1 };
+                if plugins.is_empty() {
+                    if self.hub.loading {
+                        ui.spinner();
+                    } else if !self.hub.ready && !self.hub.last_error.is_empty() {
+                        ui.colored_label(theme::red(), &self.hub.last_error);
+                    } else if !filter.is_empty() {
+                        ui.label("No matching plugins");
+                    } else {
+                        ui.label("No installed plugins found");
+                    }
+                }
+                for pair in plugins.chunks(columns) {
+                    ui.columns(columns, |panes| {
+                        for (pane, plugin) in panes.iter_mut().zip(pair) {
+                            let (row, _) = pane.allocate_exact_size(
+                                vec2(pane.available_width(), 64.),
+                                Sense::hover(),
+                            );
+                            let tile = Rect::from_center_size(
+                                row.left_center() + vec2(20., 0.),
+                                vec2(38., 38.),
+                            );
+                            pane.painter().rect_filled(tile, 8, theme::desktop_card());
+                            snapicon::paint(
+                                pane.painter(),
+                                tile.center(),
+                                Icon::Folder,
+                                18.,
+                                theme::fg2(),
+                                0.,
+                            );
+                            let start = row.left_center() + vec2(52., 0.);
+                            let color = if plugin.active {
+                                theme::green()
+                            } else {
+                                theme::sub()
+                            };
+                            pane.painter()
+                                .circle_filled(start + vec2(4., 10.), 3.5, color);
+                            centered_label(
+                                pane,
+                                start - vec2(0., 10.),
+                                &plugin.name,
+                                semi(14.),
+                                theme::fg(),
+                                row.width() - 56.,
+                            );
+                            let status = format!("v{} · {}", plugin.version, plugin.state);
+                            centered_label(
+                                pane,
+                                start + vec2(15., 10.),
+                                &status,
+                                FontId::proportional(12.),
+                                theme::fg2(),
+                                row.width() - 70.,
+                            );
+                        }
+                    });
+                }
+            });
+    }
+
     fn tools_rules_skills(&mut self, ui: &mut Ui) {
-        let (search_r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(360.), 30.), Sense::hover());
-        search_field(ui, search_r, &mut self.skill_filter, "Search rules, plugins and skills");
+        let (search_r, _) =
+            ui.allocate_exact_size(vec2(ui.available_width().min(360.), 30.), Sense::hover());
+        let hint = match self.tools_tab {
+            Rules => "Search rules",
+            Skills => "Search skills",
+            _ => "Search rules, plugins and skills",
+        };
+        search_field(ui, search_r, &mut self.skill_filter, hint);
+        if !self.hub.ready && !self.hub.last_error.is_empty() {
+            ui.label(RichText::new(&self.hub.last_error).color(theme::red()));
+        }
         ui.add_space(10.);
         let q = self.skill_filter.to_lowercase();
         let mut rule = None;
         let mut skill = None;
         let mut open_path: Option<PathBuf> = None;
-        ScrollArea::vertical().id_salt("rules_skills").show(ui, |ui| {
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                section_label(ui, &format!("Rules  {}", self.hub.rules.len()));
-                for r in &self.hub.rules {
-                    if !q.is_empty() && !r.name.to_lowercase().contains(&q) {
-                        continue;
-                    }
-                    let (row_r, resp) = hover_row(ui, 38.);
-                    text_fit(ui, row_r.min + vec2(10., 3.), &r.name, 13.5, theme::fg(), row_r.width() - 20.);
-                    text_fit(
-                        ui,
-                        row_r.min + vec2(10., 21.),
-                        &format!("{} · {} · {}", r.provider, r.scope, r.trigger),
-                        11.5,
-                        theme::sub(),
-                        row_r.width() - 20.,
-                    );
-                    resp.context_menu(|ui| {
-                        if ui.button("Attach rule to draft").clicked() {
-                            rule = Some((PathBuf::from(&r.path), r.name.clone()));
-                            ui.close();
+        ScrollArea::vertical()
+            .id_salt(("rules_skills", hint))
+            .show(ui, |ui| {
+                if matches!(self.tools_tab, RulesSkills | Rules) {
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        section_label(ui, &format!("Rules  {}", self.hub.rules.len()));
+                        for r in &self.hub.rules {
+                            if !q.is_empty() && !r.name.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            let (row_r, resp) = hover_row(ui, 38.);
+                            text_fit(
+                                ui,
+                                row_r.min + vec2(10., 3.),
+                                &r.name,
+                                13.5,
+                                theme::fg(),
+                                row_r.width() - 20.,
+                            );
+                            text_fit(
+                                ui,
+                                row_r.min + vec2(10., 21.),
+                                &format!("{} · {} · {}", r.provider, r.scope, r.trigger),
+                                11.5,
+                                theme::sub(),
+                                row_r.width() - 20.,
+                            );
+                            resp.context_menu(|ui| {
+                                if ui.button("Attach rule to draft").clicked() {
+                                    rule = Some((PathBuf::from(&r.path), r.name.clone()));
+                                    ui.close();
+                                }
+                            });
+                            if resp.on_hover_text(&r.path).clicked() && !r.path.is_empty() {
+                                open_path = Some(PathBuf::from(&r.path));
+                            }
                         }
                     });
-                    if resp.on_hover_text(&r.path).clicked() && !r.path.is_empty() {
-                        open_path = Some(PathBuf::from(&r.path));
-                    }
+                    ui.add_space(10.);
                 }
-            });
-            ui.add_space(10.);
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                section_label(ui, &format!("Plugins  {}", self.hub.plugins.len()));
-                for p in &self.hub.plugins {
-                    if !p.name.to_lowercase().contains(&q) {
-                        continue;
-                    }
-                    ui.horizontal(|ui| {
-                        let (dot, _) = ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
-                        ui.painter().circle_filled(
-                            dot.center(),
-                            3.5,
-                            if p.active { theme::green() } else { theme::sub().gamma_multiply(0.6) },
-                        );
-                        ui.label(RichText::new(&p.name).size(13.5).color(theme::fg()));
-                        ui.label(RichText::new(format!("v{} · {}", p.version, p.state)).size(12.).color(theme::sub()));
-                    });
-                }
-            });
-            ui.add_space(10.);
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                section_label(ui, &format!("Skills  {}", self.hub.skills.len()));
-                let mut shown = 0;
-                for s in &self.hub.skills {
-                    if !q.is_empty()
-                        && !s.name.to_lowercase().contains(&q)
-                        && !s.description.to_lowercase().contains(&q)
-                    {
-                        continue;
-                    }
-                    let (row_r, resp) = hover_row(ui, 38.);
-                    text_fit(
-                        ui,
-                        row_r.min + vec2(10., 3.),
-                        &format!("/{}", s.name),
-                        13.5,
-                        theme::primary(),
-                        row_r.width() - 80.,
-                    );
-                    ui.painter().text(
-                        pos2(row_r.right() - 10., row_r.top() + 11.),
-                        Align2::RIGHT_CENTER,
-                        &s.scope,
-                        FontId::proportional(11.),
-                        theme::sub(),
-                    );
-                    text_fit(ui, row_r.min + vec2(10., 21.), &s.description, 11.5, theme::sub(), row_r.width() - 20.);
-                    resp.context_menu(|ui| {
-                        if ui.button("Use skill in draft").clicked() {
-                            skill = Some(s.name.clone());
-                            ui.close();
+                if self.tools_tab == RulesSkills {
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        section_label(ui, &format!("Plugins  {}", self.hub.plugins.len()));
+                        for p in &self.hub.plugins {
+                            if !p.name.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            ui.horizontal(|ui| {
+                                let (dot, _) =
+                                    ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
+                                ui.painter().circle_filled(
+                                    dot.center(),
+                                    3.5,
+                                    if p.active {
+                                        theme::green()
+                                    } else {
+                                        theme::sub().gamma_multiply(0.6)
+                                    },
+                                );
+                                ui.label(RichText::new(&p.name).size(13.5).color(theme::fg()));
+                                ui.label(
+                                    RichText::new(format!("v{} · {}", p.version, p.state))
+                                        .size(12.)
+                                        .color(theme::sub()),
+                                );
+                            });
                         }
                     });
-                    if resp.on_hover_text(&s.description).clicked() && !s.path.is_empty() {
-                        open_path = Some(PathBuf::from(&s.path));
-                    }
-                    shown += 1;
-                    if shown >= 150 {
-                        ui.label(RichText::new("Showing the first 150 skills. Search to narrow the list.").color(theme::sub()));
-                        break;
-                    }
+                    ui.add_space(10.);
+                }
+                if matches!(self.tools_tab, RulesSkills | Skills) {
+                    card_frame().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        section_label(ui, &format!("Skills  {}", self.hub.skills.len()));
+                        let mut shown = 0;
+                        for s in &self.hub.skills {
+                            if !q.is_empty()
+                                && !s.name.to_lowercase().contains(&q)
+                                && !s.description.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            let (row_r, resp) = hover_row(ui, 38.);
+                            text_fit(
+                                ui,
+                                row_r.min + vec2(10., 3.),
+                                &format!("/{}", s.name),
+                                13.5,
+                                theme::primary(),
+                                row_r.width() - 80.,
+                            );
+                            ui.painter().text(
+                                pos2(row_r.right() - 10., row_r.top() + 11.),
+                                Align2::RIGHT_CENTER,
+                                &s.scope,
+                                FontId::proportional(11.),
+                                theme::sub(),
+                            );
+                            text_fit(
+                                ui,
+                                row_r.min + vec2(10., 21.),
+                                &s.description,
+                                11.5,
+                                theme::sub(),
+                                row_r.width() - 20.,
+                            );
+                            resp.context_menu(|ui| {
+                                if ui.button("Use skill in draft").clicked() {
+                                    skill = Some(s.name.clone());
+                                    ui.close();
+                                }
+                            });
+                            if resp.on_hover_text(&s.description).clicked() && !s.path.is_empty() {
+                                open_path = Some(PathBuf::from(&s.path));
+                            }
+                            shown += 1;
+                            if shown >= 150 {
+                                ui.label(
+                                    RichText::new(
+                                        "Showing the first 150 skills. Search to narrow the list.",
+                                    )
+                                    .color(theme::sub()),
+                                );
+                                break;
+                            }
+                        }
+                    });
                 }
             });
-        });
         if let Some((path, name)) = rule {
             let before = self.attachments.len();
             self.attach_path(&path, name);

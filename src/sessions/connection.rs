@@ -14,6 +14,14 @@ impl App {
         }
     }
 
+    pub fn set_send_target(&mut self, target: SendTarget) {
+        self.cloud_mode = target == SendTarget::Cloud;
+        self.aicore_mode = target == SendTarget::Aicore;
+        self.prefs.run_in_cloud = self.cloud_mode;
+        self.prefs.run_with_aicore = self.aicore_mode;
+        self.save_prefs();
+    }
+
     fn prepare_session(
         &self,
         backend: Backend,
@@ -105,6 +113,9 @@ impl App {
         };
         match self.prepare_session(backend, None, title) {
             Ok((mut chat, transport)) => {
+                if chat.is_cloud() {
+                    chat.cloud_platform = self.desktop.cloud_platform;
+                }
                 // A voice-only connection has no startup prompt to carry the files.
                 if let Some(prompt) = prompt {
                     chat.inline_edit = self.chat.inline_edit.take();

@@ -869,6 +869,99 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn cloud_waits_for_machine_confirmation_before_the_first_message() {
+        use agent::CloudPlatform;
+        let folder = Path::new(".");
+        for (platform, value) in [
+            (CloudPlatform::Ubuntu, "linux"),
+            (CloudPlatform::Ubuntu, "ubuntu"),
+            (CloudPlatform::MacOs, "macos"),
+            (CloudPlatform::Windows, "windows"),
+        ] {
+            let mut chat = Chat::new(Backend::Cloud, None, "Test".into());
+            chat.cloud_platform = platform;
+            chat.pending = "hello".into();
+            let created = json!({"id":2,"result":{"sessionId":"abc","configOptions":[
+                {"id":"platform","options":[{"value":value}]}
+            ]}});
+            let setup = chat.handle(created, folder).unwrap();
+            assert_eq!(setup.len(), 1);
+            assert_eq!(setup[0]["method"], "session/set_config_option");
+            assert_eq!(
+                setup[0]["params"],
+                json!({
+                    "sessionId":"abc","configId":"platform","value":value
+                })
+            );
+            assert!(!chat.connected && chat.waiting);
+            let ack = json!({"id":setup[0]["id"],"result":{"configOptions":[
+                {"id":"platform","currentValue":value}
+            ]}});
+            let replies = chat.handle(ack.clone(), folder).unwrap();
+            assert!(chat.connected);
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0]["method"], "session/prompt");
+            assert!(chat.handle(ack, folder).unwrap().is_empty());
+            assert!(
+                chat.handle(json!({"id":2,"result":{}}), folder)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn cloud_requires_a_fresh_machine_confirmation() {
+        let folder = Path::new(".");
+        for result in [
+            json!({}),
+            json!({"configOptions":[]}),
+            json!({"configOptions":[{"id":"platform","currentValue":"linux"}]}),
+        ] {
+            let mut chat = Chat::new(Backend::Cloud, None, "Test".into());
+            chat.cloud_platform = agent::CloudPlatform::Windows;
+            chat.pending = "hello".into();
+            let created = json!({"id":2,"result":{"sessionId":"abc","configOptions":[
+                {"id":"platform","currentValue":"windows"}
+            ]}});
+            let setup = chat.handle(created, folder).unwrap();
+            let ack = json!({"id":setup[0]["id"],"result":result});
+            assert!(chat.handle(ack, folder).is_err());
+            assert!(!chat.connected);
+            assert_eq!(chat.pending, "hello");
+        }
+    }
+
+    #[test]
+    fn rejected_cloud_machine_restores_text_and_attachments_without_sending() {
+        let mut chat = Chat::new(Backend::Cloud, None, "Test".into());
+        chat.cloud_platform = agent::CloudPlatform::Windows;
+        chat.pending = "first".into();
+        chat.pending_attachments
+            .push(("one.txt".into(), "one".into()));
+        let (transport, incoming, outgoing) = Transport::simulated();
+        let mut transport = Some(transport);
+        let folder = Path::new(".");
+        incoming
+            .send(Ok(json!({"id":2,"result":{"sessionId":"abc"}})))
+            .unwrap();
+        assert!(!chat.receive(&mut transport, folder).connected);
+        let request = outgoing.try_recv().unwrap();
+        incoming
+            .send(Ok(
+                json!({"id":request["id"],"error":{"message":"Unavailable"}}),
+            ))
+            .unwrap();
+        assert!(chat.receive(&mut transport, folder).failed);
+        assert!(outgoing.try_recv().is_err());
+        let mut draft = "later".to_owned();
+        let mut files = vec![];
+        chat.restore_unsent_prompt(&mut draft, &mut files);
+        assert_eq!(draft, "first\n\nlater");
+        assert_eq!(files[0].0, "one.txt");
+    }
+
+    #[test]
     fn unsupported_images_return_to_the_draft_and_cannot_leave_the_queue() {
         let mut chat = Chat::draft("Local".into());
         let folder = Path::new(".");

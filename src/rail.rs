@@ -26,15 +26,22 @@ impl App {
         expand_t: f32,
     ) -> Response {
         let row_w = (r.width() - 16.).max(36.);
-        let row = rect(pos2(r.left() + 8., row_y - 16.), row_w, 32.);
+        let height = if self.desktop_shell() { 36. } else { 32. };
+        let row = rect(pos2(r.left() + 8., row_y - height * 0.5), row_w, height);
         let mut resp = ui
             .interact(row, ui.scope_id().with(("rail", label)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if expand_t < 0.5 {
             resp = resp.on_hover_text(label);
         }
-        selection_fill(ui, row, &resp, active);
-        let ink = if active {
+        if self.desktop_shell() && active {
+            ui.painter().rect_filled(row, 10, theme::tint(16));
+        } else {
+            selection_fill(ui, row, &resp, active);
+        }
+        let ink = if self.desktop_shell() && active {
+            theme::fg()
+        } else if active {
             theme::primary()
         } else {
             theme::fg2()
@@ -58,37 +65,50 @@ impl App {
     pub fn show_panel(&mut self, panel: SidePanel) {
         self.side_panel = panel;
         self.sidebar = true;
-        if !matches!(self.view, View::Sessions | View::Tools) {
+        if self.view != View::Sessions && (self.view != View::Tools || theme::desktop()) {
             self.goto_view(View::Sessions);
         }
+        self.desktop.sidebar_overlay = self.needs_sidebar_overlay();
     }
 
     pub fn rail(&mut self, ui: &mut Ui, r: Rect) {
-        if r.height() < 370. {
+        self.unified_sidebar(ui, r, 0.);
+    }
+
+    /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
+    pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
+        // Keep the seven navigation rows clear of the footer at high zoom.
+        const MIN_HEIGHT: f32 = 374.;
+        if r.height() < MIN_HEIGHT {
             let mut rail = child(ui, r, "short_rail");
             ScrollArea::vertical()
                 .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut rail, |ui| {
                     let (content, _) =
-                        ui.allocate_exact_size(vec2(r.width(), 370.), Sense::hover());
-                    self.unified_sidebar(ui, content, 0.);
+                        ui.allocate_exact_size(vec2(r.width(), MIN_HEIGHT), Sense::hover());
+                    self.sidebar_content(ui, content, expand_t);
                 });
         } else {
-            self.unified_sidebar(ui, r, 0.);
+            self.sidebar_content(ui, r, expand_t);
         }
     }
 
-    /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
-    pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
+    fn sidebar_content(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
         let expand_t = expand_t.clamp(0., 1.);
-        ui.painter().rect_filled(r, 0, theme::chrome());
+        let desktop = self.desktop_shell();
+        let background = if desktop {
+            theme::window_bar()
+        } else {
+            theme::chrome()
+        };
+        ui.painter().rect_filled(r, 0, background);
         ui.painter().line_segment(
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
         );
         let x = r.left() + RAIL_W * 0.5;
-        let step = 34.;
-        let mut row_y = r.top() + 24.;
+        let step = if desktop { 38. } else { 34. };
+        let mut row_y = r.top() + if desktop { 22. } else { 24. };
         let home_active = self.view == View::Sessions
             && self.side_panel == SidePanel::Sessions
             && !self.chatting;
@@ -130,65 +150,88 @@ impl App {
                 r,
                 row_y,
                 snapicon::Icon::Search,
-                "Sessions",
+                if desktop { "Search" } else { "Sessions" },
                 self.view == View::Board,
                 expand_t,
             )
             .clicked()
         {
-            self.goto_view(View::Board);
-            self.focus_search = true;
+            if desktop {
+                self.open_command_palette();
+            } else {
+                self.goto_view(View::Board);
+                self.focus_search = true;
+            }
         }
         row_y += step;
-        if self
-            .sidebar_item(
-                ui,
-                r,
-                row_y,
-                snapicon::Icon::GitPr,
-                "Review",
-                self.sidebar && self.side_panel == SidePanel::Review,
-                expand_t,
-            )
-            .clicked()
-        {
-            self.show_panel(SidePanel::Review);
+        if desktop {
+            if self
+                .sidebar_item(
+                    ui,
+                    r,
+                    row_y,
+                    snapicon::Icon::ShieldCheck,
+                    "Security",
+                    false,
+                    expand_t,
+                )
+                .clicked()
+            {
+                self.browse(&format!("{DEVIN_WEB}/settings/security"));
+            }
+            row_y += step;
+        } else {
+            if self
+                .sidebar_item(
+                    ui,
+                    r,
+                    row_y,
+                    snapicon::Icon::GitPr,
+                    "Review",
+                    self.sidebar && self.side_panel == SidePanel::Review,
+                    expand_t,
+                )
+                .clicked()
+            {
+                self.show_panel(SidePanel::Review);
+            }
+            row_y += step;
+            if self
+                .sidebar_item(
+                    ui,
+                    r,
+                    row_y,
+                    snapicon::Icon::Clock,
+                    "Automations",
+                    self.view == View::Settings && self.settings_tab == SettingsTab::Automations,
+                    expand_t,
+                )
+                .clicked()
+            {
+                self.open_settings(SettingsTab::Automations);
+            }
+            row_y += step;
+            let bell = pos2(x, row_y);
+            if self
+                .sidebar_item(
+                    ui,
+                    r,
+                    row_y,
+                    snapicon::Icon::Bell,
+                    "Inbox",
+                    self.desktop.inbox,
+                    expand_t,
+                )
+                .clicked()
+            {
+                self.desktop.inbox = true;
+            }
+            if self.desktop.alerts.iter().any(|a| !a.read) {
+                ui.painter()
+                    .circle_filled(bell + vec2(7., -7.), 3., theme::primary());
+            }
+            row_y += step;
         }
-        row_y += step;
-        if self
-            .sidebar_item(
-                ui,
-                r,
-                row_y,
-                snapicon::Icon::Clock,
-                "Automations",
-                self.view == View::Settings && self.settings_tab == SettingsTab::Automations,
-                expand_t,
-            )
-            .clicked()
-        {
-            self.open_settings(SettingsTab::Automations);
-        }
-        row_y += step;
-        let bell = pos2(x, row_y);
-        if self
-            .sidebar_item(
-                ui,
-                r,
-                row_y,
-                snapicon::Icon::Bell,
-                "Inbox",
-                self.desktop.inbox,
-                expand_t,
-            )
-            .clicked()
-        {
-            self.desktop.inbox = true;
-        }
-        if self.desktop.alerts.iter().any(|a| !a.read) {
-            ui.painter().circle_filled(bell + vec2(7., -7.), 3., theme::primary());
-        }
-        row_y += step;
         let more = self.sidebar_item(
             ui,
             r,
@@ -199,45 +242,71 @@ impl App {
             expand_t,
         );
         let mut pick = None;
-        motion::menu(&more, 220., |ui| {
-            for (icon, label) in [
-                (snapicon::Icon::Terminal, "Command palette"),
-                (snapicon::Icon::ShieldCheck, "Security"),
-                (snapicon::Icon::BookOpen, "Wiki"),
-                (snapicon::Icon::Sliders, "Customize"),
-                (snapicon::Icon::Globe, "Apps"),
-            ] {
-                let (row_r, resp) = hover_row(ui, 30.);
-                art::icon_resp(
-                    ui,
-                    pos2(row_r.left() + 14., row_r.center().y),
-                    icon,
-                    13.,
-                    theme::fg2(),
-                    &resp,
-                );
-                ui.painter().text(
-                    pos2(row_r.left() + 32., row_r.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(13.5),
-                    theme::fg(),
-                );
-                if resp.clicked() {
-                    pick = Some(label);
-                    ui.close();
+        use snapicon::Icon;
+        let items: &[_] = if desktop {
+            &[
+                (Icon::GitPr, "Review"),
+                (Icon::Clock, "Automations"),
+                (Icon::BookOpen, "Wiki"),
+                (Icon::Globe, "Apps"),
+            ]
+        } else {
+            &[
+                (Icon::Terminal, "Command palette"),
+                (Icon::ShieldCheck, "Security"),
+                (Icon::BookOpen, "Wiki"),
+                (Icon::Sliders, "Customize"),
+                (Icon::Globe, "Apps"),
+            ]
+        };
+        Popup::menu(&more)
+            .align(if desktop {
+                RectAlign::RIGHT_START
+            } else {
+                RectAlign::BOTTOM_START
+            })
+            .width(220.)
+            .frame(
+                Frame::popup(ui.style())
+                    .inner_margin(4)
+                    .fill(theme::desktop_card()),
+            )
+            .show(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                for &(icon, label) in items {
+                    let (row_r, resp) = hover_row(ui, 30.);
+                    art::icon_resp(
+                        ui,
+                        pos2(row_r.left() + 14., row_r.center().y),
+                        icon,
+                        13.,
+                        theme::fg2(),
+                        &resp,
+                    );
+                    ui.painter().text(
+                        pos2(row_r.left() + 32., row_r.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        FontId::proportional(13.5),
+                        theme::fg(),
+                    );
+                    if resp.clicked() {
+                        pick = Some(label);
+                        ui.close();
+                    }
                 }
-            }
-        });
+            });
         match pick {
+            Some("Review") => self.show_panel(SidePanel::Review),
+            Some("Automations") => self.open_settings(SettingsTab::Automations),
             Some("Command palette") => self.open_command_palette(),
             Some("Security") => self.browse(&format!("{DEVIN_WEB}/settings/security")),
-            Some("Customize") => self.open_settings(SettingsTab::Desktop),
+            Some("Customize") => self.open_tools(tools_view::ToolsTab::Plugins),
             Some(page) => self.browse(&format!("{DEVIN_WEB}/{}", page.to_lowercase())),
             None => {}
         }
 
-        let footer_top = r.bottom() - 122.;
+        let footer_top = r.bottom() - if desktop { 158. } else { 122. };
         let nav_bottom = row_y + 22.;
         let list_alpha = ((expand_t - 0.15) / 0.85).clamp(0., 1.);
         if list_alpha > 0.01 && r.width() > 90. && footer_top - nav_bottom > 44. {
@@ -272,7 +341,7 @@ impl App {
             .sidebar_item(
                 ui,
                 r,
-                r.bottom() - 98.,
+                footer_top + 24.,
                 snapicon::Icon::HelpCircle,
                 "Help",
                 false,
@@ -281,6 +350,21 @@ impl App {
             .clicked()
         {
             cloud::open_url("https://docs.devin.ai");
+        }
+        if desktop
+            && self
+                .sidebar_item(
+                    ui,
+                    r,
+                    r.bottom() - 100.,
+                    Icon::Sliders,
+                    "Customize",
+                    self.view == View::Tools,
+                    expand_t,
+                )
+                .clicked()
+        {
+            self.open_tools(tools_view::ToolsTab::Plugins);
         }
         let in_settings = self.view == View::Settings;
         if self
@@ -295,7 +379,11 @@ impl App {
             )
             .clicked()
         {
-            self.open_settings(SettingsTab::Account);
+            self.open_settings(if theme::desktop() {
+                SettingsTab::Desktop
+            } else {
+                SettingsTab::Account
+            });
         }
         let (name, _) = self.user_identity();
         let avatar_y = r.bottom() - 24.;
@@ -316,7 +404,7 @@ impl App {
         account::avatar(ui.painter(), avatar_c, 13.5 + grow * 1.2, &name);
         let online = self.cloud.snap.connected || self.hub.ready;
         let dot = avatar_c + vec2(9.5, 9.5);
-        ui.painter().circle_filled(dot, 4.5, theme::chrome());
+        ui.painter().circle_filled(dot, 4.5, background);
         ui.painter()
             .circle_filled(dot, 3., if online { theme::green() } else { theme::sub() });
         if list_alpha > 0.01 && av_row.width() > 64. {
@@ -362,6 +450,7 @@ impl App {
         let hide_r = Rect::from_center_size(pos2(r.right() - 16., head_y), vec2(24., 22.));
         let hide = hit(ui, hide_r, "panel_hide").on_hover_text("Hide sidebar");
         if hide.clicked() {
+            self.desktop.sidebar_overlay = false;
             self.sidebar = false;
         }
         art::icon_resp(ui, hide_r.center(), snapicon::Icon::PanelLeft, 13.5, theme::fg2(), &hide);
