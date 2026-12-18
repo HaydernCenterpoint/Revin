@@ -1198,6 +1198,7 @@ impl App {
                         } else {
                             &mut tab.content
                         };
+                    let bytes = buffer.as_str().len();
                     let mut editor = TextEdit::multiline(buffer)
                         .id(editor_id)
                         .code_editor()
@@ -1209,7 +1210,7 @@ impl App {
                     if desktop {
                         editor = editor.layouter(&mut layouter);
                     }
-                    let mut output = editor.show(ui);
+                    let mut output = code::show_editor(ui, editor, bytes);
                     if accepted && output.response.changed() {
                         let language = code.language(tab);
                         let name = if language.is_empty() { "Other" } else { language };

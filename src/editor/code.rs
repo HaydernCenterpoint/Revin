@@ -1,6 +1,9 @@
 use super::*;
 use similar::{ChangeTag, TextDiff};
-use std::{sync::LazyLock, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use syntect::{
     easy::HighlightLines,
     highlighting::{Color, StyleModifier, Theme, ThemeItem},
@@ -59,7 +62,7 @@ struct Snapshot {
     original: String,
     light: bool,
     language: String,
-    job: text::LayoutJob,
+    job: Arc<text::LayoutJob>,
     changes: Vec<LineChange>,
     preview: Option<Comparison>,
 }
@@ -220,7 +223,7 @@ impl Snapshot {
                 .unwrap_or_else(|| set.find_syntax_plain_text())
                 .name
                 .clone(),
-            job,
+            job: Arc::new(job),
         }
     }
 
@@ -252,6 +255,114 @@ fn plain(content: &str, size: f32, light: bool) -> text::LayoutJob {
     job.keep_trailing_whitespace = true;
     job.sections[0].format.line_height = Some((size * 19. / 13.).round());
     job
+}
+
+// Keep TextEdit's full source, selection and cursor offsets, but share the
+// geometry of offscreen monospace lines instead of caching a mesh per line.
+// Preserve tab stops, CRLF and non-ASCII glyphs. When wrapping is enabled
+// also keep punctuation and spaces so that egui picks the same breakpoints.
+fn layout_lines(ui: &Ui, job: Arc<text::LayoutJob>, width: f32) -> Arc<Galley> {
+    let ppp = ui.pixels_per_point();
+    let top = ui.next_widget_position().y;
+    let clip = ui.clip_rect().expand(80.);
+    let mut y = 0.;
+    let mut offset = 0;
+    let mut lines = Vec::new();
+    let mut pattern = String::new();
+    let mut patterns = HashMap::new();
+    ui.fonts_mut(|fonts| {
+        for line in job.text.split('\n') {
+            let start = offset;
+            let end = start + line.len();
+            offset = end + 1;
+            let mut shared = None;
+            if !clip.y_range().contains(top + y) && line.len() <= 512 {
+                pattern.clear();
+                pattern.extend(line.chars().map(|c| match c {
+                    ' '..='~' if width.is_infinite() => ' ',
+                    'a'..='z' | 'A'..='Z' | '0'..='9' => 'x',
+                    _ => c,
+                }));
+                let geometry = if let Some(geometry) = patterns.get(&pattern) {
+                    Arc::clone(geometry)
+                } else {
+                    let mut row = text::LayoutJob::simple_format(
+                        pattern.clone(),
+                        job.sections[0].format.clone(),
+                    );
+                    row.keep_trailing_whitespace = true;
+                    row.wrap.max_width = width;
+                    let geometry = fonts.layout_job(row);
+                    patterns.insert(pattern.clone(), Arc::clone(&geometry));
+                    geometry
+                };
+                // A wrapped paragraph may start above the clip and still be visible.
+                if top + y + geometry.size().y < clip.top() || top + y > clip.bottom() {
+                    shared = Some(geometry);
+                }
+            }
+            let galley = shared.unwrap_or_else(|| {
+                let mut row = text::LayoutJob {
+                    keep_trailing_whitespace: true,
+                    ..Default::default()
+                };
+                row.wrap.max_width = width;
+                let first = job
+                    .sections
+                    .partition_point(|s| s.byte_range.end.0 <= start);
+                for section in &job.sections[first..] {
+                    let range = &section.byte_range;
+                    if range.start.0 >= end {
+                        break;
+                    }
+                    let span = range.start.0.max(start)..range.end.0.min(end);
+                    row.append(&job.text[span], 0., section.format.clone());
+                }
+                if row.sections.is_empty() {
+                    row.append("", 0., job.sections[0].format.clone());
+                }
+                fonts.layout_job(row)
+            });
+            let last = galley.rows.last().unwrap();
+            y = ((y + last.pos.y) * ppp).round() / ppp + last.size.y;
+            lines.push(galley);
+        }
+    });
+    Arc::new(Galley::concat(job, &lines, ppp))
+}
+
+const LARGE_FILE: usize = 16 * 1024;
+
+/// egui's painter applies opacity by cloning every shared row to tint its
+/// vertices. Fade large files at tessellation time instead.
+pub(super) fn show_editor(
+    ui: &mut Ui,
+    editor: TextEdit<'_>,
+    bytes: usize,
+) -> text_edit::TextEditOutput {
+    let opacity = ui.opacity();
+    if bytes < LARGE_FILE || opacity == 1. || opacity == 0. {
+        return editor.show(ui);
+    }
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    ui.set_opacity(1.);
+    let output = editor.show(ui);
+    ui.set_opacity(opacity);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for i in start.0..list.next_idx().0 {
+            list.mutate_shape(layers::ShapeIdx(i), |entry| match &mut entry.shape {
+                Shape::Text(text) => text.opacity_factor *= opacity,
+                shape => epaint::shape_transform::adjust_colors(shape, move |color| {
+                    if *color != Color32::PLACEHOLDER {
+                        *color = color.gamma_multiply(opacity);
+                    }
+                }),
+            });
+        }
+    });
+    output
 }
 
 impl CodeView {
@@ -315,10 +426,18 @@ impl CodeView {
         width: f32,
     ) -> std::sync::Arc<Galley> {
         // TextEdit can call us again after accepting input in this same frame.
-        let mut job = match &self.ready {
-            Some(snapshot) if snapshot.job.text == content => snapshot.job.clone(),
-            _ => plain(content, size, theme::is_light()),
-        };
+        let snapshot = self.ready.as_ref().filter(|s| s.job.text == content);
+        if content.len() >= LARGE_FILE && !ui.ctx().has_accesskit_node(accesskit_root_id()) {
+            let job = snapshot.map_or_else(
+                || Arc::new(plain(content, size, theme::is_light())),
+                |s| Arc::clone(&s.job),
+            );
+            return layout_lines(ui, job, width);
+        }
+        let mut job = snapshot.map_or_else(
+            || plain(content, size, theme::is_light()),
+            |s| (*s.job).clone(),
+        );
         job.wrap.max_width = width;
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     }
@@ -447,6 +566,125 @@ pub(super) fn stripe(painter: &Painter, row: Rect, added: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn editor_context() -> Context {
+        let context = Context::default();
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert(
+            "Plex".into(),
+            FontData::from_static(include_bytes!("../../assets/IBMPlexMono-Regular.ttf")).into(),
+        );
+        fonts.families.insert(font(13.).family, vec!["Plex".into()]);
+        context.set_fonts(fonts);
+        context
+    }
+
+    #[test]
+    fn scrolling_during_fade_paints_the_visible_source_and_shares_hidden_rows() {
+        let context = editor_context();
+        let mut source = "let answer = 42;\n".repeat(2500);
+        let code = CodeView::default();
+        let mut output = context.run_ui(RawInput::default(), |ui| {
+            ui.set_opacity(0.5);
+            ScrollArea::both()
+                .max_height(320.)
+                .vertical_scroll_offset(19000.)
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(59.);
+                        let bytes = source.len();
+                        let mut layout = |ui: &Ui, buffer: &dyn TextBuffer, _: f32| {
+                            code.layout(ui, buffer.as_str(), 13., f32::INFINITY)
+                        };
+                        let editor = TextEdit::multiline(&mut source)
+                            .code_editor()
+                            .frame(Frame::NONE)
+                            .layouter(&mut layout);
+                        let out = show_editor(ui, editor, bytes);
+                        let mut visible = 0;
+                        for (index, row) in out.galley.rows.iter().enumerate() {
+                            if ui
+                                .clip_rect()
+                                .y_range()
+                                .contains(out.galley_pos.y + row.pos.y)
+                            {
+                                assert!(index > 950);
+                                assert_eq!(row.text(), "let answer = 42;");
+                                visible += 1;
+                            }
+                        }
+                        assert!(visible > 5);
+                    });
+                });
+        });
+        output.textures_delta.clear();
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|entry| match &entry.shape {
+                Shape::Text(text) if text.galley.text() == source => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(text.opacity_factor, 0.5);
+        assert!(Arc::ptr_eq(
+            &text.galley.rows[0].row,
+            &text.galley.rows[1].row
+        ));
+    }
+
+    #[test]
+    fn offscreen_rows_keep_source_cursor_positions_and_visible_highlighting() {
+        let context = editor_context();
+        let source = "value = 12  # sample\n\treturn 'abc'\r\n\treturn 'città'\r\n".repeat(500);
+        let snapshot = Snapshot::build(
+            "test.py".into(),
+            source.clone(),
+            source.clone(),
+            true,
+            13.,
+            false,
+        );
+        for scale in [1., 1.65] {
+            let mut input = RawInput::default();
+            input
+                .viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            let mut output = context.run_ui(input, |ui| {
+                for width in [f32::INFINITY, 115.] {
+                    let mut job = (*snapshot.job).clone();
+                    job.wrap.max_width = width;
+                    let expected = ui.fonts_mut(|f| f.layout_job(job));
+                    let top = ui.next_widget_position().y;
+                    let clip = Rect::from_min_size(pos2(0., top + 9000.), vec2(700., 500.));
+                    ui.set_clip_rect(clip);
+                    let actual = layout_lines(ui, Arc::clone(&snapshot.job), width);
+                    assert_eq!(actual.text(), source);
+                    assert_eq!(actual.rows.len(), expected.rows.len());
+                    assert_eq!(actual.size(), expected.size());
+                    if width.is_infinite() {
+                        assert!(Arc::ptr_eq(&actual.rows[0].row, &actual.rows[3].row));
+                        assert!(actual.rows[0].visuals.mesh.vertices.is_empty());
+                    }
+                    for (row, reference) in actual.rows.iter().zip(&expected.rows) {
+                        assert_eq!(row.rect(), reference.rect());
+                        assert_eq!(row.ends_with_newline, reference.ends_with_newline);
+                        assert_eq!(row.glyphs.len(), reference.glyphs.len());
+                        for (glyph, original) in row.glyphs.iter().zip(&reference.glyphs) {
+                            assert_eq!(glyph.pos.x, original.pos.x);
+                        }
+                        if clip.y_range().contains(top + row.pos.y) {
+                            assert_eq!(row.text(), reference.text());
+                            assert_eq!(row.visuals.mesh, reference.visuals.mesh);
+                        }
+                    }
+                }
+            });
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn syntax_preserves_unicode_whitespace_and_multiline_strings() {

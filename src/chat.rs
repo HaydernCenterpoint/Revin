@@ -11,7 +11,7 @@ pub struct TranscriptLayout {
 }
 
 #[derive(Default, Clone, Copy)]
-struct RowSize {
+pub(super) struct RowSize {
     bytes: usize,
     height: f32,
 }
@@ -28,11 +28,39 @@ impl TranscriptLayout {
 }
 
 impl RowSize {
+    pub(super) fn measure(&mut self, bytes: usize, height: f32) {
+        *self = Self { bytes, height };
+    }
+
+    /// Reserve offscreen space without retaining the text layout. Measure
+    /// new rows in batches so replaying a transcript doesn't shape it all at once.
+    pub(super) fn skip_offscreen(
+        &self,
+        ui: &mut Ui,
+        bytes: usize,
+        height: f32,
+        budget: &mut usize,
+    ) -> bool {
+        if self.is_measured(bytes) {
+            ui.add_space(self.height);
+            return true;
+        }
+        if *budget > 0 {
+            *budget -= 1;
+            if *budget == 0 {
+                ui.ctx().request_repaint();
+            }
+            return false;
+        }
+        ui.add_space(height);
+        true
+    }
+
     fn is_measured(&self, bytes: usize) -> bool {
         self.height > 0. && self.bytes == bytes
     }
 
-    fn estimated_height(&self, bytes: usize, width: f32) -> f32 {
+    pub(super) fn estimated_height(&self, bytes: usize, width: f32) -> f32 {
         if self.height > 0. {
             return self.height;
         }
@@ -762,7 +790,6 @@ impl Chat {
                 let clip = ui.clip_rect().expand(100.);
                 // Spread replay and resize work across frames. Visible rows always render.
                 let mut offscreen_budget = 24;
-                let mut deferred = false;
                 for (i, item) in self.items.iter_mut().enumerate() {
                     if hide_thoughts && matches!(item, ChatItem::Thought { .. }) {
                         continue;
@@ -783,17 +810,11 @@ impl Chat {
                     let top = ui.next_widget_position().y;
                     let height = size.estimated_height(bytes, layout.width);
                     let offscreen = top > clip.bottom() || top + height < clip.top();
-                    if offscreen && !expanded_tool {
-                        if size.is_measured(bytes) {
-                            ui.add_space(size.height);
-                            continue;
-                        }
-                        if offscreen_budget == 0 {
-                            ui.add_space(height);
-                            deferred = true;
-                            continue;
-                        }
-                        offscreen_budget -= 1;
+                    if offscreen
+                        && !expanded_tool
+                        && size.skip_offscreen(ui, bytes, height, &mut offscreen_budget)
+                    {
+                        continue;
                     }
                     let list = &mut *ui;
                     let id = list.scope_id().with(("item", self.tab_id, i));
@@ -1048,12 +1069,9 @@ impl Chat {
                     }
                     let height = ui.min_size().y;
                     if t >= 1. {
-                        *size = RowSize { bytes, height };
+                        size.measure(bytes, height);
                     }
                     list.add_space(height);
-                }
-                if deferred {
-                    ui.ctx().request_repaint();
                 }
                 if self.waiting && self.connected && !self.stopped && theme::desktop() {
                     ui.add_space(20.);

@@ -1,7 +1,8 @@
 //! Plain-JSON session transcripts under the data directory.
 
 use crate::error::{CoreError, Result};
-use crate::message::{Message, Usage};
+use crate::message::{Message, Role, Usage};
+use serde::de::{IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -77,14 +78,70 @@ pub fn delete(id: &str) -> Result<()> {
     Ok(std::fs::remove_file(sessions_dir().join(format!("{id}.json")))?)
 }
 
-/// Newest first.
-pub fn list() -> Vec<Transcript> {
-    let mut out: Vec<Transcript> = std::fs::read_dir(sessions_dir())
+fn session_paths() -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(sessions_dir())
         .into_iter()
         .flatten()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|x| x == "json"))
+}
+
+#[derive(Deserialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub updated: u64,
+    pub model: String,
+    pub workspace: String,
+    #[serde(rename = "messages", deserialize_with = "first_prompt")]
+    pub prompt: Option<String>,
+}
+
+// An empty transcript is hidden, while an assistant-only one has a fallback title.
+fn first_prompt<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    struct FirstPrompt;
+
+    impl<'de> Visitor<'de> for FirstPrompt {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of messages")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(
+            self,
+            mut messages: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut prompt = None;
+            while let Some(message) = messages.next_element::<Message>()? {
+                if message.role == Role::User {
+                    prompt = Some(message.text());
+                    // Consume the rest without allocating strings for replies and tool outputs.
+                    while messages.next_element::<IgnoredAny>()?.is_some() {}
+                    break;
+                }
+                prompt = Some(String::new());
+            }
+            Ok(prompt)
+        }
+    }
+
+    d.deserialize_seq(FirstPrompt)
+}
+
+/// Stream the session index in directory order, one file at a time.
+pub fn summaries() -> impl Iterator<Item = SessionSummary> {
+    session_paths().filter_map(|path| {
+        let file = std::fs::File::open(path).ok()?;
+        serde_json::from_reader(std::io::BufReader::new(file)).ok()
+    })
+}
+
+/// Newest first.
+pub fn list() -> Vec<Transcript> {
+    let mut out: Vec<Transcript> = session_paths()
+        .filter_map(|path| serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok())
         .collect();
     out.sort_by(|a, b| b.updated.cmp(&a.updated));
     out
@@ -107,6 +164,40 @@ pub fn today() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_uses_the_first_user_message_and_distinguishes_empty_chats() {
+        let mut transcript = Transcript {
+            id: "session".into(),
+            created: 1,
+            updated: 2,
+            provider: "test".into(),
+            model: "test".into(),
+            workspace: "project".into(),
+            usage: Usage::default(),
+            messages: vec![],
+        };
+        let summary = |t: &Transcript| {
+            serde_json::from_reader::<_, SessionSummary>(serde_json::to_vec(t).unwrap().as_slice())
+                .unwrap()
+        };
+        assert_eq!(summary(&transcript).prompt, None);
+        let assistant = Message {
+            role: Role::Assistant,
+            content: vec![],
+        };
+        transcript.messages.push(assistant.clone());
+        assert_eq!(summary(&transcript).prompt.as_deref(), Some(""));
+        transcript
+            .messages
+            .push(Message::user_text("Città\nsecond line"));
+        transcript.messages.push(assistant);
+        transcript.messages.push(Message::user_text("later"));
+        assert_eq!(
+            summary(&transcript).prompt.as_deref(),
+            Some("Città\nsecond line")
+        );
+    }
 
     #[test]
     fn ids_are_path_safe() {

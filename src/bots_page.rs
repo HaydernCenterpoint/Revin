@@ -12,9 +12,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CachedBotMessage {
-    pub role: String,
-    pub text: String,
+pub struct CachedBotMessage<T = String> {
+    pub role: T,
+    pub text: T,
 }
 
 pub fn is_internal_bot_prompt(text: &str) -> bool {
@@ -51,22 +51,22 @@ fn load_cached_bot_messages_from(path: &Path) -> Vec<CachedBotMessage> {
 }
 
 fn save_cached_bot_messages_to(path: &Path, items: &[ChatItem]) {
-    let msgs: Vec<CachedBotMessage> = items
+    let msgs: Vec<CachedBotMessage<&str>> = items
         .iter()
         .filter_map(|item| match item {
             ChatItem::User(t) if !t.trim().is_empty() && !is_internal_bot_prompt(t) => {
                 Some(CachedBotMessage {
-                    role: "user".into(),
-                    text: t.clone(),
+                    role: "user",
+                    text: t,
                 })
             }
             ChatItem::Assistant(t) if !t.trim().is_empty() => Some(CachedBotMessage {
-                role: "assistant".into(),
-                text: t.clone(),
+                role: "assistant",
+                text: t,
             }),
             ChatItem::Notice(t) if !t.trim().is_empty() => Some(CachedBotMessage {
-                role: "notice".into(),
-                text: t.clone(),
+                role: "notice",
+                text: t,
             }),
             _ => None,
         })
@@ -85,12 +85,12 @@ fn save_cached_bot_messages_to(path: &Path, items: &[ChatItem]) {
     }
 }
 
-fn cached_to_chat_items(msgs: &[CachedBotMessage]) -> Vec<ChatItem> {
-    msgs.iter()
+fn cached_to_chat_items(msgs: Vec<CachedBotMessage>) -> Vec<ChatItem> {
+    msgs.into_iter()
         .map(|m| match m.role.as_str() {
-            "user" => ChatItem::User(m.text.clone()),
-            "notice" => ChatItem::Notice(m.text.clone()),
-            _ => ChatItem::Assistant(m.text.clone()),
+            "user" => ChatItem::User(m.text),
+            "notice" => ChatItem::Notice(m.text),
+            _ => ChatItem::Assistant(m.text),
         })
         .collect()
 }
@@ -131,6 +131,21 @@ pub enum BotAsyncResult {
     Mutation { bot_id: String, notice: Result<String, String>, refresh_detail: bool, refresh_snapshot: bool },
 }
 
+#[derive(Default)]
+struct BubbleLayout {
+    key: Option<Id>,
+    width: Option<f32>,
+    size: chat::RowSize,
+}
+
+impl BubbleLayout {
+    fn width(&mut self, ui: &Ui, body: &str, max_width: f32) -> f32 {
+        *self
+            .width
+            .get_or_insert_with(|| chat_markdown::bubble_width(ui, body, max_width))
+    }
+}
+
 pub struct BotsPageState {
     pub active: Option<ActiveBot>,
     pub sidebar_open: bool,
@@ -167,7 +182,7 @@ pub struct BotsPageState {
     pub cached_bot_id: String,
     pub cached_messages: Vec<ChatItem>,
     pub last_saved_sig: (String, usize, usize),
-    width_cache: HashMap<Id, f32>,
+    bubbles: Vec<BubbleLayout>,
 }
 
 impl BotsPageState {
@@ -217,31 +232,18 @@ impl Default for BotsPageState {
             cached_bot_id: String::new(),
             cached_messages: Vec::new(),
             last_saved_sig: (String::new(), 0, 0),
-            width_cache: HashMap::new(),
+            bubbles: Vec::new(),
         }
     }
 }
 
 impl BotsPageState {
-    fn bubble_width(&mut self, ui: &Ui, body: &str, max_width: f32) -> f32 {
-        // A replay can replace cached Markdown with different text of identical length.
-        let key = Id::unique((
-            body,
-            max_width.to_bits(),
-            ui.ctx().pixels_per_point().to_bits(),
-            theme::desktop(),
-        ));
-        *self.width_cache
-            .entry(key)
-            .or_insert_with(|| chat_markdown::bubble_width(ui, body, max_width))
-    }
-
     fn load_cached_chat(&mut self, id: &str) {
-        self.width_cache.clear();
+        self.bubbles.clear();
         if self.cached_bot_id != id {
             self.cached_bot_id = id.to_owned();
             self.cached_messages = bot_cache_path(id)
-                .map(|p| cached_to_chat_items(&load_cached_bot_messages_from(&p)))
+                .map(|p| cached_to_chat_items(load_cached_bot_messages_from(&p)))
                 .unwrap_or_default();
         }
     }
@@ -1298,14 +1300,24 @@ impl App {
         let use_cache = !self.chat.connected
             && self.bots_page.cached_bot_id == active_id
             && !self.bots_page.cached_messages.is_empty();
-        let display_items: Vec<ChatItem> = if use_cache {
-            self.bots_page.cached_messages.clone()
+        let wait_label = active_tool_status.or_else(|| {
+            self.bots_page.active_cloud_bot_id()
+                .and_then(|id| self.bots_page.details.get(id))
+                .and_then(|d| d.working_summary.clone())
+        });
+        let display_items = if use_cache {
+            &mut self.bots_page.cached_messages
         } else {
-            self.chat.items.clone()
+            &mut self.chat.items
         };
-        if self.bots_page.width_cache.len() > 2048 {
-            self.bots_page.width_cache.clear();
-        }
+        let bubbles = &mut self.bots_page.bubbles;
+        bubbles.resize_with(display_items.len(), BubbleLayout::default);
+        let layout_key = Id::unique((
+            col_w.to_bits(),
+            ui.ctx().pixels_per_point().to_bits(),
+            desktop,
+            &bot_name,
+        ));
         ScrollArea::vertical()
             .id_salt(("bot_messages", self.chat.tab_id, active_id))
             .auto_shrink([false, false])
@@ -1328,19 +1340,49 @@ impl App {
                 }
 
                 let mut last_speaker: Option<u8> = None;
-                for (index, item) in display_items.into_iter().enumerate() {
+                let clip = ui.clip_rect().expand(100.);
+                let mut budget = 24;
+                for (item, bubble) in display_items.iter_mut().zip(bubbles) {
+                    let top = ui.next_widget_position().y;
+                    let message = match &*item {
+                        ChatItem::User(body) => Some((1, body)),
+                        ChatItem::Assistant(body) => Some((2, body)),
+                        _ => None,
+                    };
+                    let mut bytes = 0;
+                    if let Some((speaker, body)) = message {
+                        if body.trim().is_empty()
+                            || (speaker == 1 && !show_activity && is_internal_bot_prompt(body))
+                        {
+                            continue;
+                        }
+                        // Replay can replace cached Markdown with different text of the same length.
+                        let key = layout_key.with((speaker, last_speaker, body));
+                        if bubble.key != Some(key) {
+                            *bubble = BubbleLayout {
+                                key: Some(key),
+                                ..Default::default()
+                            };
+                        }
+                        bytes = body.len();
+                        let height = bubble.size.estimated_height(bytes, col_w);
+                        if (top > clip.bottom() || top + height < clip.top())
+                            && bubble.size.skip_offscreen(ui, bytes, height, &mut budget)
+                        {
+                            // Match the horizontal container's ID so links and code
+                            // scroll areas stay associated with the same message.
+                            ui.skip_ahead_auto_ids(1);
+                            last_speaker = Some(speaker);
+                            continue;
+                        }
+                    }
                     match item {
                         ChatItem::User(body) => {
-                            if body.trim().is_empty()
-                                || (!show_activity && is_internal_bot_prompt(&body))
-                            {
-                                continue;
-                            }
                             if last_speaker == Some(2) {
                                 ui.add_space(8.);
                             }
                             let max_w = (col_w * 0.66).max(120.);
-                            let content_w = self.bots_page.bubble_width(ui, &body, max_w);
+                            let content_w = bubble.width(ui, body, max_w);
                             let outer_w = content_w + 28.;
                             ui.horizontal_top(|ui| {
                                 let lead = (col_w - outer_w - 10.).max(0.);
@@ -1353,7 +1395,7 @@ impl App {
                                         ui.vertical(|ui| {
                                             ui.set_width(content_w);
                                             ui.set_max_width(content_w);
-                                            chat_markdown::show(ui, &body, Color32::WHITE);
+                                            chat_markdown::show(ui, body, Color32::WHITE);
                                         });
                                     });
                             });
@@ -1361,16 +1403,13 @@ impl App {
                             last_speaker = Some(1);
                         }
                         ChatItem::Assistant(body) => {
-                            if body.trim().is_empty() {
-                                continue;
-                            }
                             if last_speaker == Some(1) {
                                 ui.add_space(6.);
                             }
                             let show_name = last_speaker != Some(2);
                             let row_left = ui.cursor().left();
                             let max_w = (col_w - 48.).min(col_w * 0.72).max(160.);
-                            let content_w = self.bots_page.bubble_width(ui, &body, max_w);
+                            let content_w = bubble.width(ui, body, max_w);
                             let mut bubble_rect = Rect::NOTHING;
                             ui.horizontal_top(|ui| {
                                 ui.add_space(34.);
@@ -1388,7 +1427,7 @@ impl App {
                                             ui.vertical(|ui| {
                                                 ui.set_width(content_w);
                                                 ui.set_max_width(content_w);
-                                                chat_markdown::show(ui, &body, theme::fg());
+                                                chat_markdown::show(ui, body, theme::fg());
                                             });
                                         });
                                     bubble_rect = resp.response.rect;
@@ -1411,17 +1450,15 @@ impl App {
                             if !show_activity {
                                 continue;
                             }
-                            let label = if expanded { "Hide thought" } else { "Thought" };
+                            let label = if *expanded { "Hide thought" } else { "Thought" };
                             let (row, resp) = hover_row(ui, 25.);
                             ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 2.5, theme::sub());
                             text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), label, 11.5, theme::sub(), row.width() - 60.);
-                            if resp.clicked()
-                                && let ChatItem::Thought { expanded: ex, .. } = &mut self.chat.items[index]
-                            {
-                                *ex = !*ex;
+                            if resp.clicked() {
+                                *expanded = !*expanded;
                             }
-                            if expanded {
-                                ui.add(Label::new(RichText::new(text).size(11.5).color(theme::sub())).wrap());
+                            if *expanded {
+                                ui.add(Label::new(RichText::new(text.as_str()).size(11.5).color(theme::sub())).wrap());
                             }
                         }
                         ChatItem::Tool(tool) => {
@@ -1442,15 +1479,13 @@ impl App {
                                 tool.title.clone()
                             };
                             text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), &summary, 11.5, theme::sub(), row.width() - 60.);
-                            if resp.clicked()
-                                && let ChatItem::Tool(tc) = &mut self.chat.items[index]
-                            {
-                                tc.expanded = !tc.expanded;
+                            if resp.clicked() {
+                                tool.expanded = !tool.expanded;
                             }
                             if tool.expanded {
                                 Frame::new().fill(theme::surface_alt()).corner_radius(8).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-                                    let text = if tool.output.is_empty() { tool.input.clone() } else { tool.output.clone() };
-                                    ui.add(Label::new(RichText::new(short(&text, 1800)).monospace().size(11.).color(theme::fg2())).wrap());
+                                    let text = if tool.output.is_empty() { &tool.input } else { &tool.output };
+                                    ui.add(Label::new(RichText::new(short(text, 1800)).monospace().size(11.).color(theme::fg2())).wrap());
                                 });
                             }
                         }
@@ -1465,21 +1500,19 @@ impl App {
                                 let notice_icon = if lower.contains("call") || lower.contains("voice") { Icon::Phone } else { Icon::Sparkles };
                                 let (icon_r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
                                 snapicon::paint(ui.painter(), icon_r.center(), notice_icon, 10.5, theme::sub(), 0.);
-                                ui.label(RichText::new(strip_markdown_preview(&body)).size(11.5).color(theme::sub()));
+                                ui.label(RichText::new(strip_markdown_preview(body)).size(11.5).color(theme::sub()));
                             });
                             ui.add_space(4.);
                         }
+                    }
+                    if bytes > 0 {
+                        bubble.size.measure(bytes, ui.next_widget_position().y - top);
                     }
                 }
 
                 if self.chat.waiting {
                     let row_left = ui.cursor().left();
                     let mut bubble_rect = Rect::NOTHING;
-                    let wait_label = active_tool_status.or_else(|| {
-                        self.active_cloud_bot().and_then(|bot| {
-                            self.bots_page.details.get(&bot.id).and_then(|d| d.working_summary.clone())
-                        })
-                    });
                     ui.horizontal_top(|ui| {
                         ui.add_space(34.);
                         let resp = Frame::new()
@@ -2450,7 +2483,7 @@ mod tests {
             ChatItem::Assistant("Hey!".into()),
         ];
         save_cached_bot_messages_to(&path, &items);
-        let loaded = cached_to_chat_items(&load_cached_bot_messages_from(&path));
+        let loaded = cached_to_chat_items(load_cached_bot_messages_from(&path));
         assert_eq!(loaded.len(), 3);
         assert!(matches!(&loaded[0], ChatItem::Assistant(s) if s == "Hi, I'm Vera."));
         assert!(matches!(&loaded[1], ChatItem::User(s) if s == "hi"));
