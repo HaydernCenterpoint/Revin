@@ -127,11 +127,18 @@ fn hover_row(ui: &mut Ui, height: f32) -> (Rect, Response) {
 }
 /// Translucent card with a hairline border, used on the chat and tools screens.
 fn card_frame() -> Frame {
+    let s = theme::surface();
+    let fill = Color32::from_rgba_unmultiplied(
+        s.r(),
+        s.g(),
+        s.b(),
+        if theme::is_light() { 246 } else { 232 },
+    );
     Frame::new()
-        .fill(theme::tint(7))
-        .stroke(Stroke::new(1., theme::tint(16)))
-        .corner_radius(10)
-        .inner_margin(Margin::symmetric(14, 12))
+        .fill(fill)
+        .stroke(Stroke::new(1., theme::border()))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(18, 15))
 }
 /// Search box in a pill with a magnifier icon.
 fn search_field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Response {
@@ -387,8 +394,13 @@ impl App {
     /// Dimmed horizon behind the chat and tools screens so text stays readable.
     pub fn backdrop(&mut self, ui: &Ui, area: Rect) {
         let painted = self.art.background(ui, area);
-        ui.painter()
-            .rect_filled(painted, 0, Color32::from_black_alpha(205));
+        let bg = theme::bg();
+        let alpha = if theme::is_light() { 216 } else { 205 };
+        ui.painter().rect_filled(
+            painted,
+            0,
+            Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha),
+        );
     }
 
     /// Mic (Windows voice typing) and waveform (live voice call) buttons ending at right.

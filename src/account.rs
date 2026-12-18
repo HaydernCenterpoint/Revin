@@ -120,13 +120,13 @@ fn value_row(ui: &mut Ui, label: &str, value: &str) {
 
 /// Titled card used by every Settings tab.
 pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).font(semi(14.)).color(theme::fg()));
-    ui.add_space(4.);
+    ui.label(RichText::new(title).font(semi(13.5)).color(theme::fg()));
+    ui.add_space(6.);
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
-    ui.add_space(16.);
+    ui.add_space(18.);
 }
 
 fn kv(ui: &mut Ui, key: &str, value: &str) {
@@ -451,68 +451,148 @@ impl App {
 
     pub fn settings_screen(&mut self, ui: &mut Ui, area: Rect) {
         self.backdrop(ui, area);
-        let col_w = (area.width() - 64.).clamp(560., 980.);
-        let left = area.center().x - col_w / 2.;
-        let top = area.top() + 22.;
-        ui.painter().text(
-            pos2(left, top + 14.),
+        let tabs = [
+            (SettingsTab::Account, '\u{e77b}', "Account", "Profile, plan usage, connected services, and sign-in"),
+            (SettingsTab::Desktop, '\u{e7f4}', "Desktop", "Color themes, wallpaper motion, interface scale, and shortcuts"),
+            (SettingsTab::Connections, '\u{e71b}', "Connections", "MCP servers and external tool connections"),
+            (SettingsTab::Notifications, '\u{ea8f}', "Notifications", "Alerts when sessions finish, need approval, or error"),
+            (SettingsTab::Bots, '\u{e99a}', "Local bots", "Custom local agent personas and system prompts"),
+            (SettingsTab::Automations, '\u{e895}', "Automations", "Scheduled tasks and automated session runs"),
+            (SettingsTab::Organization, '\u{e902}', "Organization", "Active Devin organization and team settings"),
+            (SettingsTab::Harness, '\u{e943}', "Harness", "Built-in aicore model gateway and custom providers"),
+            (SettingsTab::Directory, '\u{e774}', "Cloud settings", "Devin Cloud workspace defaults and links"),
+            (SettingsTab::About, '\u{e897}', "About", "Version details, runtime paths, and diagnostics"),
+        ];
+        let col_w = (area.width() - 48.).clamp(620., 1040.);
+        let shell = Rect::from_min_max(
+            pos2(area.center().x - col_w / 2., area.top() + 18.),
+            pos2(area.center().x + col_w / 2., area.bottom() - 18.),
+        );
+        let nav_w = 218.;
+        let nav_r = Rect::from_min_max(shell.min, pos2(shell.left() + nav_w, shell.max.y));
+        let main_r = Rect::from_min_max(pos2(nav_r.right(), shell.top()), shell.max);
+
+        // Elevated frosted two-pane Settings window shell.
+        let p = ui.painter().clone();
+        let bg = theme::bg();
+        let main_fill = Color32::from_rgba_unmultiplied(
+            bg.r(),
+            bg.g(),
+            bg.b(),
+            if theme::is_light() { 236 } else { 228 },
+        );
+        let ch = theme::chrome();
+        let nav_fill = Color32::from_rgba_unmultiplied(
+            ch.r(),
+            ch.g(),
+            ch.b(),
+            if theme::is_light() { 244 } else { 240 },
+        );
+        p.rect_filled(shell, 14, main_fill);
+        p.rect_filled(
+            nav_r,
+            CornerRadius { nw: 14, sw: 14, ne: 0, se: 0 },
+            nav_fill,
+        );
+        p.line_segment(
+            [pos2(nav_r.right(), shell.top()), pos2(nav_r.right(), shell.bottom())],
+            Stroke::new(1., theme::border_subtle()),
+        );
+        p.rect_stroke(shell, 14, Stroke::new(1., theme::border()), StrokeKind::Inside);
+
+        // Left navigation header.
+        p.text(
+            pos2(nav_r.left() + 18., nav_r.top() + 26.),
             Align2::LEFT_CENTER,
             "Settings",
-            semi(20.),
+            semi(18.),
             theme::fg(),
         );
+        let theme_sub = format!("{} theme", self.prefs.theme.palette().name);
+        p.text(
+            pos2(nav_r.left() + 18., nav_r.top() + 45.),
+            Align2::LEFT_CENTER,
+            theme_sub,
+            FontId::proportional(11.5),
+            theme::sub(),
+        );
 
-        // Tab list with a highlight that slides to the active tab.
-        let tabs = [
-            (SettingsTab::Account, '\u{e77b}', "Account"),
-            (SettingsTab::Desktop, '\u{e7f4}', "Desktop"),
-            (SettingsTab::Connections, '\u{e71b}', "Connections"),
-            (SettingsTab::Notifications, '\u{ea8f}', "Notifications"),
-            (SettingsTab::Bots, '\u{e99a}', "Local bots"),
-            (SettingsTab::Automations, '\u{e895}', "Automations"),
-            (SettingsTab::Organization, '\u{e902}', "Organization"),
-            (SettingsTab::Harness, '\u{e943}', "Harness"),
-            (SettingsTab::Directory, '\u{e774}', "Cloud settings"),
-            (SettingsTab::About, '\u{e897}', "About"),
-        ];
-        let nav_w = 190.;
-        let step = ((area.height() - 82.) / tabs.len() as f32).clamp(20., 36.);
-        let row_y = |i: usize| top + 50. + i as f32 * step;
+        // Sliding active pill + left accent bar for the Settings tabs.
+        let nav_top = nav_r.top() + 66.;
+        let step = ((nav_r.height() - 82.) / tabs.len() as f32).clamp(24., 36.);
+        let row_y = |i: usize| nav_top + i as f32 * step;
         let active = tabs
             .iter()
-            .position(|(tab, _, _)| *tab == self.settings_tab)
+            .position(|(tab, _, _, _)| *tab == self.settings_tab)
             .unwrap_or(0);
         let y =
             ui.ctx()
                 .animate_value_with_time(Id::unique("settings_tab_slide"), row_y(active), 0.2);
-        ui.painter().rect_filled(
-            rect(pos2(left, y), nav_w, step - 2.),
+        let pill_r = rect(pos2(nav_r.left() + 10., y), nav_w - 20., step - 4.);
+        p.rect_filled(
+            pill_r,
             8,
-            theme::tint(18),
+            theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 }),
         );
-        for (i, (tab, icon, label)) in tabs.into_iter().enumerate() {
-            let r = rect(pos2(left, row_y(i)), nav_w, step - 2.);
+        p.rect_filled(
+            rect(pos2(pill_r.left() + 2., pill_r.top() + 6.), 3., (pill_r.height() - 12.).max(8.)),
+            2,
+            theme::primary(),
+        );
+        for (i, (tab, icon, label, _)) in tabs.into_iter().enumerate() {
+            let r = rect(pos2(nav_r.left() + 10., row_y(i)), nav_w - 20., step - 4.);
             let resp = hit(ui, r, label);
             if resp.clicked() {
                 self.settings_tab = tab;
             }
-            let color = if tab == self.settings_tab { theme::fg() } else { theme::fg2() };
+            let is_cur = tab == self.settings_tab;
+            let color = if is_cur { theme::primary() } else { theme::fg2() };
             art::glyph_resp(
                 ui,
-                pos2(r.left() + 18., r.center().y),
+                pos2(r.left() + 20., r.center().y),
                 icon,
                 13.,
                 color,
                 &resp,
             );
             ui.painter().text(
-                pos2(r.left() + 36., r.center().y),
+                pos2(r.left() + 38., r.center().y),
                 Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(13.5),
+                if is_cur { semi(13.5) } else { FontId::proportional(13.5) },
                 color,
             );
         }
+
+        // Right pane header bar.
+        let (_, active_icon, active_title, active_desc) = tabs[active];
+        let hdr_h = 64.;
+        let hdr_r = rect(main_r.min, main_r.width(), hdr_h);
+        art::glyph(
+            &p,
+            pos2(hdr_r.left() + 30., hdr_r.top() + 26.),
+            active_icon,
+            15.,
+            theme::primary(),
+        );
+        p.text(
+            pos2(hdr_r.left() + 48., hdr_r.top() + 26.),
+            Align2::LEFT_CENTER,
+            active_title,
+            semi(17.),
+            theme::fg(),
+        );
+        p.text(
+            pos2(hdr_r.left() + 24., hdr_r.top() + 47.),
+            Align2::LEFT_CENTER,
+            active_desc,
+            FontId::proportional(12.5),
+            theme::sub(),
+        );
+        p.line_segment(
+            [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
+            Stroke::new(1., theme::border_subtle()),
+        );
 
         let t = motion::appear(
             ui.ctx(),
@@ -520,8 +600,8 @@ impl App {
             motion::OPEN,
         );
         let body_r = Rect::from_min_max(
-            pos2(left + nav_w + 24., top + 50.),
-            pos2(left + col_w, area.bottom() - 16.),
+            pos2(main_r.left() + 24., hdr_r.bottom() + 14.),
+            pos2(main_r.right() - 24., main_r.bottom() - 16.),
         );
         let mut body = child(
             ui,
@@ -563,12 +643,22 @@ impl App {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(60., 60.), Sense::hover());
                 avatar(ui.painter(), r.center(), 27., &name);
-                ui.add_space(8.);
+                ui.add_space(10.);
                 ui.vertical(|ui| {
-                    ui.add_space(4.);
-                    ui.label(RichText::new(&name).font(semi(17.)).color(theme::fg()));
+                    ui.add_space(2.);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&name).font(semi(17.)).color(theme::fg()));
+                        ui.add_space(4.);
+                        Frame::new()
+                            .fill(theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.24 }))
+                            .stroke(Stroke::new(1., theme::primary().gamma_multiply(0.35)))
+                            .corner_radius(99)
+                            .inner_margin(Margin::symmetric(9, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&plan).font(semi(11.5)).color(theme::primary()));
+                            });
+                    });
                     ui.label(RichText::new(&email).color(theme::sub()));
-                    ui.label(RichText::new(&plan).color(theme::primary()));
                 });
             });
         });
@@ -597,8 +687,14 @@ impl App {
                         );
                     }
                 });
-            ui.add_space(8.);
-            manage_usage = ui.button("Manage usage").clicked();
+            ui.add_space(10.);
+            manage_usage = ui
+                .add(
+                    Button::new(RichText::new("Manage usage").color(theme::on_primary()))
+                        .fill(theme::primary())
+                        .corner_radius(7),
+                )
+                .clicked();
         });
         if manage_usage {
             self.open_tools(tools_view::ToolsTab::Account);
@@ -629,11 +725,25 @@ impl App {
         section(ui, "Connected accounts", |ui| {
             Grid::new("account_links")
                 .num_columns(2)
-                .spacing([28., 8.])
+                .spacing([28., 10.])
                 .show(ui, |ui| {
-                    kv(ui, "Devin agent", &cli);
-                    kv(ui, "Devin Cloud", &org);
-                    kv(ui, "GitHub", &github);
+                    for (label, val, ok) in [
+                        ("Devin agent", &cli, self.auth.is_ready()),
+                        ("Devin Cloud", &org, !b.org_name.is_empty()),
+                        ("GitHub", &github, !self.github.login.is_empty()),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let (dr, _) = ui.allocate_exact_size(vec2(10., 14.), Sense::hover());
+                            ui.painter().circle_filled(
+                                dr.center(),
+                                3.5,
+                                if ok { theme::green() } else { theme::sub() },
+                            );
+                            ui.label(RichText::new(label).color(theme::sub()));
+                        });
+                        ui.add(Label::new(RichText::new(val).color(theme::fg())).wrap());
+                        ui.end_row();
+                    }
                 });
         });
 
@@ -643,13 +753,20 @@ impl App {
                 RichText::new("Switch to another Devin account or sign out of this one.")
                     .color(theme::sub()),
             );
-            ui.add_space(6.);
+            ui.add_space(8.);
             ui.horizontal(|ui| {
                 switch = ui.button("Switch account").clicked();
-                log_out = ui.button("Log out").clicked();
                 if ui.button("Manage account on devin.ai").clicked() {
                     cloud::open_url(&format!("{DEVIN_WEB}/settings/general"));
                 }
+                log_out = ui
+                    .add(
+                        Button::new(RichText::new("Log out").color(theme::red()))
+                            .fill(theme::red().gamma_multiply(0.12))
+                            .stroke(Stroke::new(1., theme::red().gamma_multiply(0.35)))
+                            .corner_radius(7),
+                    )
+                    .clicked();
             });
         });
         if switch {

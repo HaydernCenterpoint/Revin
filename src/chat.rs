@@ -102,8 +102,8 @@ fn render_assistant_body(ui: &mut Ui, body: &str) {
         let code = buf.trim_end_matches('\n').to_string();
         if !code.is_empty() {
             Frame::new()
-                .fill(Color32::from_black_alpha(110))
-                .stroke(Stroke::new(1., theme::tint(12)))
+                .fill(theme::surface_alt())
+                .stroke(Stroke::new(1., theme::border_subtle()))
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
@@ -969,8 +969,8 @@ impl Chat {
                                     motion::OPEN,
                                 ));
                                 Frame::new()
-                                    .fill(Color32::from_black_alpha(110))
-                                    .stroke(Stroke::new(1., theme::tint(12)))
+                                    .fill(theme::surface_alt())
+                                    .stroke(Stroke::new(1., theme::border_subtle()))
                                     .corner_radius(8)
                                     .inner_margin(Margin::symmetric(12, 10))
                                     .show(ui, |ui| {
@@ -1508,7 +1508,8 @@ impl App {
             if !tool["rawInput"].is_null() {
                 ui.add_space(6.);
                 Frame::new()
-                    .fill(Color32::from_black_alpha(110))
+                    .fill(theme::surface_alt())
+                    .stroke(Stroke::new(1., theme::border_subtle()))
                     .corner_radius(8)
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
@@ -1614,9 +1615,11 @@ impl App {
         if has_plan {
             // Soft edge so messages fade out below the plan card instead of being cut off.
             let fade = rect(history.min, col_w, 18.);
+            let bg = theme::bg();
+            let top_fade = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 190);
             let mut mesh = Mesh::default();
-            mesh.colored_vertex(fade.left_top(), Color32::from_black_alpha(150));
-            mesh.colored_vertex(fade.right_top(), Color32::from_black_alpha(150));
+            mesh.colored_vertex(fade.left_top(), top_fade);
+            mesh.colored_vertex(fade.right_top(), top_fade);
             mesh.colored_vertex(fade.right_bottom(), Color32::TRANSPARENT);
             mesh.colored_vertex(fade.left_bottom(), Color32::TRANSPARENT);
             mesh.add_triangle(0, 1, 2);
