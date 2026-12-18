@@ -383,6 +383,8 @@ impl App {
         search_field(ui, search_r, &mut self.skill_filter, "Search rules, plugins and skills");
         ui.add_space(10.);
         let q = self.skill_filter.to_lowercase();
+        let mut rule = None;
+        let mut skill = None;
         let mut open_path: Option<PathBuf> = None;
         ScrollArea::vertical().id_salt("rules_skills").show(ui, |ui| {
             card_frame().show(ui, |ui| {
@@ -402,6 +404,12 @@ impl App {
                         theme::sub(),
                         row_r.width() - 20.,
                     );
+                    resp.context_menu(|ui| {
+                        if ui.button("Attach rule to draft").clicked() {
+                            rule = Some((PathBuf::from(&r.path), r.name.clone()));
+                            ui.close();
+                        }
+                    });
                     if resp.on_hover_text(&r.path).clicked() && !r.path.is_empty() {
                         open_path = Some(PathBuf::from(&r.path));
                     }
@@ -412,6 +420,9 @@ impl App {
                 ui.set_width(ui.available_width());
                 section_label(ui, &format!("Plugins  {}", self.hub.plugins.len()));
                 for p in &self.hub.plugins {
+                    if !p.name.to_lowercase().contains(&q) {
+                        continue;
+                    }
                     ui.horizontal(|ui| {
                         let (dot, _) = ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
                         ui.painter().circle_filled(
@@ -453,6 +464,12 @@ impl App {
                         theme::sub(),
                     );
                     text_fit(ui, row_r.min + vec2(10., 21.), &s.description, 11.5, theme::sub(), row_r.width() - 20.);
+                    resp.context_menu(|ui| {
+                        if ui.button("Use skill in draft").clicked() {
+                            skill = Some(s.name.clone());
+                            ui.close();
+                        }
+                    });
                     if resp.on_hover_text(&s.description).clicked() && !s.path.is_empty() {
                         open_path = Some(PathBuf::from(&s.path));
                     }
@@ -464,7 +481,18 @@ impl App {
                 }
             });
         });
-        if let Some(path) = open_path {
+        if let Some((path, name)) = rule {
+            let before = self.attachments.len();
+            self.attach_path(&path, name);
+            if self.attachments.len() > before {
+                self.goto_view(View::Sessions);
+                self.focus_prompt = true;
+            }
+        } else if let Some(name) = skill {
+            self.draft = slash_menu::insert_into_draft(&self.draft, &name, true);
+            self.goto_view(View::Sessions);
+            self.focus_prompt = true;
+        } else if let Some(path) = open_path {
             self.open_file_in_editor(path);
         }
     }

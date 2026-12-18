@@ -97,7 +97,7 @@ impl App {
         self.notice.clear();
     }
 
-    pub fn start_session(&mut self, title: String, prompt: String) {
+    pub fn start_session(&mut self, title: String, prompt: Option<String>) {
         let backend = match self.send_target() {
             SendTarget::Local => Backend::Local,
             SendTarget::Cloud => Backend::Cloud,
@@ -106,7 +106,8 @@ impl App {
         match self.prepare_session(backend, None, title) {
             Ok((mut chat, transport)) => {
                 // A voice-only connection has no startup prompt to carry the files.
-                if !prompt.is_empty() {
+                if let Some(prompt) = prompt {
+                    chat.inline_edit = self.chat.inline_edit.take();
                     chat.pending = prompt;
                     chat.pending_attachments = std::mem::take(&mut self.attachments);
                 }
@@ -159,10 +160,14 @@ impl App {
             Ok((mut chat, transport)) => {
                 chat.pending = pending;
                 chat.pending_attachments = attachments;
-                self.draft.clear();
                 self.activate_session(chat, transport);
             }
-            Err(error) => self.notice = error,
+            Err(error) => {
+                if !pending.is_empty() || !attachments.is_empty() {
+                    self.restore_prompt(pending, attachments);
+                }
+                self.notice = error;
+            }
         }
     }
 
@@ -248,10 +253,14 @@ impl App {
 impl Chat {
     fn restore_tab(&mut self, old: &mut Chat) {
         self.tab_id = old.tab_id;
+        self.inline_edit = old
+            .inline_edit
+            .take()
+            .filter(|edit| edit.response_start.is_none());
         self.parent = old.parent;
         self.queue = std::mem::take(&mut old.queue);
         self.queue_manager = old.queue_manager.take();
-        if !old.pending.is_empty() {
+        if !old.pending.is_empty() || !old.pending_attachments.is_empty() {
             if let Some(manager) = &mut self.queue_manager {
                 manager.prepend_pending();
             }

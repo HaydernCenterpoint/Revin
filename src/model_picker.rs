@@ -1141,6 +1141,7 @@ fn send_menu_row(
 pub fn show_home_send_menu(
     anchor: &Response,
     has_draft: bool,
+    has_files: bool,
     target: SendTarget,
 ) -> Option<HomeSendAction> {
     let mut action = None;
@@ -1162,7 +1163,11 @@ pub fn show_home_send_menu(
         if send_menu_row(
             ui,
             snapicon::Icon::FileText,
-            "Save as draft",
+            if has_files {
+                "Keep in open tabs until quit"
+            } else {
+                "Save as draft"
+            },
             &[],
             false,
             has_draft,

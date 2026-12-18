@@ -149,23 +149,20 @@ pub fn curl() -> Command {
     cmd
 }
 
-/// Runs one line in the integrated terminal: PowerShell on Windows, the login shell elsewhere.
-pub fn shell(line: &str) -> Command {
-    let mut cmd = if cfg!(windows) {
-        let mut ps = Command::new("powershell");
-        ps.args(["-NoProfile", "-Command", line]);
+pub fn shell() -> portable_pty::CommandBuilder {
+    if cfg!(windows) {
+        let mut ps = portable_pty::CommandBuilder::new("powershell.exe");
+        ps.arg("-NoProfile");
         ps
     } else {
-        let mut sh = Command::new(env::var_os("SHELL").unwrap_or_else(|| "sh".into()));
-        sh.args(["-c", line]);
+        let mut sh = portable_pty::CommandBuilder::new(
+            env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()),
+        );
+        sh.env("TERM", "xterm-256color");
+        sh.arg("-i");
         sh
-    };
-    background(&mut cmd);
-    cmd
+    }
 }
-
-/// Prompt shown before commands in the integrated terminal.
-pub const PROMPT: &str = if cfg!(windows) { "PS" } else { "$" };
 
 /// Name of the system terminal, for tooltips.
 pub const TERMINAL_NAME: &str = if cfg!(windows) {

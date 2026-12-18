@@ -22,6 +22,7 @@ pub struct CommitInfo {
 
 #[derive(Clone, Debug, Default)]
 pub struct RepoInfo {
+    pub worktrees: Vec<(PathBuf, String)>,
     pub is_repo: bool,
     pub branch: String,
     pub remote: String,
@@ -111,11 +112,32 @@ pub fn diff_file(folder: &Path, rel: &str) -> String {
     }
 }
 
+// Porcelain -z keeps spaces, quotes and newlines in paths intact.
+fn worktrees(raw: &str) -> Vec<(PathBuf, String)> {
+    raw.split("\0\0")
+        .filter_map(|record| {
+            let mut fields = record.split('\0');
+            let path = fields.next()?.strip_prefix("worktree ")?;
+            let mut name = "Detached HEAD";
+            for field in fields {
+                if field == "bare" || field.starts_with("prunable") {
+                    return None;
+                }
+                if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+                    name = branch;
+                }
+            }
+            Some((PathBuf::from(path), name.to_string()))
+        })
+        .collect()
+}
+
 impl GitState {
     pub fn refresh(&mut self, ctx: Context, folder: &Path) {
         self.folder = folder.to_path_buf();
         self.loading = true;
         let dir = folder.to_path_buf();
+        self.info.worktrees.clear();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
@@ -123,6 +145,10 @@ impl GitState {
             if let Some(branch) = run_cmd("git", &["rev-parse", "--abbrev-ref", "HEAD"], &dir) {
                 info.is_repo = true;
                 info.branch = branch.trim().to_string();
+                if let Some(raw) = run_cmd("git", &["worktree", "list", "--porcelain", "-z"], &dir)
+                {
+                    info.worktrees = worktrees(&raw);
+                }
                 if let Some(remote) = run_cmd("git", &["remote", "get-url", "origin"], &dir) {
                     info.remote = remote.trim().to_string();
                 }
@@ -154,6 +180,18 @@ impl GitState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_list_keeps_unusual_paths_and_skips_missing_checkouts() {
+        let raw = "worktree /my repo\0branch refs/heads/fix/ui\0\0worktree /a\nb\0detached\0\0worktree /gone\0prunable missing\0\0";
+        assert_eq!(
+            worktrees(raw),
+            vec![
+                (PathBuf::from("/my repo"), "fix/ui".into()),
+                (PathBuf::from("/a\nb"), "Detached HEAD".into()),
+            ]
+        );
+    }
 
     #[test]
     fn parses_status_and_log() {

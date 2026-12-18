@@ -64,7 +64,18 @@ impl App {
     }
 
     pub fn rail(&mut self, ui: &mut Ui, r: Rect) {
-        self.unified_sidebar(ui, r, 0.);
+        if r.height() < 370. {
+            let mut rail = child(ui, r, "short_rail");
+            ScrollArea::vertical()
+                .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(&mut rail, |ui| {
+                    let (content, _) =
+                        ui.allocate_exact_size(vec2(r.width(), 370.), Sense::hover());
+                    self.unified_sidebar(ui, content, 0.);
+                });
+        } else {
+            self.unified_sidebar(ui, r, 0.);
+        }
     }
 
     /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).

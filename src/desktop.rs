@@ -64,11 +64,14 @@ impl Server {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub board: board::Board,
+    pub split_fraction: Option<f32>,
     pub zoom: f32,
     pub hide_thoughts: bool,
     pub show_finished: bool,
     pub show_permissions: bool,
     pub show_errors: bool,
+    pub flash_window: bool,
     pub instructions: String,
     pub servers: Vec<Server>,
     pub editor_size: f32,
@@ -80,11 +83,14 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            board: Default::default(),
+            split_fraction: None,
             zoom: 1.,
             hide_thoughts: false,
             show_finished: true,
             show_permissions: true,
             show_errors: true,
+            flash_window: false,
             instructions: String::new(),
             servers: vec![],
             editor_size: 13.,
@@ -152,7 +158,7 @@ enum Action {
 fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>) {
     match action {
         Action::New => (snapicon::Icon::Plus, "Ctrl+N", None),
-        Action::View(View::Editor) => (snapicon::Icon::Code, "Ctrl+E", None),
+        Action::View(View::Editor) => (snapicon::Icon::Code, "View", None),
         Action::View(View::Split) => (snapicon::Icon::PanelLeft, "View", None),
         Action::View(View::Bots) => (snapicon::Icon::Bot, "View", None),
         Action::View(_) => (snapicon::Icon::Home, "View", None),
@@ -286,7 +292,7 @@ impl App {
         section(ui, "Appearance", |ui| {
             if ui
                 .add(
-                    Slider::new(&mut p.zoom, 0.8..=1.5)
+                    Slider::new(&mut p.zoom, 0.8..=1.65)
                         .step_by(0.05)
                         .text("Interface scale"),
                 )
@@ -301,6 +307,12 @@ impl App {
             changed |= ui
                 .checkbox(&mut p.word_wrap, "Wrap long lines in the editor")
                 .changed();
+            if ui.button("Reset session filters and layout").clicked() {
+                p.board = Default::default();
+                p.split_fraction = None;
+                self.search.clear();
+                changed = true;
+            }
             changed |= ui
                 .checkbox(&mut p.hide_thoughts, "Hide reasoning in chat")
                 .changed();
@@ -329,6 +341,7 @@ impl App {
                     ("Ctrl+J or Ctrl+`", "Toggle terminal"),
                     ("Ctrl+K", "Command palette"),
                     ("Ctrl+L", "Quote chat or code selection"),
+                    ("Ctrl+I", "Request an edit to selected code"),
                     ("Ctrl+N", "New session"),
                     ("Ctrl+B", "Toggle sidebar"),
                     ("Ctrl+E", "Switch Agents / IDE view"),
@@ -357,6 +370,7 @@ impl App {
                 .checkbox(&mut p.show_permissions, "Permission requests")
                 .changed();
             changed |= ui.checkbox(&mut p.show_errors, "Session errors").changed();
+            changed |= ui.checkbox(&mut p.flash_window, "Highlight the app when it’s in the background").changed();
             if ui.button("Open inbox").clicked() {
                 self.desktop.inbox = true;
             }
@@ -491,12 +505,7 @@ impl App {
         } else if key(Key::B) {
             self.toggle_sidebar();
         } else if key(Key::E) {
-            let next = if self.view == View::Editor {
-                View::Sessions
-            } else {
-                View::Editor
-            };
-            self.goto_view(next);
+            self.toggle_editor();
         } else if key(Key::J) || key(Key::Backtick) {
             self.terminal.open = !self.terminal.open;
         } else if key(Key::Comma) {
@@ -815,6 +824,7 @@ impl App {
             Some(Action::Folder) => self.pick_folder(),
             Some(Action::Workspaces) => self.desktop.workspaces.open = true,
             Some(Action::View(View::Bots)) => self.open_bots_page(),
+            Some(Action::View(View::Editor)) => self.open_editor_mode(ide::IdeEngine::RsCode),
             Some(Action::View(v)) => self.goto_view(v),
             Some(Action::Settings(t)) => self.open_settings(t),
             Some(Action::Tools(t)) => self.open_tools(t),

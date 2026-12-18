@@ -1146,7 +1146,13 @@ impl App {
             paint_layout_icon(&p, r.center(), kind, active, col);
             if resp.clicked() {
                 match act {
-                    0 => self.ide.run_command("workbench.action.toggleSidebarVisibility"),
+                    0 if self.ide.engine == IdeEngine::BuiltIn => self.sidebar = !self.sidebar,
+                    1 if self.ide.engine == IdeEngine::BuiltIn => {
+                        self.terminal.open = !self.terminal.open
+                    }
+                    0 => self
+                        .ide
+                        .run_command("workbench.action.toggleSidebarVisibility"),
                     1 => self.ide.run_command("workbench.action.togglePanel"),
                     _ => self.ide.ai_open = !self.ide.ai_open,
                 }
@@ -1207,7 +1213,7 @@ impl App {
             ]),
         ];
         let mut chosen_cmd: Option<&str> = None;
-        if bar.width() >= 960. {
+        if self.ide.engine == IdeEngine::RsCode && bar.width() >= 960. {
             for (title, items) in menus {
                 let w = text_width(ui, title, FontId::proportional(12.5)) + 14.;
                 if mx + w > rx - 230. {
@@ -1259,7 +1265,7 @@ impl App {
                         IdeEngine::BuiltIn => IdeEngine::RsCode,
                     };
                 }
-                "__agents" => self.goto_view(View::Sessions),
+                "__agents" => self.toggle_editor(),
                 other => self.ide.run_command(other),
             }
         }
@@ -1268,6 +1274,46 @@ impl App {
         let min_l = mx + 10.;
         let max_r = rx - 34.;
         if max_r - min_l >= 140. {
+            if self.ide.engine == IdeEngine::BuiltIn {
+                let width = (max_r - min_l).min(360.);
+                let center = bar.center().x.min(max_r - width / 2.).max(min_l + width / 2.);
+                let search = Rect::from_center_size(pos2(center, y), vec2(width, 26.));
+                let button = hit(ui, search, "editor_file").on_hover_text("Open file");
+                p.rect_filled(search, 5, theme::tint(10));
+                p.rect_stroke(
+                    search,
+                    5,
+                    Stroke::new(1., theme::border()),
+                    StrokeKind::Inside,
+                );
+                let folder = model_picker::folder_name(&self.folder);
+                let label_w = text_width(ui, &folder, FontId::proportional(12.)).min(width - 36.);
+                let start = center - (label_w + 18.) / 2.;
+                art::icon_resp(
+                    ui,
+                    pos2(start + 6., y),
+                    snapicon::Icon::Search,
+                    12.,
+                    theme::sub(),
+                    &button,
+                );
+                centered_label(
+                    ui,
+                    pos2(start + 18., y),
+                    &folder,
+                    FontId::proportional(12.),
+                    theme::fg2(),
+                    label_w + 1.,
+                );
+                if button.clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .set_directory(&self.folder)
+                        .pick_file()
+                {
+                    self.open_file_in_editor(path);
+                }
+                return;
+            }
             let sw = (max_r - min_l).clamp(140., 380.);
             let scx = bar
                 .center()

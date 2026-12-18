@@ -42,7 +42,7 @@ impl App {
                 let response = hit(ui, r, &format!("{salt}_{label}")).on_hover_text(label);
                 if response.clicked() {
                     self.nav_pos = index;
-                    self.view = self.nav_history[index];
+                    self.restore_view();
                 }
             }
             let tip = c + vec2(5. * direction, 0.);
@@ -54,6 +54,123 @@ impl App {
                 vec2(direction, 0.),
                 ink,
             );
+        }
+    }
+
+    pub(super) fn toggle_editor(&mut self) {
+        if self.view == View::Editor {
+            let previous = self.nav_history[..self.nav_pos]
+                .iter()
+                .rev()
+                .copied()
+                .find(|v| matches!(v, View::Board | View::Sessions | View::Split))
+                .unwrap_or(View::Sessions);
+            self.goto_view(previous);
+        } else {
+            self.open_editor_mode(ide::IdeEngine::BuiltIn);
+        }
+    }
+
+    pub(super) fn open_editor_mode(&mut self, engine: ide::IdeEngine) {
+        // The native editor shares tabs and unsaved buffers with Split.
+        self.ide.engine = engine;
+        self.ide.ai_open = engine == ide::IdeEngine::RsCode;
+        self.goto_view(View::Editor);
+    }
+
+    pub(super) fn agents_switcher(&mut self, ui: &mut Ui, menu: Rect) {
+        let anchor = hit(ui, menu, "agents_views");
+        let popup = Popup::menu(&anchor).gap(4.).width(140.).frame(
+            Frame::popup(ui.style())
+                .inner_margin(4)
+                .corner_radius(8)
+                .fill(theme::surface())
+                .shadow(epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if theme::is_light() { 24 } else { 110 }),
+                })
+                .stroke(Stroke::new(1., theme::border())),
+        );
+        let p = ui.painter();
+        if popup.is_open() && !anchor.hovered() {
+            p.rect_filled(menu, 6, theme::tint(16));
+        }
+        p.text(
+            menu.left_center() + vec2(6., 0.),
+            Align2::LEFT_CENTER,
+            "Agents",
+            FontId::proportional(13.),
+            theme::fg2(),
+        );
+        art::chevron(
+            p,
+            menu.right_center() - vec2(13., 0.),
+            Vec2::Y,
+            theme::fg2(),
+        );
+        popup.show(|ui| {
+            ui.set_width(140.);
+            ui.spacing_mut().item_spacing.y = 1.;
+            for (label, selected) in [("Agents", true), ("Editor", false)] {
+                let (r, row) = hover_row(ui, 28.);
+                ui.painter().text(
+                    r.left_center() + vec2(8., 0.),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.),
+                    theme::fg(),
+                );
+                if selected {
+                    snapicon::paint(
+                        ui.painter(),
+                        r.right_center() - vec2(16., 0.),
+                        Icon::Check,
+                        9.,
+                        theme::fg(),
+                        0.,
+                    );
+                } else if row.clicked() {
+                    self.toggle_editor();
+                }
+                if row.clicked() {
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    pub(super) fn editor_switcher(&mut self, ui: &mut Ui, origin: Pos2) {
+        let track = rect(origin, 114., 24.);
+        let agent = rect(origin + vec2(1., 1.), 54., 22.);
+        let editor = rect(origin + vec2(57., 1.), 56., 22.);
+        ui.painter().rect_filled(track, 7, theme::tint(15));
+        let back = hit(ui, agent, "return_to_agents");
+        let p = ui.painter();
+        p.rect_filled(editor, 6, theme::surface());
+        p.rect_stroke(
+            editor,
+            6,
+            Stroke::new(1., theme::border()),
+            StrokeKind::Inside,
+        );
+        p.text(
+            agent.center(),
+            Align2::CENTER_CENTER,
+            "Agent",
+            semi(12.),
+            theme::fg2().lerp_to_gamma(theme::fg(), 0.28),
+        );
+        p.text(
+            editor.center(),
+            Align2::CENTER_CENTER,
+            "Editor",
+            semi(12.),
+            theme::fg(),
+        );
+        if back.clicked() {
+            self.toggle_editor();
         }
     }
 
@@ -79,17 +196,8 @@ impl App {
         if toggle.clicked() {
             self.toggle_sidebar();
         }
-        let menu = rect(pos2(x + 12., y - 13.), 71., 26.);
-        let views = hit(ui, menu, "agents_views");
-        p.text(
-            pos2(x + 19., y),
-            Align2::LEFT_CENTER,
-            "Agents",
-            FontId::proportional(13.),
-            theme::fg2(),
-        );
-        art::chevron(&p, pos2(menu.right() - 13., y), Vec2::Y, theme::fg2());
-        self.app_menu(&views);
+        let menu = rect(pos2(x + 13., y - 13.), 71., 26.);
+        self.agents_switcher(ui, menu);
         let content_left = bar.left() + chrome_w;
         let vline_alpha = ((content_left - (menu.right() + 6.)) / 24.).clamp(0., 1.);
         if vline_alpha > 0. {

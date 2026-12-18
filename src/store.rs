@@ -209,9 +209,19 @@ fn prefs_round_trip() -> io::Result<()> {
     p.done_ids.insert("slimy-slipper".into());
     p.mode = "smart".into();
     p.model = "swe-2-flash-medium".into();
+    let board = serde_json::json!({
+        "list": true, "oldest_first": true, "hide_space": true,
+        "filters": ["Running", "workspace", null, null]
+    });
+    p.desktop.board = serde_json::from_value(board.clone())?;
+    p.desktop.split_fraction = Some(0.375);
+    p.desktop.flash_window = true;
     save_prefs(&path, &p)?;
     let loaded = load_prefs(&path);
     assert!(loaded.done_ids.contains("slimy-slipper"));
     assert_eq!(loaded.mode, "smart");
+    assert_eq!(serde_json::to_value(loaded.desktop.board)?, board);
+    assert_eq!(loaded.desktop.split_fraction, Some(0.375));
+    assert!(loaded.desktop.flash_window);
     Ok(())
 }

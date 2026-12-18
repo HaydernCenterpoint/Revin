@@ -50,7 +50,7 @@ impl Chat {
                     let mut done = false;
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(!draft.trim().is_empty(), Button::new("Save"))
+                            .add_enabled(!draft.trim().is_empty() || !item.files.is_empty(), Button::new("Save"))
                             .clicked()
                         {
                             item.text = std::mem::take(draft);
@@ -83,6 +83,11 @@ impl Chat {
                                     self.queue[index].files.retain(|(_, file)| {
                                         matches!(file, crate::attachments::Content::Text(_))
                                     });
+                                    if self.queue[index].text.trim().is_empty()
+                                        && self.queue[index].files.is_empty()
+                                    {
+                                        remove = Some(index);
+                                    }
                                 }
                             }
                             ui.horizontal(|ui| {
@@ -145,8 +150,13 @@ impl App {
                 self.chat.queue_manager = Some(QueueManager::default());
             }
             let send = self.chat.can_send_next() && ui.small_button("Send next").clicked();
-            ui.add(Label::new(short(&front.text, 48)).truncate())
-                .on_hover_text(&front.text);
+            let preview = if front.text.trim().is_empty() {
+                front.files.first().map_or("", |(name, _)| name.as_str())
+            } else {
+                &front.text
+            };
+            ui.add(Label::new(short(preview, 48)).truncate())
+                .on_hover_text(preview);
             if send && let Some(t) = &self.transport {
                 self.chat.send_next(t);
             }

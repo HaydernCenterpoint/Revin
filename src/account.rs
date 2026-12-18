@@ -172,7 +172,8 @@ impl App {
             self.notice = "Stop Devin before signing out.".into();
             return false;
         }
-        if (self.chat.has_unsent(&self.draft, &self.attachments)
+        if (self.bots_page.pending_first_message.is_some()
+            || self.chat.has_unsent(&self.draft, &self.attachments)
             || self.background.iter().any(|t| t.has_unsent()))
             && rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
@@ -186,7 +187,9 @@ impl App {
         self.clear_chat();
         self.background.clear();
         self.desktop = Default::default();
-        self.board = Default::default();
+        self.bots_page = Default::default();
+        self.prefs.desktop.board = Default::default();
+        self.save_prefs();
         self.search.clear();
         self.focus_search = false;
         self.cloud = Default::default();
@@ -788,6 +791,7 @@ impl App {
         if self.chat.is_cloud()
             && (self.chat.waiting || self.chat.has_unsent(&self.draft, &self.attachments))
             || self.background.iter().any(|t| t.cloud_in_use())
+            || self.bots_page.pending_first_message.is_some()
         {
             self.notice =
                 "Finish cloud turns and clear unsent cloud messages before switching.".into();
@@ -798,6 +802,8 @@ impl App {
         }
         self.background.retain(|t| !t.chat.is_cloud());
         self.desktop.automations = Default::default();
+        self.bots_page = Default::default();
+        self.prefs.desktop.board.clear_filters();
         self.prefs.org_id = org_id.clone();
         self.save_prefs();
         self.cloud.org_pref = org_id;
