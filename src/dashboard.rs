@@ -2,6 +2,82 @@ use super::*;
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use std::collections::HashMap;
 
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct LocalUsage {
+    days: std::collections::BTreeMap<String, DayCounts>,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct DayCounts {
+    pub models: HashMap<String, u64>,
+    pub languages: HashMap<String, u64>,
+}
+
+impl LocalUsage {
+    pub fn today(&mut self) -> &mut DayCounts {
+        let today = Local::now().date_naive();
+        let start = (today - Days::new(29)).to_string();
+        self.days.retain(|date, _| date >= &start);
+        self.days.entry(today.to_string()).or_default()
+    }
+
+    fn totals(&self, start: NaiveDate) -> DayCounts {
+        let mut counts = DayCounts::default();
+        let end = start + Days::new(29);
+        for (_, day) in self.days.range(start.to_string()..=end.to_string()) {
+            for (name, n) in &day.models {
+                *counts.models.entry(name.clone()).or_default() += n;
+            }
+            for (name, n) in &day.languages {
+                *counts.languages.entry(name.clone()).or_default() += n;
+            }
+        }
+        counts
+    }
+}
+
+fn usage_breakdown(ui: &mut Ui, title: &str, counts: &HashMap<String, u64>, empty: &str) {
+    ui.set_width(ui.available_width());
+    ui.set_min_height(178.);
+    ui.label(RichText::new(title).size(13.).color(theme::fg2()));
+    let total: u64 = counts.values().sum();
+    if total == 0 {
+        ui.add_space(32.);
+        ui.label(RichText::new(empty).color(theme::sub()));
+        return;
+    }
+    let mut rows: Vec<_> = counts.iter().collect();
+    rows.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), *name));
+    ScrollArea::vertical()
+        .id_salt(title)
+        .max_height(130.)
+        .show(ui, |ui| {
+            for (name, n) in rows {
+                let (row, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+                let label = n.to_string();
+                let font = FontId::proportional(13.);
+                let width = text_width(ui, &label, font.clone());
+                text_fit(
+                    ui,
+                    row.min,
+                    name,
+                    13.,
+                    theme::fg(),
+                    row.width() - width - 8.,
+                );
+                ui.painter()
+                    .text(row.right_top(), Align2::RIGHT_TOP, label, font, theme::fg());
+                let mut bar = rect(row.min + vec2(0., 22.), row.width(), 5.);
+                ui.painter().rect_filled(bar, 2, theme::border());
+                let fraction = *n as f32 / total as f32;
+                bar.set_width(bar.width() * fraction);
+                ui.painter().rect_filled(bar, 2, theme::primary());
+                response.on_hover_text(format!("{name} · {:.1}%", fraction * 100.));
+            }
+        });
+}
+
 const GAP: f32 = 16.;
 
 /// Work and activity share a top edge. Empty sections take no space.
@@ -486,6 +562,39 @@ impl App {
 
     pub(super) fn local_usage(&self, ui: &mut Ui) {
         let start = Local::now().date_naive() - Days::new(29);
+        let usage = self.prefs.local_usage.totals(start);
+        ui.label(RichText::new("Local usage").font(semi(15.)));
+        ui.label(
+            RichText::new("Your activity on this device over the last 30 days").color(theme::fg2()),
+        );
+        ui.add_space(6.);
+        let columns = if ui.available_width() >= 760. { 3 } else { 1 };
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = vec2(16., 12.);
+            ui.columns(columns, |cols| {
+                let frame = card_frame().inner_margin(16).fill(theme::desktop_card());
+                frame.show(&mut cols[0], |ui| {
+                    usage_breakdown(
+                        ui,
+                        "Local model usage",
+                        &usage.models,
+                        "No completed local turns",
+                    );
+                });
+                frame.show(&mut cols[1 % columns], |ui| {
+                    usage_breakdown(
+                        ui,
+                        "Tab acceptances by language",
+                        &usage.languages,
+                        "No accepted completions",
+                    );
+                });
+                frame.show(&mut cols[2 % columns], |ui| self.session_chart(ui, start));
+            });
+        });
+    }
+
+    fn session_chart(&self, ui: &mut Ui, start: NaiveDate) {
         let days = self.local_session_days();
         let counts = (0..30)
             .map(|i| {
@@ -495,39 +604,39 @@ impl App {
             .collect::<Vec<_>>();
         let max = counts.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
         let total: u64 = counts.iter().map(|(_, n)| *n).sum();
-        ui.label(RichText::new("Local usage").font(semi(15.)));
+        ui.set_width(ui.available_width());
+        ui.set_min_height(178.);
         ui.label(
-            RichText::new("Local Devin sessions started over the last 30 days").color(theme::fg2()),
+            RichText::new("Local sessions")
+                .size(13.)
+                .color(theme::fg2()),
         );
-        card_frame().fill(theme::desktop_card()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(format!("{total} sessions")).size(17.));
-            let (chart, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 120.), Sense::hover());
-            let step = chart.width() / counts.len() as f32;
-            for (i, (date, count)) in counts.iter().enumerate() {
-                let left = chart.left() + i as f32 * step;
-                let height = chart.height() * *count as f32 / max as f32;
-                let bar = rect(
-                    pos2(left, chart.bottom() - height.max(1.)),
-                    (step - 3.).max(1.),
-                    height.max(1.),
-                );
-                let fill = if *count == 0 {
-                    theme::border()
-                } else {
-                    theme::primary()
-                };
-                ui.painter().rect_filled(bar, 2, fill);
-                if let Some(pos) = response.hover_pos()
-                    && (left..left + step).contains(&pos.x)
-                {
-                    response
-                        .clone()
-                        .on_hover_text(format!("{date} · {count} sessions"));
-                }
+        ui.label(RichText::new(format!("{total} sessions")).size(17.));
+        let (chart, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 110.), Sense::hover());
+        let step = chart.width() / counts.len() as f32;
+        for (i, (date, count)) in counts.iter().enumerate() {
+            let left = chart.left() + i as f32 * step;
+            let height = chart.height() * *count as f32 / max as f32;
+            let bar = rect(
+                pos2(left, chart.bottom() - height.max(1.)),
+                (step - 3.).max(1.),
+                height.max(1.),
+            );
+            let fill = if *count == 0 {
+                theme::border()
+            } else {
+                theme::primary()
+            };
+            ui.painter().rect_filled(bar, 2, fill);
+            if let Some(pos) = response.hover_pos()
+                && (left..left + step).contains(&pos.x)
+            {
+                response
+                    .clone()
+                    .on_hover_text(format!("{date} · {count} sessions"));
             }
-        });
+        }
     }
 
     /// GitHub PRs you authored, per local day they were opened and per day they were merged.
@@ -1118,4 +1227,23 @@ fn dashboard_sections_collapse_and_reflow_without_overlap() {
         assert_eq!(single.recent.width(), single.width);
         assert_eq!(HomeGrid::new(available, 0., 0., 0., 0., 0.).height, 0.);
     }
+}
+
+#[test]
+fn usage_is_limited_to_the_last_thirty_local_days() {
+    let mut usage = LocalUsage::default();
+    let start = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+    for offset in [0, 1, 29, 30] {
+        let day = usage
+            .days
+            .entry((start + Days::new(offset)).to_string())
+            .or_default();
+        day.models.insert("Example".into(), 2);
+        day.languages.insert("Rust".into(), 3);
+    }
+    let saved = serde_json::to_vec(&usage).unwrap();
+    let restored: LocalUsage = serde_json::from_slice(&saved).unwrap();
+    let totals = restored.totals(start);
+    assert_eq!(totals.models["Example"], 6);
+    assert_eq!(totals.languages["Rust"], 9);
 }

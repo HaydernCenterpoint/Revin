@@ -1036,6 +1036,7 @@ impl App {
         let wrap = self.prefs.desktop.word_wrap;
         let font = FontId::monospace(self.prefs.desktop.editor_size);
         let desktop = theme::desktop();
+        let mut accepted_language = None;
         let code = &mut self.editor.code;
         let can_compare = desktop && tab.dirty() && !self.editor.find.open && jump.is_none();
         if !can_compare || ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -1093,11 +1094,12 @@ impl App {
                         code.layout(ui, text.as_str(), font.size, width)
                     };
                     let editor_id = ui.make_persistent_id((&tab.path, tab.compare));
-                    if !tab.compare && range.is_none() {
-                        completion::accept(ui, editor_id, &mut self.editor.completion, &tab.content);
+                    let accepted = if !tab.compare && range.is_none() {
+                        completion::accept(ui, editor_id, &mut self.editor.completion, &tab.content)
                     } else {
                         self.editor.completion = None;
-                    }
+                        false
+                    };
                     let mut preview;
                     let buffer: &mut dyn TextBuffer =
                         if let Some(text) = code.preview().filter(|_| tab.compare) {
@@ -1118,6 +1120,11 @@ impl App {
                         editor = editor.layouter(&mut layouter);
                     }
                     let mut output = editor.show(ui);
+                    if accepted && output.response.changed() {
+                        let language = code.language(tab);
+                        let name = if language.is_empty() { "Other" } else { language };
+                        accepted_language = Some(name.to_owned());
+                    }
                     if desktop {
                         if let Some(hunk) = code.gutter(ui, &output, font.size) {
                             hunk.revert(tab);
@@ -1238,6 +1245,11 @@ impl App {
             );
         }
 
+        if let Some(language) = accepted_language {
+            let counts = &mut self.prefs.local_usage.today().languages;
+            *counts.entry(language).or_default() += 1;
+            self.save_prefs();
+        }
         if save {
             let tab = &mut self.editor.tabs[self.editor.active];
             self.notice = match tab.save() {

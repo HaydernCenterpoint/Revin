@@ -343,7 +343,7 @@ pub fn set_high_contrast(enabled: bool) {
     HIGH_CONTRAST.store(enabled, Ordering::Relaxed);
 }
 
-fn high_contrast() -> bool {
+pub fn high_contrast() -> bool {
     HIGH_CONTRAST.load(Ordering::Relaxed)
 }
 

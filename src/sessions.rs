@@ -73,6 +73,7 @@ pub struct Alert {
 #[derive(Default)]
 struct Changes {
     connected: bool,
+    completed_models: Vec<String>,
     finished: bool,
     permission: bool,
     failed: bool,
@@ -205,6 +206,20 @@ impl Chat {
                 changes.failed |= failed;
                 if failed || self.stopped {
                     self.pause_queue();
+                } else if matches!(self.backend, Backend::Local | Backend::Aicore) {
+                    // Record each successful turn before a queued prompt starts.
+                    let model = &self.config.model;
+                    let label = model
+                        .choices
+                        .iter()
+                        .find(|option| option.value == model.current)
+                        .map(|option| option.name.as_str())
+                        .unwrap_or(&model.current);
+                    changes.completed_models.push(if label.is_empty() {
+                        "Unknown model".to_owned()
+                    } else {
+                        label.to_owned()
+                    });
                 }
                 if self.queue_paused || !self.send_next(t) {
                     changes.finished = true;
@@ -341,7 +356,15 @@ impl App {
         let mut refresh_core = false;
         let mut refresh_cloud = false;
         let mut refresh_files = false;
+        let mut usage_changed = false;
         for (chat, selected, changes, read) in updates {
+            if !changes.completed_models.is_empty() {
+                let counts = &mut self.prefs.local_usage.today().models;
+                for model in changes.completed_models {
+                    *counts.entry(model).or_default() += 1;
+                }
+                usage_changed = true;
+            }
             if changes.connected {
                 if let (Some(Selection::Draft(i)), Some(Selection::Remote(id))) =
                     (&*selected, chat.selection())
@@ -365,6 +388,10 @@ impl App {
             }
             let p = &self.prefs.desktop;
             let status = if changes.failed && p.show_errors {
+                self.desktop.session_error = Some((
+                    format!("Session error · {}", chat.title),
+                    std::time::Instant::now(),
+                ));
                 "Error"
             } else if changes.permission && !chat.permissions.is_empty() && p.show_permissions {
                 "Needs permission"
@@ -389,6 +416,9 @@ impl App {
                 },
             );
             self.desktop.alerts.truncate(100);
+        }
+        if usage_changed {
+            self.save_prefs();
         }
         if let Some(items) = drafts {
             self.persist(items);
@@ -1221,6 +1251,7 @@ mod tests {
         let other = Chat::draft("Child".into());
         assert_ne!(other.tab_id, chat.tab_id);
         chat.set_config("mode", "ask");
+        chat.config.model.current = "local-example".into();
         let first = chat.prompt("first".into(), &[]);
         for name in ["second", "third"] {
             chat.queue.push_back(FollowUp {
@@ -1242,7 +1273,9 @@ mod tests {
                 json!({"id":first["id"],"result":{"stopReason":"end_turn"}}),
             ))
             .unwrap();
-        assert!(!chat.receive(&mut transport, folder).finished);
+        let changes = chat.receive(&mut transport, folder);
+        assert!(!changes.finished);
+        assert_eq!(changes.completed_models, ["local-example"]);
         let follow_up = outgoing.try_recv().unwrap();
         assert!(
             follow_up["params"]["prompt"][0]["text"]
@@ -1256,7 +1289,9 @@ mod tests {
                 json!({"id":follow_up["id"],"error":{"message":"rejected"}}),
             ))
             .unwrap();
-        assert!(chat.receive(&mut transport, folder).failed);
+        let changes = chat.receive(&mut transport, folder);
+        assert!(changes.failed);
+        assert!(changes.completed_models.is_empty());
         assert!(!chat.waiting);
         assert!(outgoing.try_recv().is_err());
         assert_eq!(chat.queue.front().unwrap().text, "third");

@@ -1036,6 +1036,7 @@ dependencies = [
  "image",
  "markdown",
  "native-tls",
+ "objc2-app-kit 0.3.2",
  "portable-pty",
  "raw-window-handle",
  "rfd",
@@ -1046,6 +1047,7 @@ dependencies = [
  "tempfile",
  "tungstenite",
  "vt100",
+ "windows-sys 0.61.2",
  "wry",
 ]
 

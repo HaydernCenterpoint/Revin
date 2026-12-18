@@ -1493,6 +1493,15 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         self.poll_background();
         let ctx = ui.ctx().clone();
+        if self.prefs.desktop.high_contrast.is_none()
+            && ctx.input(|i| i.events.contains(&Event::WindowFocused(true)))
+        {
+            let contrast = platform::high_contrast();
+            if contrast != theme::high_contrast() {
+                theme::set_high_contrast(contrast);
+                theme::apply_visuals(&ctx, self.prefs.theme);
+            }
+        }
         let screen = ui.max_rect();
         ui.painter().rect_filled(screen, 0, theme::chrome());
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
@@ -1701,13 +1710,31 @@ impl eframe::App for App {
                 && self.chat.permissions.is_empty(),
         );
         self.editor.guard_exit(ui.ctx());
-        if !self.notice.is_empty() {
+        if let Some(start) = self.desktop.merge_effect
+            && (!self.prefs.desktop.celebration_effects
+                || !motion::merge_confetti(&ctx, screen, start.elapsed().as_secs_f32()))
+        {
+            self.desktop.merge_effect = None;
+        }
+        if let Some((_, start)) = self.desktop.session_error.as_ref()
+            && !self.prefs.desktop.keep_errors
+        {
+            let remaining = std::time::Duration::from_secs(10).saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                self.desktop.session_error = None;
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+        let error = self.desktop.session_error.as_ref().map(|(text, _)| text);
+        let message = error.unwrap_or(&self.notice);
+        if !message.is_empty() {
             // Toasts rise and fade in each time the message changes.
-            let t = motion::appear(&ctx, Id::unique(("notice", &self.notice)), motion::OPEN);
+            let t = motion::appear(&ctx, Id::unique(("notice", message)), motion::OPEN);
             let mut toast = ui.new_child(UiBuilder::new().id_salt("toast").max_rect(screen));
             toast.multiply_opacity(t);
             let ui = &mut toast;
-            let message = short(&self.notice, 120);
+            let message = short(message, 120);
             let w =
                 (text_width(ui, &message, FontId::proportional(13.)) + 56.).min(area.width() - 40.);
             let bar = Rect::from_center_size(
@@ -1726,7 +1753,11 @@ impl eframe::App for App {
                 Rect::from_center_size(pos2(bar.right() - 18., bar.center().y), vec2(22., 22.));
             let close_resp = hit(ui, close, "notice_close");
             if close_resp.clicked() {
-                self.notice.clear();
+                if error.is_some() {
+                    self.desktop.session_error = None;
+                } else {
+                    self.notice.clear();
+                }
             }
             art::glyph_resp(ui, close.center(), '\u{e711}', 9., theme::sub(), &close_resp);
         }
@@ -1844,7 +1875,12 @@ fn main() -> eframe::Result {
             let prefs_path = dir.join("prefs.json");
             let history = store::load_for_startup(&path);
             let prefs = store::load_prefs(&prefs_path);
-            theme::set_high_contrast(prefs.desktop.high_contrast);
+            theme::set_high_contrast(
+                prefs
+                    .desktop
+                    .high_contrast
+                    .unwrap_or_else(platform::high_contrast),
+            );
             theme::apply_visuals(ctx, prefs.theme);
             if let Some(color) = prefs.desktop.icon_color {
                 ctx.send_viewport_cmd(ViewportCommand::Icon(Some(
