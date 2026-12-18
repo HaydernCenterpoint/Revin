@@ -25,6 +25,19 @@ impl Composer {
         }
     }
 
+    /// The running Cloud session keeps a full-size prompt even in a narrow split.
+    pub fn session(width: f32, running_cloud: bool) -> Self {
+        if running_cloud {
+            Self {
+                inset: 13.,
+                radius: 20,
+                min_input: 54.,
+            }
+        } else {
+            Self::new(width, false)
+        }
+    }
+
     pub fn height(self, ui: &Ui, width: f32, draft: &str, attached: bool, reserved: f32) -> f32 {
         let wrap = (width - 2. * (self.inset + 4.) - reserved).max(1.);
         let input = if draft.is_empty() {
@@ -68,9 +81,14 @@ impl App {
         home: bool,
         reserved: f32,
         radius: u8,
+        running_cloud: bool,
     ) {
         let desktop = theme::desktop();
-        let layout = Composer::new(r.width(), home);
+        let layout = if home {
+            Composer::new(r.width(), true)
+        } else {
+            Composer::session(r.width(), running_cloud)
+        };
         let padding = if desktop { layout.inset + 4. } else { 18. };
         let mut top = r.top() + if desktop { padding + 1. } else { 14. };
         let right = r.right() - padding - reserved;
@@ -84,7 +102,9 @@ impl App {
             self.attachment_chips(&mut chips);
             top += if desktop { 40. } else { 28. };
         }
-        let bottom = if desktop {
+        let bottom = if running_cloud {
+            layout.toolbar_top(r)
+        } else if desktop {
             layout.toolbar_top(r) - model_picker::extra_height(r.width())
         } else {
             composer_toolbar_top(r) - 4.
@@ -100,6 +120,13 @@ impl App {
             (false, true) => "What should Devin work on?",
             (false, false) => "Ask Devin a follow-up",
             (true, true) => "Describe a task for Devin...",
+            _ if running_cloud && self.prefs.desktop.queue && !self.chat.stopped => {
+                if cfg!(target_os = "macos") {
+                    "Guide Devin while it works, or press ⌘ ↵ to queue"
+                } else {
+                    "Guide Devin while it works, or press Ctrl+Enter to queue"
+                }
+            }
             _ if !self.chat.waiting => "Ask a question or give direction",
             _ if self.prefs.desktop.queue && !self.chat.stopped => "Send to the queue",
             _ => "Guide Devin while it works",
@@ -112,6 +139,11 @@ impl App {
         let hint = RichText::new(hint)
             .font(font.clone())
             .extra_letter_spacing(if desktop { -0.23 } else { 0. });
+        let hint = if running_cloud && !theme::is_light() {
+            hint.color(Color32::from_gray(153))
+        } else {
+            hint
+        };
         ScrollArea::vertical().id_salt(id).show(&mut input, |ui| {
             let prompt = ui.add(
                 TextEdit::multiline(&mut self.draft)
@@ -132,7 +164,11 @@ impl App {
                 focus_outline(&ui.painter().with_clip_rect(r), r, radius, &prompt);
             }
         });
-        let y = model_picker::toolbar_y(r);
+        let y = if running_cloud {
+            layout.toolbar_top(r) + 14.
+        } else {
+            model_picker::toolbar_y(r)
+        };
         let start = if desktop { layout.inset + 14. } else { 26. };
         let add_r = Rect::from_center_size(pos2(r.left() + start, y), Vec2::splat(26.));
         let add = hit(ui, add_r, "composer_add").on_hover_text("Add context");
@@ -145,7 +181,7 @@ impl App {
             theme::fg2(),
             &add,
         );
-        let slash_r = add_r.translate(vec2(28., 0.));
+        let slash_r = add_r.translate(vec2(if running_cloud { 29. } else { 28. }, 0.));
         let slash = hit(ui, slash_r, "composer_slash").on_hover_text("Commands and skills");
         art::icon_resp(
             ui,
@@ -168,6 +204,11 @@ mod tests {
     fn desktop_prompt_keeps_room_for_the_toolbar_as_text_grows() {
         let ctx = Context::default();
         let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            for width in [242., 343., 565.] {
+                let cloud = Composer::session(width, true);
+                assert_eq!(cloud.height(ui, width, "", false, 0.), 108.);
+                assert_eq!(cloud.toolbar_top(rect(Pos2::ZERO, width, 108.)), 67.);
+            }
             for (width, home, height) in
                 [(351., false, 90.), (700., false, 108.), (700., true, 122.)]
             {

@@ -276,7 +276,7 @@ impl App {
         };
         composer_frame(ui, c, radius);
         let p = ui.painter().clone();
-        self.prompt_field(ui, c, true, 0., radius);
+        self.prompt_field(ui, c, true, 0., radius, false);
         let y = model_picker::toolbar_y(c);
 
         let mode_value = self.mode_for(self.aicore_mode);
@@ -329,6 +329,7 @@ impl App {
             !self.draft.trim().is_empty() || !self.attachments.is_empty(),
             !self.attachments.is_empty(),
             target,
+            &mut self.desktop.cloud_platform,
         );
         let bg_shortcut = ui.input_mut(|i| {
             i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Enter)
@@ -337,6 +338,9 @@ impl App {
         match send_action {
             Some(model_picker::HomeSendAction::StartBackground) => self.submit_background(),
             Some(model_picker::HomeSendAction::SaveDraft) => self.submit(false),
+            Some(model_picker::HomeSendAction::CloudSettings) => {
+                self.open_settings(account::SettingsTab::Directory);
+            }
             Some(model_picker::HomeSendAction::Target(next)) => {
                 let (cloud, aicore) = match next {
                     model_picker::SendTarget::Local => (false, false),
@@ -415,6 +419,7 @@ impl App {
             &model,
             &mut self.model_picker_state,
             active_models,
+            (target == model_picker::SendTarget::Cloud).then_some(&self.hub.config.model.groups),
             &self.catalog.models,
             &self.prefs.pinned_models,
             &self.prefs.recent_models,
@@ -443,6 +448,13 @@ impl App {
         } else if outcome.manage {
             self.open_tools(tools_view::ToolsTab::Models);
         }
+        self.apply_folder_action(folder_action);
+    }
+
+    pub(super) fn apply_folder_action(
+        &mut self,
+        folder_action: Option<model_picker::FolderAction>,
+    ) {
         match folder_action {
             Some(model_picker::FolderAction::Select(dir)) => self.set_folder(dir),
             Some(model_picker::FolderAction::Pick) => self.pick_folder(),
@@ -498,7 +510,7 @@ impl App {
 
     /// Heatmap of Devin Cloud activity (/personal-analytics/activity) plus local sessions,
     /// colored the way the Devin Activity widget does.
-    fn activity_card(&mut self, ui: &mut Ui, r: Rect) {
+    pub(super) fn activity_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Activity");
         art::glyph(ui.painter(), icon, '\u{e787}', 12.5, theme::fg2());
         let parse = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
@@ -699,7 +711,7 @@ impl App {
     }
 
     /// This billing cycle's spend from /personal-analytics/usage-limit, like the Devin Usage widget.
-    fn usage_card(&mut self, ui: &mut Ui, r: Rect) {
+    pub(super) fn usage_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Usage");
         art::gauge_icon(ui.painter(), icon, theme::fg2());
         let b = &self.cloud.snap.billing;

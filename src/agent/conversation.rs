@@ -169,6 +169,8 @@ pub struct Chat {
     pub pending_attachments: Vec<crate::attachments::Attachment>,
     pub desired_mode: String,
     pub desired_model: String,
+    pub cloud_platform: super::CloudPlatform,
+    platform_request: Option<u64>,
     pub desired_thought: String,
     pub desired_speed: String,
     pub config: SessionConfig,
@@ -367,7 +369,10 @@ impl Chat {
         let sid = self.id.as_ref()?;
         let id = self.next_prompt_id.max(100);
         self.next_prompt_id = id + 1;
-        if let Some(setting) = self.config.setting_mut(config_id) {
+        if config_id == "platform" {
+            // Only the server can confirm the machine for a pending prompt.
+            self.config.platform.current.clear();
+        } else if let Some(setting) = self.config.setting_mut(config_id) {
             setting.current = value.into();
         }
         Some(json!({
@@ -421,6 +426,34 @@ impl Chat {
             self.config.mode.current = m.to_string();
         }
         self.config.update(&res["configOptions"]);
+        // The first prompt provisions the machine. Wait for the user's explicit
+        // platform choice to succeed before releasing any pending content.
+        if self.is_cloud()
+            && let Some(value) = self.cloud_platform.value()
+        {
+            let platform = &self.config.platform;
+            let value =
+                if value == "linux" && !platform.offers("linux") && platform.offers("ubuntu") {
+                    "ubuntu"
+                } else {
+                    value
+                };
+            if !platform.choices.is_empty() && !platform.offers(value) {
+                return Err(io::Error::other(format!(
+                    "{} is unavailable for this Cloud session",
+                    self.cloud_platform.label()
+                )));
+            }
+            let request = self
+                .set_config("platform", value)
+                .ok_or_else(|| io::Error::other("Missing Cloud session ID"))?;
+            self.platform_request = request["id"].as_u64();
+            return Ok(vec![request]);
+        }
+        Ok(self.finish_connecting())
+    }
+
+    fn finish_connecting(&mut self) -> Vec<Value> {
         self.connected = true;
         self.reconnecting = None;
 
@@ -437,7 +470,7 @@ impl Chat {
         } else {
             self.waiting = false;
         }
-        Ok(replies)
+        replies
     }
 
     fn initial_settings(&mut self) -> Vec<Value> {
@@ -467,6 +500,32 @@ impl Chat {
     }
 
     pub fn handle(&mut self, msg: Value, folder: &Path) -> io::Result<Vec<Value>> {
+        if self.platform_request.is_some()
+            && msg["id"].as_u64() == self.platform_request
+            && msg.get("method").is_none()
+        {
+            self.platform_request = None;
+            let label = self.cloud_platform.label();
+            let Some(result) = msg["result"].as_object() else {
+                let reason = msg["error"]["message"]
+                    .as_str()
+                    .unwrap_or("No confirmation");
+                return Err(io::Error::other(format!(
+                    "Could not select {label}: {reason}"
+                )));
+            };
+            if let Some(options) = result.get("configOptions") {
+                self.config.update(options);
+            }
+            let current = self.config.platform.current.as_str();
+            if self.cloud_platform.value() != Some(current)
+                && !(self.cloud_platform == super::CloudPlatform::Ubuntu && current == "ubuntu")
+            {
+                return Err(io::Error::other(format!("Cloud did not confirm {label}")));
+            }
+            self.cloud_platform = Default::default();
+            return Ok(self.finish_connecting());
+        }
         if let Some(err) = msg.get("error") {
             let is_config_err = msg["id"]
                 .as_u64()
@@ -503,6 +562,7 @@ impl Chat {
             let params = &msg["params"];
             match method {
                 "_devin_rust/reconnecting" => {
+                    self.platform_request = None;
                     let attempt = params["attempt"].as_u64().unwrap_or(1);
                     let delay = params["delaySecs"].as_u64().unwrap_or(1);
                     self.connected = false;

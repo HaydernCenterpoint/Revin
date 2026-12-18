@@ -126,6 +126,8 @@ pub struct Desktop {
     pub query: String,
     cursor: usize,
     filter: String,
+    pub settings_search: String,
+    pub cloud_platform: agent::CloudPlatform,
     server: Server,
     pub bot: bots::LocalBot,
     pub archived: bool,
@@ -191,6 +193,58 @@ fn paint_keycap_pill(ui: &Ui, r: Rect, label: &str) {
 
 impl App {
     pub fn desktop_settings(&mut self, ui: &mut Ui) {
+        let p = &mut self.prefs.desktop;
+        let mut changed = false;
+        section(ui, "General", |ui| {
+            if ui
+                .add(
+                    Slider::new(&mut p.zoom, 0.8..=1.65)
+                        .step_by(0.05)
+                        .text("Interface scale"),
+                )
+                .changed()
+            {
+                ui.ctx().set_zoom_factor(p.zoom);
+                changed = true;
+            }
+            ui.collapsing("Editor settings", |ui| {
+                changed |= ui
+                    .add(Slider::new(&mut p.editor_size, 10.0..=24.0).text("Editor font size"))
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut p.word_wrap, "Wrap long lines in the editor")
+                    .changed();
+            });
+            if ui.button("Reset session filters and layout").clicked() {
+                p.board = Default::default();
+                p.split_fraction = None;
+                self.search.clear();
+                changed = true;
+            }
+            changed |= ui
+                .checkbox(&mut p.animated_bg, "Animated theme background")
+                .changed();
+        });
+        section(ui, "Agents", |ui| {
+            changed |= ui
+                .checkbox(&mut p.hide_thoughts, "Hide reasoning in chat")
+                .changed();
+            changed |= ui
+                .checkbox(&mut p.queue, "Queue follow-ups while an agent is working")
+                .changed();
+        });
+        section(ui, "Instructions for new aicore connections", |ui| {
+            changed |= ui
+                .add(
+                    TextEdit::multiline(&mut p.instructions)
+                        .hint_text("Coding conventions and preferences")
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+        });
+        if changed {
+            self.save_prefs();
+        }
         let mut picked_theme = None;
         section(ui, "Theme", |ui| {
             ui.label(
@@ -287,54 +341,9 @@ impl App {
             self.set_theme(id);
         }
 
-        let p = &mut self.prefs.desktop;
-        let mut changed = false;
-        section(ui, "Appearance", |ui| {
-            if ui
-                .add(
-                    Slider::new(&mut p.zoom, 0.8..=1.65)
-                        .step_by(0.05)
-                        .text("Interface scale"),
-                )
-                .changed()
-            {
-                ui.ctx().set_zoom_factor(p.zoom);
-                changed = true;
-            }
-            changed |= ui
-                .add(Slider::new(&mut p.editor_size, 10.0..=24.0).text("Editor font size"))
-                .changed();
-            changed |= ui
-                .checkbox(&mut p.word_wrap, "Wrap long lines in the editor")
-                .changed();
-            if ui.button("Reset session filters and layout").clicked() {
-                p.board = Default::default();
-                p.split_fraction = None;
-                self.search.clear();
-                changed = true;
-            }
-            changed |= ui
-                .checkbox(&mut p.hide_thoughts, "Hide reasoning in chat")
-                .changed();
-            changed |= ui
-                .checkbox(&mut p.queue, "Queue follow-ups while an agent is working")
-                .changed();
-            changed |= ui
-                .checkbox(&mut p.animated_bg, "Animated theme background")
-                .changed();
-        });
-        section(ui, "Instructions for new aicore connections", |ui| {
-            changed |= ui
-                .add(
-                    TextEdit::multiline(&mut p.instructions)
-                        .hint_text("Coding conventions and preferences")
-                        .desired_width(f32::INFINITY),
-                )
-                .changed();
-        });
-        if changed {
-            self.save_prefs();
-        }
+    }
+
+    pub(super) fn keyboard_shortcuts(ui: &mut Ui) {
         section(ui, "Keyboard shortcuts", |ui| {
             Grid::new("shortcuts").spacing([24., 8.]).show(ui, |ui| {
                 for (key, label) in [
@@ -348,7 +357,7 @@ impl App {
                     ("Ctrl+,", "Desktop settings"),
                     ("Ctrl+Enter", "Send or queue a message"),
                     ("Ctrl+S", "Save file"),
-                    ("Ctrl+F", "Find in editor"),
+                    ("Ctrl+F", "Find in editor or settings"),
                     ("Ctrl+H", "Replace in editor"),
                 ] {
                     ui.monospace(key.replace("Ctrl+", platform::SHORTCUT));

@@ -27,6 +27,7 @@ impl ConfigChoice {
 pub struct Setting {
     pub current: String,
     pub choices: Vec<ConfigChoice>,
+    pub groups: std::collections::HashMap<String, String>,
 }
 
 impl Setting {
@@ -38,18 +39,23 @@ impl Setting {
             return;
         };
         // ACP allows both individual choices and named groups in the same list.
-        let choices: Vec<_> = items
-            .iter()
-            .flat_map(|item| {
-                item["options"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_else(|| std::slice::from_ref(item))
-            })
-            .filter_map(ConfigChoice::parse)
-            .collect();
+        let mut choices = Vec::new();
+        let mut groups = std::collections::HashMap::new();
+        for item in items {
+            if let Some(options) = item["options"].as_array() {
+                for choice in options.iter().filter_map(ConfigChoice::parse) {
+                    if let Some(name) = item["name"].as_str().filter(|name| !name.is_empty()) {
+                        groups.insert(choice.value.clone(), name.to_string());
+                    }
+                    choices.push(choice);
+                }
+            } else if let Some(choice) = ConfigChoice::parse(item) {
+                choices.push(choice);
+            }
+        }
         if !choices.is_empty() {
             self.choices = choices;
+            self.groups = groups;
         }
     }
 
@@ -78,6 +84,7 @@ impl Setting {
 
 #[derive(Default)]
 pub struct SessionConfig {
+    pub platform: Setting,
     pub mode: Setting,
     pub model: Setting,
     pub thought: Setting,
@@ -87,6 +94,7 @@ pub struct SessionConfig {
 impl SessionConfig {
     pub(super) fn setting_mut(&mut self, id: &str) -> Option<&mut Setting> {
         match id {
+            "platform" => Some(&mut self.platform),
             "mode" => Some(&mut self.mode),
             "model" => Some(&mut self.model),
             "thought_level" => Some(&mut self.thought),
@@ -99,7 +107,7 @@ impl SessionConfig {
         let Some(options) = options.as_array() else {
             return;
         };
-        for id in ["mode", "model", "thought_level", "speed"] {
+        for id in ["mode", "model", "thought_level", "speed", "platform"] {
             if let Some(option) = options.iter().rev().find(|option| option["id"] == id)
                 && let Some(setting) = self.setting_mut(id)
             {
@@ -120,7 +128,7 @@ mod tests {
         config.update(&json!([{
             "id":"model", "currentValue":"first", "options":[
                 {"value":"first"},
-                {"options":[{"name":"invalid"}, {"value":"second", "name":"Second",
+                {"name":"Previews", "options":[{"name":"invalid"}, {"value":"second", "name":"Second",
                     "description":"Grouped", "_meta":{"cognition.ai/icon":"star"}}]}
             ]
         }]));
@@ -133,9 +141,13 @@ mod tests {
         assert_eq!(config.model.choices.len(), 2);
         assert_eq!(config.model.choices[0].name, "first");
         let grouped = &config.model.choices[1];
+        assert_eq!(config.model.groups["second"], "Previews");
+        assert!(!config.model.groups.contains_key("first"));
         assert_eq!(grouped.name, "Second");
         assert_eq!(grouped.description, "Grouped");
         assert_eq!(grouped.icon, "star");
         assert_eq!(config.speed.current, "fast");
+        config.update(&json!([{"id":"model","options":[{"value":"second"}]}]));
+        assert!(config.model.groups.is_empty());
     }
 }

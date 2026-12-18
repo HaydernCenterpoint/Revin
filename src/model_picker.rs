@@ -929,6 +929,7 @@ pub enum HomeSendAction {
     StartBackground,
     SaveDraft,
     Target(SendTarget),
+    CloudSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1040,7 +1041,7 @@ pub fn send_split_button(
     (main_resp, more_resp)
 }
 
-fn paint_keycaps(ui: &Ui, right_x: f32, center_y: f32, keys: &[&str], fg: Color32) -> f32 {
+pub(super) fn paint_keycaps(ui: &Ui, right_x: f32, center_y: f32, keys: &[&str], fg: Color32) -> f32 {
     if keys.is_empty() {
         return 0.;
     }
@@ -1143,6 +1144,7 @@ pub fn show_home_send_menu(
     has_draft: bool,
     has_files: bool,
     target: SendTarget,
+    platform: &mut agent::CloudPlatform,
 ) -> Option<HomeSendAction> {
     let mut action = None;
     let empty_tip = (!has_draft).then_some("Type a prompt first");
@@ -1192,6 +1194,36 @@ pub fn show_home_send_menu(
         ] {
             if send_menu_row(ui, icon, label, &[], target == t, true, false, tip) {
                 action = Some(HomeSendAction::Target(t));
+                ui.close();
+            }
+        }
+        if target == SendTarget::Cloud {
+            use agent::CloudPlatform;
+            ui.separator();
+            section_header(ui, "Cloud machine");
+            ui.horizontal_wrapped(|ui| {
+                for choice in [
+                    CloudPlatform::Automatic,
+                    CloudPlatform::Ubuntu,
+                    CloudPlatform::MacOs,
+                    CloudPlatform::Windows,
+                ] {
+                    if ui.selectable_value(platform, choice, choice.label()).clicked() {
+                        ui.close();
+                    }
+                }
+            });
+            if send_menu_row(
+                ui,
+                snapicon::Icon::Settings,
+                "Cloud settings",
+                &[],
+                false,
+                true,
+                false,
+                None,
+            ) {
+                action = Some(HomeSendAction::CloudSettings);
                 ui.close();
             }
         }
@@ -1323,6 +1355,30 @@ pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Re
     };
     let width = width.min((right - mode.right() - gap).max(0.));
     rect(pos2(right - width, mode.top()), width, 26.)
+}
+
+pub fn cloud_button(ui: &mut Ui, r: Rect, id: &str, name: &str) -> Response {
+    let response = hit(ui, r, "chat_model").on_hover_text(name);
+    let mut left = r.left() + 6.;
+    if r.width() >= 26.
+        && let Some(brand) = identify(id, name, "")
+    {
+        brand.model.paint(ui, pos2(left + 7., r.center().y), 14.);
+        left += 19.;
+    }
+    centered_label(
+        ui,
+        pos2(left, r.center().y),
+        name,
+        FontId::proportional(13.),
+        if response.hovered() {
+            theme::fg()
+        } else {
+            theme::fg2()
+        },
+        (r.right() - left - 4.).max(0.),
+    );
+    response
 }
 
 pub fn button(ui: &mut Ui, rect: Rect, salt: &str, id: &str, name: &str) -> Response {
@@ -1989,6 +2045,7 @@ pub fn show_menu(
     anchor: &Response,
     state: &mut PickerState,
     models: &[ConfigChoice],
+    cloud_groups: Option<&std::collections::HashMap<String, String>>,
     catalog: &[ModelEntry],
     pinned_models: &[String],
     recent_models: &[String],
@@ -2152,6 +2209,23 @@ pub fn show_menu(
                             if custom || !state.query.trim().is_empty() || state.free_only {
                                 for g in visible {
                                     render_group_row(ui, g);
+                                }
+                                return;
+                            }
+
+                            // Cloud groups and their order come from the active agent.
+                            if let Some(groups) = cloud_groups.filter(|groups| !groups.is_empty()) {
+                                let mut previous = None;
+                                for model in visible {
+                                    let label = groups
+                                        .get(&model.variants[0].value)
+                                        .map(String::as_str)
+                                        .unwrap_or("Models");
+                                    if previous != Some(label) {
+                                        section_header(ui, label);
+                                        previous = Some(label);
+                                    }
+                                    render_group_row(ui, model);
                                 }
                                 return;
                             }

@@ -105,6 +105,9 @@ impl App {
         };
         match self.prepare_session(backend, None, title) {
             Ok((mut chat, transport)) => {
+                if chat.is_cloud() {
+                    chat.cloud_platform = self.desktop.cloud_platform;
+                }
                 // A voice-only connection has no startup prompt to carry the files.
                 if let Some(prompt) = prompt {
                     chat.inline_edit = self.chat.inline_edit.take();

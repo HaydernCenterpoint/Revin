@@ -301,7 +301,11 @@ impl App {
             )
             .clicked()
         {
-            self.open_settings(SettingsTab::Account);
+            self.open_settings(if theme::desktop() {
+                SettingsTab::Desktop
+            } else {
+                SettingsTab::Account
+            });
         }
         let (name, _) = self.user_identity();
         let avatar_y = r.bottom() - 24.;
