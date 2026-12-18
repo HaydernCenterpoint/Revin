@@ -884,7 +884,7 @@ fn overlay_intersects(ctx: &Context, viewport: Rect) -> bool {
     }
     ctx.memory(|m| {
         m.layer_ids().any(|layer| {
-            matches!(layer.order, Order::Foreground | Order::Middle)
+            layer.order == Order::Foreground
                 && m.area_rect(layer.id)
                     .is_some_and(|r| r.intersects(viewport))
         })
@@ -1317,6 +1317,8 @@ impl App {
         p.rect_filled(r, 0, theme::bg());
         let msg = if !self.ide.error.is_empty() {
             self.ide.error.as_str()
+        } else if cfg!(windows) && self.ide.host.is_running() {
+            "Close menu to return to RSCode"
         } else if cfg!(windows) {
             "Starting RSCode IDE engine..."
         } else {

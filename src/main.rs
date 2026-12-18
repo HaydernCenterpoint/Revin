@@ -188,7 +188,7 @@ fn segmented(
     ui.painter().rect_filled(
         rect(pos2(origin.x + 3. + x, origin.y + 3.), w, 24.),
         6,
-        Color32::from_gray(60),
+        theme::primary(),
     );
     let mut x = origin.x + 3.;
     let mut clicked = None;
@@ -205,8 +205,8 @@ fn segmented(
             r.center(),
             Align2::CENTER_CENTER,
             label,
-            font.clone(),
-            if i == active { theme::fg() } else { theme::fg2() },
+            if i == active { semi(13.) } else { font.clone() },
+            if i == active { theme::on_primary() } else { theme::fg2() },
         );
         if resp.clicked() {
             clicked = Some(i);
@@ -932,6 +932,14 @@ impl App {
 
         let y = bar.center().y;
         let p = ui.painter().clone();
+        let in_ide = self.view == View::Editor;
+        if in_ide {
+            p.rect_filled(bar, 0, theme::chrome());
+            p.line_segment(
+                [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
+                Stroke::new(1., theme::border_subtle()),
+            );
+        }
 
         // Caption buttons at the top right (minimize, maximize / restore, close) on Windows and Linux.
         // macOS keeps its native traffic lights at the top left, drawn over the title bar.
@@ -980,14 +988,6 @@ impl App {
         }
 
         // Sidebar toggle with the views menu chevron.
-        let in_ide = self.view == View::Editor;
-        if in_ide {
-            p.rect_filled(bar, 0, theme::chrome());
-            p.line_segment(
-                [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
-                Stroke::new(1., theme::border_subtle()),
-            );
-        }
         let sb = rect(
             pos2(bar.left() + if mac { 80. } else { 10. }, y - 14.),
             if in_ide { 28. } else { 54. },

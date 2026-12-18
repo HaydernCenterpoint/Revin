@@ -1822,8 +1822,21 @@ fn paint_detail_card(
             );
             paint_spectrum_bar(ui.painter(), bar_r);
 
+            // Smoothly animated markers gliding along the cost spectrum when hovering models.
+            let anim_cur = ui.ctx().animate_value_with_time(
+                Id::unique("model_cost_cur_pos"),
+                current_cost_pos,
+                0.24,
+            );
+            let anim_pos = ui.ctx().animate_value_with_time(
+                Id::unique("model_cost_ins_pos"),
+                pos,
+                0.24,
+            );
+            let glide = (anim_pos - pos).abs().min(1.);
+
             // Current model marker below the bar.
-            let cur_x = bar_r.left() + bar_r.width() * current_cost_pos;
+            let cur_x = bar_r.left() + bar_r.width() * anim_cur;
             ui.painter()
                 .circle_filled(pos2(cur_x, bar_r.center().y), 3.6, Color32::from_rgb(130, 235, 175));
             ui.painter().text(
@@ -1837,10 +1850,23 @@ fn paint_detail_card(
                 theme::sub(),
             );
 
-            // Inspected model bright white marker + label above the bar.
-            let ins_x = bar_r.left() + bar_r.width() * pos;
+            // Inspected model sliding marker with soft halo glow + gliding label above the bar.
+            let ins_x = bar_r.left() + bar_r.width() * anim_pos;
+            let dot_c = pos2(ins_x, bar_r.center().y);
+            if glide > 0.005 {
+                ui.painter().circle_filled(
+                    dot_c,
+                    7.5 + glide * 4.5,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, (70. + glide * 90.) as u8),
+                );
+            }
             ui.painter()
-                .circle_filled(pos2(ins_x, bar_r.center().y), 4.5, Color32::WHITE);
+                .circle_filled(dot_c, 4.8 + glide * 1.0, Color32::WHITE);
+            ui.painter().circle_stroke(
+                dot_c,
+                4.8 + glide * 1.0,
+                Stroke::new(1.1, Color32::from_black_alpha(if theme::is_light() { 70 } else { 40 })),
+            );
             let lbl_w = text_width(ui, &group.base_name, semi(11.5)).min(bar_area.width() - 8.);
             let lbl_x = ins_x.clamp(bar_area.left() + lbl_w * 0.5, bar_area.right() - lbl_w * 0.5);
             ui.painter().text(
@@ -1878,8 +1904,8 @@ fn paint_detail_card(
                             let val = if val.is_empty() { "—" } else { val };
                             let frame = if highlight {
                                 Frame::new()
-                                    .fill(theme::tint(9))
-                                    .stroke(Stroke::new(1., theme::tint(14)))
+                                    .fill(theme::surface_alt())
+                                    .stroke(Stroke::new(1., theme::border_subtle()))
                                     .corner_radius(7)
                                     .inner_margin(Margin::symmetric(8, 6))
                             } else {

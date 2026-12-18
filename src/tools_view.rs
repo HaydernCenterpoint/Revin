@@ -41,15 +41,48 @@ fn key_values(ui: &mut Ui, salt: &str, rows: &[(&str, String)]) {
 impl App {
     pub fn tools_screen(&mut self, ui: &mut Ui, area: Rect) {
         self.backdrop(ui, area);
-        let col_w = (area.width() - 64.).clamp(420., 860.);
-        let left = area.center().x - col_w / 2.;
-        let top = area.top() + 22.;
-        ui.painter().text(
-            pos2(left, top + 14.),
+        let col_w = (area.width() - 48.).clamp(560., 1020.);
+        let shell = Rect::from_min_max(
+            pos2(area.center().x - col_w / 2., area.top() + 18.),
+            pos2(area.center().x + col_w / 2., area.bottom() - 18.),
+        );
+        let hdr_h = 98.;
+        let hdr_r = rect(shell.min, shell.width(), hdr_h);
+        let p = ui.painter().clone();
+        let bg = theme::bg();
+        let ch = theme::chrome();
+        p.rect_filled(
+            shell,
+            14,
+            Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), if theme::is_light() { 236 } else { 228 }),
+        );
+        p.rect_filled(
+            hdr_r,
+            CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
+            Color32::from_rgba_unmultiplied(ch.r(), ch.g(), ch.b(), if theme::is_light() { 244 } else { 240 }),
+        );
+        p.line_segment(
+            [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
+            Stroke::new(1., theme::border_subtle()),
+        );
+        p.rect_stroke(shell, 14, Stroke::new(1., theme::border()), StrokeKind::Inside);
+
+        let left = shell.left() + 24.;
+        let top = shell.top() + 16.;
+        snapicon::paint(&p, pos2(left + 9., top + 13.), snapicon::Icon::Wrench, 15., theme::primary(), 0.);
+        p.text(
+            pos2(left + 26., top + 13.),
             Align2::LEFT_CENTER,
-            "Tools",
-            semi(20.),
+            "Tools & billing",
+            semi(18.),
             theme::fg(),
+        );
+        p.text(
+            pos2(left, top + 34.),
+            Align2::LEFT_CENTER,
+            "MCP servers, model catalog, rules, skills, and Devin Cloud usage",
+            FontId::proportional(12.5),
+            theme::sub(),
         );
 
         let labels: Vec<String> = TABS
@@ -64,11 +97,11 @@ impl App {
             })
             .collect();
         let active = TABS.iter().position(|t| *t == self.tools_tab).unwrap_or(0);
-        if let Some(i) = segmented(ui, pos2(left, top + 40.), &labels, active, "tools_tabs") {
+        if let Some(i) = segmented(ui, pos2(left, top + 48.), &labels, active, "tools_tabs") {
             self.tools_tab = TABS[i];
         }
 
-        let refresh_r = rect(pos2(left + col_w - 34., top), 34., 30.);
+        let refresh_r = rect(pos2(shell.right() - 24. - 34., top + 2.), 34., 30.);
         pill(ui, refresh_r);
         let refresh = hit(ui, refresh_r.shrink(2.), "tools_refresh")
             .on_hover_text("Refresh MCP servers, models, skills and billing");
@@ -88,7 +121,10 @@ impl App {
         // Switching tabs fades the new tab's content up into place.
         let tab_index = TABS.iter().position(|t| *t == self.tools_tab).unwrap_or(0);
         let t = motion::appear(ui.ctx(), ui.scope_id().with(("tools_tab", tab_index)), motion::OPEN);
-        let body_r = Rect::from_min_max(pos2(left, top + 86.), pos2(left + col_w, area.bottom() - 16.));
+        let body_r = Rect::from_min_max(
+            pos2(left, hdr_r.bottom() + 14.),
+            pos2(shell.right() - 24., shell.bottom() - 16.),
+        );
         let mut body = child(ui, body_r.translate(vec2(0., (1. - t) * 10.)), "tools_body");
         body.multiply_opacity(t);
         match self.tools_tab {
@@ -122,7 +158,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let color = if s.disabled {
-                            Color32::from_gray(110)
+                            theme::sub().gamma_multiply(0.6)
                         } else {
                             match s.status.as_str() {
                                 "connected" => theme::green(),
@@ -134,15 +170,14 @@ impl App {
                         let (dot, _) = ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 4., color);
                         ui.label(RichText::new(&s.id).font(semi(14.)).color(theme::fg()));
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {}",
-                                s.transport,
-                                if s.disabled { "disabled" } else { s.status.as_str() }
-                            ))
-                            .size(12.)
-                            .color(theme::sub()),
-                        );
+                        let badge = if s.disabled { "disabled" } else { s.status.as_str() };
+                        Frame::new()
+                            .fill(color.gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 }))
+                            .corner_radius(99)
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(format!("{} · {badge}", s.transport)).size(11.5).color(color));
+                            });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button(if s.disabled { "Enable" } else { "Disable" }).clicked() {
                                 toggle = Some((s.id.clone(), s.disabled));
@@ -160,7 +195,7 @@ impl App {
                             Label::new(
                                 RichText::new(&s.error)
                                     .size(12.)
-                                    .color(Color32::from_rgb(255, 150, 140)),
+                                    .color(theme::red()),
                             )
                             .wrap(),
                         );
@@ -327,7 +362,7 @@ impl App {
                         ui.painter().circle_filled(
                             dot.center(),
                             3.5,
-                            if p.active { theme::green() } else { Color32::from_gray(110) },
+                            if p.active { theme::green() } else { theme::sub().gamma_multiply(0.6) },
                         );
                         ui.label(RichText::new(&p.name).size(13.5).color(theme::fg()));
                         ui.label(RichText::new(format!("v{} · {}", p.version, p.state)).size(12.).color(theme::sub()));
@@ -394,6 +429,23 @@ impl App {
                 } else {
                     let b = &self.cloud.snap.billing;
                     let percent = |v: Option<i64>| v.map(|v| format!("{v}% left")).unwrap_or_default();
+                    if let Some(rem) = b.daily_quota_pct.or(b.weekly_quota_pct) {
+                        let used = (100 - rem).clamp(0, 100);
+                        let q_label = if b.daily_quota_pct.is_some() { "Daily quota" } else { "Weekly quota" };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(q_label).size(12.5).color(theme::sub()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{used}% used")).font(semi(12.5)).color(theme::fg()));
+                            });
+                        });
+                        let (bar_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
+                        ui.painter().rect_filled(bar_r, 3, theme::tint(if theme::is_light() { 22 } else { 18 }));
+                        let fill_w = bar_r.width() * (used as f32 / 100.);
+                        if fill_w > 0. {
+                            ui.painter().rect_filled(rect(bar_r.min, fill_w, 6.), 3, theme::primary());
+                        }
+                        ui.add_space(10.);
+                    }
                     key_values(
                         ui,
                         "billing_grid",
@@ -447,14 +499,29 @@ impl App {
                         );
                         ui.add_space(10.);
                         ui.horizontal(|ui| {
-                            if ui.button("Open usage in browser").clicked() {
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("Open usage in browser").color(theme::on_primary()))
+                                        .fill(theme::primary())
+                                        .corner_radius(7),
+                                )
+                                .clicked()
+                            {
                                 cloud::open_url("https://app.devin.ai/settings/usage");
                             }
                             if ui.button("Refresh").clicked() {
                                 self.auth = agent::Auth::check(self.ctx.clone(), false);
                                 self.cloud.refresh(self.ctx.clone());
                             }
-                            if ui.button("Sign out").clicked() {
+                            if ui
+                                .add(
+                                    Button::new(RichText::new("Sign out").color(theme::red()))
+                                        .fill(theme::red().gamma_multiply(0.12))
+                                        .stroke(Stroke::new(1., theme::red().gamma_multiply(0.35)))
+                                        .corner_radius(7),
+                                )
+                                .clicked()
+                            {
                                 self.auth = agent::Auth::logout(self.ctx.clone());
                                 self.notice = "Signed out of Devin.".into();
                             }

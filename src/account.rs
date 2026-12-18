@@ -211,7 +211,7 @@ impl App {
         let (name, email) = self.user_identity();
         let b = self.cloud.snap.billing.clone();
         let mut action = None;
-        motion::menu(anchor, 300., |ui| {
+        let show_menu = |ui: &mut Ui| {
             ui.set_min_width(300.);
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
             avatar(
@@ -292,7 +292,12 @@ impl App {
             if menu_row(ui, "Log out") {
                 action = Some(AccountAction::LogOut);
             }
-        });
+        };
+        if anchor.rect.center().x > anchor.ctx.content_rect().center().x {
+            motion::menu_end(anchor, 300., show_menu);
+        } else {
+            motion::menu(anchor, 300., show_menu);
+        }
         match action {
             Some(AccountAction::ManageUsage) => self.open_tools(tools_view::ToolsTab::Account),
             Some(AccountAction::OrgSettings) => self.open_settings(SettingsTab::Organization),

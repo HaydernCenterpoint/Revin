@@ -173,9 +173,9 @@ fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
 
 fn diff_color(line: &str) -> Color32 {
     if line.starts_with('+') && !line.starts_with("+++") {
-        Color32::from_rgb(100, 214, 140)
+        theme::green()
     } else if line.starts_with('-') && !line.starts_with("---") {
-        Color32::from_rgb(240, 120, 115)
+        theme::red()
     } else {
         theme::fg2()
     }
@@ -482,6 +482,13 @@ impl App {
 
     fn chat_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = ui.painter().clone();
+        let rule_y = area.top() + 58.;
+        let ch = theme::chrome();
+        p.rect_filled(
+            Rect::from_min_max(area.min, pos2(area.right(), rule_y)),
+            0,
+            Color32::from_rgba_unmultiplied(ch.r(), ch.g(), ch.b(), if theme::is_light() { 232 } else { 210 }),
+        );
         let x = area.left() + 24.;
         let title_y = area.top() + 22.;
         let title_text = if self.chat.title.is_empty() {
@@ -695,21 +702,25 @@ impl App {
             title_max + title_x - x,
         );
 
-        let rule_y = area.top() + 58.;
         p.line_segment(
             [pos2(area.left(), rule_y), pos2(area.right(), rule_y)],
-            Stroke::new(1., theme::tint(10)),
+            Stroke::new(1., theme::border_subtle()),
         );
         rule_y
     }
 
     fn plan_card(&self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 10, theme::tint(7));
+        let s = theme::surface();
+        p.rect_filled(
+            r,
+            12,
+            Color32::from_rgba_unmultiplied(s.r(), s.g(), s.b(), if theme::is_light() { 244 } else { 228 }),
+        );
         p.rect_stroke(
             r,
-            10,
-            Stroke::new(1., theme::tint(16)),
+            12,
+            Stroke::new(1., theme::border()),
             StrokeKind::Inside,
         );
         let done = self
@@ -722,16 +733,24 @@ impl App {
             pos2(r.left() + 14., r.top() + 16.),
             Align2::LEFT_CENTER,
             "Plan",
-            semi(12.5),
-            theme::fg2(),
+            semi(13.),
+            theme::fg(),
         );
         p.text(
             pos2(r.right() - 14., r.top() + 16.),
             Align2::RIGHT_CENTER,
             format!("{done}/{}", self.chat.plan.len()),
-            FontId::proportional(12.),
-            theme::sub(),
+            semi(12.),
+            theme::primary(),
         );
+        if !self.chat.plan.is_empty() {
+            let bar = rect(pos2(r.left() + 14., r.top() + 26.), r.width() - 28., 3.);
+            p.rect_filled(bar, 1.5, theme::tint(if theme::is_light() { 20 } else { 16 }));
+            let frac = done as f32 / self.chat.plan.len() as f32;
+            if frac > 0. {
+                p.rect_filled(rect(bar.min, bar.width() * frac, 3.), 1.5, theme::primary());
+            }
+        }
         let mut steps = child(
             ui,
             Rect::from_min_max(
@@ -832,9 +851,17 @@ impl Chat {
                     match item {
                         ChatItem::User(body) => {
                             ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                                let (fill, stroke) = if theme::is_light() {
+                                    (
+                                        theme::primary().gamma_multiply(0.11),
+                                        Stroke::new(1., theme::primary().gamma_multiply(0.24)),
+                                    )
+                                } else {
+                                    (theme::surface_alt(), Stroke::new(1., theme::border()))
+                                };
                                 Frame::new()
-                                    .fill(theme::surface_alt())
-                                    .stroke(Stroke::new(1., theme::border_subtle()))
+                                    .fill(fill)
+                                    .stroke(stroke)
                                     .corner_radius(14)
                                     .inner_margin(Margin::symmetric(14, 10))
                                     .show(ui, |ui| {
@@ -907,8 +934,9 @@ impl Chat {
                                     motion::OPEN,
                                 ));
                                 Frame::new()
-                                    .fill(theme::tint(5))
-                                    .corner_radius(8)
+                                    .fill(theme::surface())
+                                    .stroke(Stroke::new(1., theme::border_subtle()))
+                                    .corner_radius(10)
                                     .inner_margin(Margin::symmetric(12, 10))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -1005,11 +1033,12 @@ impl Chat {
                             ui.add_space(4.);
                         }
                         ChatItem::Notice(msg) => {
+                            let err_col = theme::red();
                             Frame::new()
-                                .fill(Color32::from_rgba_unmultiplied(240, 90, 80, 26))
+                                .fill(err_col.gamma_multiply(if theme::is_light() { 0.11 } else { 0.16 }))
                                 .stroke(Stroke::new(
                                     1.,
-                                    Color32::from_rgba_unmultiplied(240, 90, 80, 60),
+                                    err_col.gamma_multiply(0.35),
                                 ))
                                 .corner_radius(8)
                                 .inner_margin(Margin::symmetric(12, 8))
@@ -1019,7 +1048,7 @@ impl Chat {
                                         Label::new(
                                             RichText::new(msg.as_str())
                                                 .size(13.)
-                                                .color(Color32::from_rgb(255, 160, 150)),
+                                                .color(err_col),
                                         )
                                         .wrap(),
                                     );
@@ -1776,7 +1805,7 @@ impl App {
                 if listening {
                     theme::primary()
                 } else {
-                    Color32::from_gray(110)
+                    theme::sub().gamma_multiply(0.5)
                 },
             );
         }
