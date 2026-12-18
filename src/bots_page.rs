@@ -5,9 +5,109 @@ use bots::LocalBot;
 use snapicon::Icon;
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedBotMessage {
+    pub role: String,
+    pub text: String,
+}
+
+pub fn is_internal_bot_prompt(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.contains("<onboarding_welcome>")
+        || trimmed.starts_with("The user just opened their first conversation with you.")
+}
+
+fn safe_bot_cache_id(bot_id: &str) -> String {
+    bot_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect()
+}
+
+fn bot_cache_path(bot_id: &str) -> Option<PathBuf> {
+    let safe = safe_bot_cache_id(bot_id);
+    if safe.is_empty() {
+        return None;
+    }
+    Some(
+        platform::data_dir()
+            .join("DevinRust")
+            .join("bot-chats")
+            .join(format!("{safe}.json")),
+    )
+}
+
+fn load_cached_bot_messages_from(path: &Path) -> Vec<CachedBotMessage> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<CachedBotMessage>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_cached_bot_messages_to(path: &Path, items: &[ChatItem]) {
+    let msgs: Vec<CachedBotMessage> = items
+        .iter()
+        .filter_map(|item| match item {
+            ChatItem::User(t) if !t.trim().is_empty() && !is_internal_bot_prompt(t) => {
+                Some(CachedBotMessage {
+                    role: "user".into(),
+                    text: t.clone(),
+                })
+            }
+            ChatItem::Assistant(t) if !t.trim().is_empty() => Some(CachedBotMessage {
+                role: "assistant".into(),
+                text: t.clone(),
+            }),
+            ChatItem::Notice(t) if !t.trim().is_empty() => Some(CachedBotMessage {
+                role: "notice".into(),
+                text: t.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if msgs.is_empty() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec(&msgs) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, &json).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn cached_to_chat_items(msgs: &[CachedBotMessage]) -> Vec<ChatItem> {
+    msgs.iter()
+        .map(|m| match m.role.as_str() {
+            "user" => ChatItem::User(m.text.clone()),
+            "notice" => ChatItem::Notice(m.text.clone()),
+            _ => ChatItem::Assistant(m.text.clone()),
+        })
+        .collect()
+}
+
+fn paint_top_fade(painter: &Painter, r: Rect, bg: Color32) {
+    let top = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 245);
+    let bot = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+    let mut mesh = Mesh::default();
+    mesh.vertices = vec![
+        epaint::Vertex { pos: r.left_top(), uv: epaint::WHITE_UV, color: top },
+        epaint::Vertex { pos: r.right_top(), uv: epaint::WHITE_UV, color: top },
+        epaint::Vertex { pos: r.right_bottom(), uv: epaint::WHITE_UV, color: bot },
+        epaint::Vertex { pos: r.left_bottom(), uv: epaint::WHITE_UV, color: bot },
+    ];
+    mesh.indices = vec![0, 1, 2, 0, 2, 3];
+    painter.add(Shape::mesh(mesh));
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ActiveBot {
@@ -65,6 +165,10 @@ pub struct BotsPageState {
     pub scroll_to_bottom: bool,
     pub auto_selected_once: bool,
     pub ready_session_to_open: Option<(String, String)>,
+    pub cached_bot_id: String,
+    pub cached_messages: Vec<ChatItem>,
+    pub last_saved_sig: (String, usize, usize),
+    pub width_cache: HashMap<(usize, usize, i32), f32>,
 }
 
 impl BotsPageState {
@@ -112,6 +216,10 @@ impl Default for BotsPageState {
             scroll_to_bottom: true,
             auto_selected_once: false,
             ready_session_to_open: None,
+            cached_bot_id: String::new(),
+            cached_messages: Vec::new(),
+            last_saved_sig: (String::new(), 0, 0),
+            width_cache: HashMap::new(),
         }
     }
 }
@@ -232,6 +340,16 @@ impl BotsPageState {
                     match result {
                         Ok(detail) => {
                             self.detail_errors.remove(&bot_id);
+                            if !detail.devin_id.is_empty()
+                                && let Some(bot) = cloud.snap.bots.iter_mut().find(|b| b.id == bot_id)
+                                && bot.devin_id.is_empty()
+                            {
+                                bot.devin_id = detail.devin_id.clone();
+                                if matches!(&self.active, Some(ActiveBot::Cloud(id)) if id == &bot_id) {
+                                    self.ready_session_to_open =
+                                        Some((bot_id.clone(), detail.devin_id.clone()));
+                                }
+                            }
                             if matches!(&self.active, Some(ActiveBot::Cloud(id)) if id == &bot_id) {
                                 self.settings_name_buf = detail.name.clone();
                                 self.settings_budget_buf = detail
@@ -748,6 +866,43 @@ impl App {
     pub fn poll_bots_page(&mut self) {
         let ctx = self.ctx.clone();
         self.bots_page.poll(&ctx, &mut self.cloud, &mut self.notice);
+        if self.view == View::Bots && self.chat.connected && !self.chat.items.is_empty() {
+            let matched_bot = match &self.bots_page.active {
+                Some(ActiveBot::Cloud(id)) => self
+                    .cloud
+                    .snap
+                    .bots
+                    .iter()
+                    .find(|b| &b.id == id && !b.devin_id.is_empty() && self.chat.id.as_deref() == Some(b.devin_id.as_str()))
+                    .map(|b| b.id.clone()),
+                Some(ActiveBot::Local(id)) if self.chat.id.as_deref() == Some(id.as_str()) => {
+                    Some(id.clone())
+                }
+                None => None,
+                _ => None,
+            };
+            if let Some(bot_id) = matched_bot {
+                let last_len = self
+                    .chat
+                    .items
+                    .last()
+                    .map(|it| match it {
+                        ChatItem::User(s) | ChatItem::Assistant(s) | ChatItem::Notice(s) => s.len(),
+                        ChatItem::Thought { text, .. } => text.len(),
+                        ChatItem::Tool(t) => t.output.len() + t.title.len(),
+                    })
+                    .unwrap_or(0);
+                let sig = (bot_id.clone(), self.chat.items.len(), last_len);
+                if sig != self.bots_page.last_saved_sig {
+                    self.bots_page.last_saved_sig = sig;
+                    if let Some(path) = bot_cache_path(&bot_id) {
+                        save_cached_bot_messages_to(&path, &self.chat.items);
+                    }
+                    self.bots_page.cached_bot_id = bot_id;
+                    self.bots_page.cached_messages = self.chat.items.clone();
+                }
+            }
+        }
         let Some((bot_id, devin_id)) = self.bots_page.ready_session_to_open.take() else {
             return;
         };
@@ -801,6 +956,13 @@ impl App {
             return;
         };
         self.bots_page.active = Some(ActiveBot::Cloud(bot.id.clone()));
+        self.bots_page.width_cache.clear();
+        if self.bots_page.cached_bot_id != bot.id {
+            self.bots_page.cached_bot_id = bot.id.clone();
+            self.bots_page.cached_messages = bot_cache_path(&bot.id)
+                .map(|p| cached_to_chat_items(&load_cached_bot_messages_from(&p)))
+                .unwrap_or_default();
+        }
         self.bots_page.selected_memory_path.clear();
         self.bots_page.request_detail(&self.ctx.clone(), &bot);
         if !bot.avatar_url.is_empty() {
@@ -833,6 +995,13 @@ impl App {
 
     pub fn select_local_bot(&mut self, bot: LocalBot) {
         self.bots_page.active = Some(ActiveBot::Local(bot.id.clone()));
+        self.bots_page.width_cache.clear();
+        if self.bots_page.cached_bot_id != bot.id {
+            self.bots_page.cached_bot_id = bot.id.clone();
+            self.bots_page.cached_messages = bot_cache_path(&bot.id)
+                .map(|p| cached_to_chat_items(&load_cached_bot_messages_from(&p)))
+                .unwrap_or_default();
+        }
         self.open_bot_in_view(bot, true);
     }
 
@@ -1279,13 +1448,30 @@ impl App {
             }
             _ => None,
         });
+        let active_id = match &self.bots_page.active {
+            Some(ActiveBot::Cloud(id)) | Some(ActiveBot::Local(id)) => id.as_str(),
+            None => "",
+        };
+        let use_cache = !self.chat.connected
+            && self.bots_page.cached_bot_id == active_id
+            && !self.bots_page.cached_messages.is_empty();
+        let display_items: Vec<ChatItem> = if use_cache {
+            self.bots_page.cached_messages.clone()
+        } else {
+            self.chat.items.clone()
+        };
+        if self.bots_page.width_cache.len() > 2048 {
+            self.bots_page.width_cache.clear();
+        }
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .stick_to_bottom(self.bots_page.scroll_to_bottom)
             .show(&mut transcript_ui, |ui| {
+                ui.set_width(col_w);
+                ui.set_max_width(col_w);
                 ui.add_space(82.);
 
-                if self.chat.items.is_empty() {
+                if display_items.is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(46.);
                         let msg = if !self.chat.connected && self.chatting {
@@ -1298,29 +1484,38 @@ impl App {
                 }
 
                 let mut last_speaker: Option<u8> = None;
-                for index in 0..self.chat.items.len() {
-                    let item = self.chat.items[index].clone();
+                for (index, item) in display_items.into_iter().enumerate() {
                     match item {
                         ChatItem::User(body) => {
-                            if body.trim().is_empty() {
+                            if body.trim().is_empty()
+                                || (!show_activity && is_internal_bot_prompt(&body))
+                            {
                                 continue;
                             }
                             if last_speaker == Some(2) {
                                 ui.add_space(8.);
                             }
                             let max_w = (col_w * 0.66).max(120.);
-                            let content_w = measure_markdown_width(ui, &body, max_w);
+                            let key = (index, body.len(), max_w.round() as i32);
+                            let content_w = *self
+                                .bots_page
+                                .width_cache
+                                .entry(key)
+                                .or_insert_with(|| measure_markdown_width(ui, &body, max_w));
                             let outer_w = content_w + 28.;
-                            ui.horizontal(|ui| {
-                                let lead = (ui.available_width() - outer_w - 8.).max(0.);
+                            ui.horizontal_top(|ui| {
+                                let lead = (col_w - outer_w - 10.).max(0.);
                                 ui.add_space(lead);
                                 Frame::new()
                                     .fill(accent)
                                     .corner_radius(18)
                                     .inner_margin(Margin::symmetric(14, 9))
                                     .show(ui, |ui| {
-                                        ui.set_width(content_w);
-                                        render_bubble_markdown(ui, &body, Color32::WHITE);
+                                        ui.vertical(|ui| {
+                                            ui.set_width(content_w);
+                                            ui.set_max_width(content_w);
+                                            render_bubble_markdown(ui, &body, Color32::WHITE);
+                                        });
                                     });
                             });
                             ui.add_space(8.);
@@ -1336,7 +1531,12 @@ impl App {
                             let show_name = last_speaker != Some(2);
                             let row_left = ui.cursor().left();
                             let max_w = (col_w - 48.).min(col_w * 0.72).max(160.);
-                            let content_w = measure_markdown_width(ui, &body, max_w);
+                            let key = (index, body.len(), max_w.round() as i32);
+                            let content_w = *self
+                                .bots_page
+                                .width_cache
+                                .entry(key)
+                                .or_insert_with(|| measure_markdown_width(ui, &body, max_w));
                             let mut bubble_rect = Rect::NOTHING;
                             ui.horizontal_top(|ui| {
                                 ui.add_space(34.);
@@ -1351,8 +1551,11 @@ impl App {
                                         .corner_radius(16)
                                         .inner_margin(Margin::symmetric(14, 10))
                                         .show(ui, |ui| {
-                                            ui.set_width(content_w);
-                                            render_bubble_markdown(ui, &body, theme::fg());
+                                            ui.vertical(|ui| {
+                                                ui.set_width(content_w);
+                                                ui.set_max_width(content_w);
+                                                render_bubble_markdown(ui, &body, theme::fg());
+                                            });
                                         });
                                     bubble_rect = resp.response.rect;
                                 });
@@ -1474,17 +1677,11 @@ impl App {
             });
 
         // Floating top-center bot avatar badge with subtle fade scrim over scrolled messages.
-        let bg = theme::bg();
-        for step in 0..8 {
-            let band_y = transcript_r.top() + step as f32 * 9.;
-            let alpha = ((1. - step as f32 / 8.).powf(1.5) * 235.) as u8;
-            let band = rect(pos2(area.left(), band_y), area.width(), 9.5);
-            ui.painter().rect_filled(
-                band,
-                0,
-                Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha),
-            );
-        }
+        paint_top_fade(
+            ui.painter(),
+            rect(pos2(area.left(), area.top()), area.width(), 78.),
+            theme::bg(),
+        );
         let header_cx = col_r.center().x;
         let av_center = pos2(header_cx, area.top() + 34.);
         paint_avatar(ui, avatar_state.as_ref(), av_center, 22., &bot_name, accent);
@@ -1504,6 +1701,15 @@ impl App {
             semi(11.5),
             theme::fg(),
         );
+        if use_cache && self.chatting {
+            ui.painter().text(
+                pos2(header_cx, name_pill.bottom() + 9.),
+                Align2::CENTER_CENTER,
+                "Syncing latest...",
+                FontId::proportional(10.5),
+                theme::sub(),
+            );
+        }
 
         let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
         let lh_label = "Local Hands";
@@ -2321,5 +2527,31 @@ mod tests {
             );
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn filters_internal_onboarding_prompt_and_caches_clean_dm_messages() {
+        let onboarding = "The user just opened their first conversation with you.\n\n<onboarding_welcome>\nHi, I'm Vera.\n</onboarding_welcome>";
+        assert!(is_internal_bot_prompt(onboarding));
+        assert!(!is_internal_bot_prompt("hi"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bot-1.json");
+        let items = vec![
+            ChatItem::User(onboarding.into()),
+            ChatItem::Assistant("Hi, I'm Vera.".into()),
+            ChatItem::Thought {
+                text: "internal".into(),
+                expanded: false,
+            },
+            ChatItem::User("hi".into()),
+            ChatItem::Assistant("Hey!".into()),
+        ];
+        save_cached_bot_messages_to(&path, &items);
+        let loaded = cached_to_chat_items(&load_cached_bot_messages_from(&path));
+        assert_eq!(loaded.len(), 3);
+        assert!(matches!(&loaded[0], ChatItem::Assistant(s) if s == "Hi, I'm Vera."));
+        assert!(matches!(&loaded[1], ChatItem::User(s) if s == "hi"));
+        assert!(matches!(&loaded[2], ChatItem::Assistant(s) if s == "Hey!"));
     }
 }
