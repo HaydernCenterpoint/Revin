@@ -108,6 +108,7 @@ enum HubReq {
 
 pub struct Hub {
     transport: Option<Transport>,
+    legacy_cli: bool,
     next_id: u64,
     pending: HashMap<u64, HubReq>,
     cwd: PathBuf,
@@ -131,6 +132,7 @@ impl Default for Hub {
     fn default() -> Self {
         Self {
             transport: None,
+            legacy_cli: false,
             next_id: 1,
             pending: HashMap::new(),
             cwd: PathBuf::new(),
@@ -190,13 +192,24 @@ impl Default for Hub {
 }
 
 impl Hub {
+    fn command(&self) -> std::process::Command {
+        let mut cmd = devin_cmd();
+        cmd.arg("acp").current_dir(&self.cwd);
+        // The persistent index needs ACP metadata, but a normal agent also
+        // starts every configured MCP server before the first chat.
+        if !self.legacy_cli {
+            cmd.args(["--agent-type", "lister", "--process-model", "in-process"]);
+        }
+        cmd
+    }
+
     pub fn start(&mut self, ctx: Context, cwd: &Path) {
         self.cwd = cwd.to_path_buf();
         self.ready = false;
         self.loading = true;
         self.pending.clear();
         self.next_id = 1;
-        match Transport::spawn(ctx, cwd, None, false) {
+        match Transport::pipe(ctx, self.command(), false) {
             Ok(t) => {
                 let id = self.alloc(HubReq::Init);
                 t.send(init_request(id));
@@ -308,7 +321,7 @@ impl Hub {
         });
     }
 
-    pub fn poll(&mut self) -> Option<String> {
+    pub fn poll(&mut self, ctx: &Context) -> Option<String> {
         let mut toast = None;
         if let Some(rx) = &self.mcp_toggle_rx
             && let Ok(res) = rx.try_recv()
@@ -335,6 +348,20 @@ impl Hub {
             match ev {
                 Ok(msg) => self.handle_msg(msg),
                 Err(e) => {
+                    // Older CLIs reject the lister arguments before initialize.
+                    // Never replay requests after an established connection fails.
+                    if !self.ready
+                        && !self.legacy_cli
+                        && self
+                            .transport
+                            .as_mut()
+                            .is_some_and(Transport::rejected_arguments)
+                    {
+                        self.legacy_cli = true;
+                        let cwd = self.cwd.clone();
+                        self.start(ctx.clone(), &cwd);
+                        break;
+                    }
                     self.ready = false;
                     self.loading = false;
                     self.transport = None;
@@ -480,14 +507,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hub_lists_sessions_and_extensions_without_warming_tools() {
+        let mut hub = Hub::default();
+        assert!(hub.command().get_args().eq([
+            "acp",
+            "--agent-type",
+            "lister",
+            "--process-model",
+            "in-process",
+        ]));
+        let (transport, _, requests) = Transport::simulated();
+        hub.transport = Some(transport);
+        let id = hub.alloc(HubReq::Init);
+        hub.handle_msg(json!({"id":id, "result":{}}));
+        let methods: Vec<_> = requests
+            .try_iter()
+            .map(|msg| msg["method"].clone())
+            .collect();
+        assert!(methods.contains(&json!("session/list")));
+        assert!(methods.contains(&json!("_cognition.ai/mcp/listServers")));
+        assert!(methods.contains(&json!("_cognition.ai/plugins/list")));
+        hub.legacy_cli = true;
+        assert!(hub.command().get_args().eq(["acp"]));
+    }
+
+    #[test]
     #[ignore = "requires installed Windows Devin binary"]
     fn installed_devin_hub_syncs_real_sessions() {
         let mut hub = Hub::default();
         let cwd = std::env::current_dir().unwrap();
-        hub.start(Context::default(), &cwd);
+        let ctx = Context::default();
+        hub.start(ctx.clone(), &cwd);
         let deadline = Instant::now() + std::time::Duration::from_secs(12);
         while Instant::now() < deadline {
-            hub.poll();
+            hub.poll(&ctx);
             if hub.ready && !hub.loading && !hub.config.mode.choices.is_empty() {
                 break;
             }

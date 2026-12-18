@@ -1,4 +1,4 @@
-use super::devin_cmd;
+use super::{ConfigChoice, config::Setting, devin_cmd};
 use eframe::egui::Context;
 use std::{
     sync::mpsc::{self, Receiver},
@@ -181,13 +181,56 @@ impl ModelCatalog {
         });
     }
 
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self, model: &mut Setting) {
         if let Some(rx) = &self.rx
             && let Ok(models) = rx.try_recv()
         {
+            // Some lister versions return modes but omit model choices.
+            // Prefer the grouped ACP options whenever they are available.
+            if !model.has_acp_choices && !models.is_empty() {
+                model.choices = models
+                    .iter()
+                    .map(|entry| ConfigChoice {
+                        value: entry.id.clone(),
+                        name: entry.name.clone(),
+                        description: entry.pricing.clone(),
+                        icon: String::new(),
+                    })
+                    .collect();
+            }
             self.models = models;
             self.loading = false;
             self.rx = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::config::SessionConfig;
+
+    #[test]
+    fn catalog_refreshes_lister_choices_until_acp_supplies_them() {
+        let mut config = SessionConfig::default();
+        let mut catalog = ModelCatalog::default();
+        let mut refresh = |config: &mut SessionConfig, id: &str| {
+            let (tx, rx) = mpsc::channel();
+            catalog.rx = Some(rx);
+            tx.send(parse_models_list(&format!("Family\n  {id} Model [free]")))
+                .unwrap();
+            catalog.poll(&mut config.model);
+        };
+        refresh(&mut config, "initial");
+        assert!(config.model.offers("initial"));
+        refresh(&mut config, "updated");
+        assert!(config.model.offers("updated"));
+        assert!(!config.model.offers("initial"));
+        config.update(&serde_json::json!([{
+            "id": "model", "options": [{"value": "acp"}]
+        }]));
+        refresh(&mut config, "catalog");
+        assert!(config.model.offers("acp"));
+        assert!(!config.model.offers("catalog"));
     }
 }

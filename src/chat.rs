@@ -288,7 +288,7 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(toast) = self.hub.poll() {
+        if let Some(toast) = self.hub.poll(&self.ctx) {
             self.notice = toast;
         }
         if let Some(ev) = self.cloud.poll() {
@@ -310,7 +310,7 @@ impl App {
                 cloud::CloudEvent::Snapshot(_) => {}
             }
         }
-        self.catalog.poll();
+        self.catalog.poll(&mut self.hub.config.model);
         self.model_probe.poll();
         self.git.poll();
         if self.github.poll() && self.prefs.desktop.celebration_effects {

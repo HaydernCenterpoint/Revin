@@ -41,7 +41,14 @@ impl Transport {
     }
 
     pub fn start(ctx: Context, folder: &Path, model: Option<&str>) -> io::Result<Self> {
-        Self::spawn(ctx, folder, model, true)
+        let mut cmd = devin_cmd();
+        cmd.arg("acp").current_dir(folder);
+        if let Some(m) = model
+            && !m.trim().is_empty()
+        {
+            cmd.args(["--model", m.trim()]);
+        }
+        Self::pipe(ctx, cmd, true)
     }
 
     pub fn connect_cloud(ctx: Context, org_hint: String) -> Self {
@@ -253,21 +260,11 @@ impl Transport {
         transport
     }
 
-    pub(super) fn spawn(
-        ctx: Context,
-        folder: &Path,
-        model: Option<&str>,
-        auto_init: bool,
-    ) -> io::Result<Self> {
-        let mut cmd = devin_cmd();
-        cmd.arg("acp");
-        if let Some(m) = model
-            && !m.trim().is_empty()
-        {
-            cmd.args(["--model", m.trim()]);
-        }
-        cmd.current_dir(folder);
-        Self::pipe(ctx, cmd, auto_init)
+    pub(super) fn rejected_arguments(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten())
+            .is_some_and(|status| status.code() == Some(2))
     }
 
     pub fn analysis(
@@ -291,7 +288,7 @@ impl Transport {
         Self::pipe(ctx, cmd, true)
     }
 
-    fn pipe(ctx: Context, mut cmd: Command, auto_init: bool) -> io::Result<Self> {
+    pub(super) fn pipe(ctx: Context, mut cmd: Command, auto_init: bool) -> io::Result<Self> {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
