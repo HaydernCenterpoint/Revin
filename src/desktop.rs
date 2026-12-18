@@ -476,44 +476,31 @@ impl App {
     }
 
     pub fn desktop_settings(&mut self, ui: &mut Ui) {
-        if theme::desktop() {
-            self.app_controls(ui);
-        }
+        self.app_controls(ui);
         let p = &mut self.prefs.desktop;
         let mut changed = false;
-        section(
-            ui,
-            if theme::desktop() {
-                "Appearance"
-            } else {
-                "General"
-            },
-            |ui| {
-                if ui
-                    .add(
-                        Slider::new(&mut p.zoom, 0.8..=1.65)
-                            .step_by(0.05)
-                            .text("Interface scale"),
-                    )
-                    .changed()
-                {
-                    ui.ctx().set_zoom_factor(p.zoom);
-                    changed = true;
-                }
-                if !theme::desktop() && ui.button("Editor settings").clicked() {
-                    self.desktop.editor_settings = true;
-                }
-                if ui.button("Reset session filters and layout").clicked() {
-                    p.board = Default::default();
-                    p.split_fraction = None;
-                    self.search.clear();
-                    changed = true;
-                }
-                changed |= ui
-                    .checkbox(&mut p.animated_bg, "Animated theme background")
-                    .changed();
-            },
-        );
+        section(ui, "Appearance", |ui| {
+            if ui
+                .add(
+                    Slider::new(&mut p.zoom, 0.8..=1.65)
+                        .step_by(0.05)
+                        .text("Interface scale"),
+                )
+                .changed()
+            {
+                ui.ctx().set_zoom_factor(p.zoom);
+                changed = true;
+            }
+            if ui.button("Reset session filters and layout").clicked() {
+                p.board = Default::default();
+                p.split_fraction = None;
+                self.search.clear();
+                changed = true;
+            }
+            changed |= ui
+                .checkbox(&mut p.animated_bg, "Animated theme background")
+                .changed();
+        });
         section(ui, "Chat", |ui| {
             changed |= ui
                 .checkbox(&mut p.hide_thoughts, "Hide reasoning in chat")
