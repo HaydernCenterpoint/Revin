@@ -990,7 +990,9 @@ impl App {
                 (View::Bots, "Bots"),
                 (View::Tools, "Tools & billing"),
             ] {
-                if ui.selectable_label(self.view == view, label).clicked() {
+                let selected = self.view == view
+                    && (view != View::Editor || self.ide.engine == ide::IdeEngine::RsCode);
+                if ui.selectable_label(selected, label).clicked() {
                     action = Some(Some(view));
                 }
             }
@@ -1004,7 +1006,14 @@ impl App {
             if ui.button("Command palette").clicked() {
                 self.open_command_palette();
             }
-            if ui.button("Bots").clicked() {
+            let native = self.view == View::Editor && self.ide.engine == ide::IdeEngine::BuiltIn;
+            if ui
+                .selectable_label(native, "Built-in Rust editor")
+                .clicked()
+            {
+                self.open_editor_mode(ide::IdeEngine::BuiltIn);
+            }
+            if ui.button("Bots sidebar").clicked() {
                 self.show_panel(rail::SidePanel::Bots);
             }
             if ui.button("MCP servers and tools").clicked() {
@@ -1034,6 +1043,7 @@ impl App {
         });
         match action {
             Some(Some(View::Bots)) => self.open_bots_page(),
+            Some(Some(View::Editor)) => self.open_editor_mode(ide::IdeEngine::RsCode),
             Some(Some(view)) => self.goto_view(view),
             Some(None) => self.pick_folder(),
             None => {}
@@ -1118,39 +1128,30 @@ impl App {
             return;
         }
 
-        // Sidebar toggle with the views menu chevron.
-        let sb = rect(
-            pos2(bar.left() + if mac { 80. } else { 10. }, y - 14.),
-            if in_ide { 28. } else { 54. },
-            28.,
-        );
-        let panel_r = rect(sb.min, if in_ide { 28. } else { 30. }, 28.);
-        let panel = hit(ui, panel_r, "tb_panel").on_hover_text("Toggle sidebar");
-        if panel.clicked() {
-            if in_ide && self.ide.engine == ide::IdeEngine::RsCode {
-                self.ide
-                    .run_command("workbench.action.toggleSidebarVisibility");
-            } else {
+        let start = bar.left() + if mac { 77. } else { 10. };
+        let nav_x = if in_ide {
+            self.editor_switcher(ui, pos2(start, y - 12.));
+            start + 118.
+        } else {
+            let panel_r = rect(pos2(start, y - 14.), 30., 28.);
+            let panel = hit(ui, panel_r, "tb_panel").on_hover_text("Toggle sidebar");
+            if panel.clicked() {
                 self.sidebar = !self.sidebar;
             }
-        }
-        art::icon_resp(
-            ui,
-            panel_r.center() + vec2(if in_ide { 0. } else { 2. }, 0.),
-            snapicon::Icon::PanelLeft,
-            13.5,
-            theme::fg2(),
-            &panel,
-        );
-        if !in_ide {
-            let views_r = rect(sb.min + vec2(30., 0.), 24., 28.);
-            let views = hit(ui, views_r, "tb_views").on_hover_text("Views");
-            art::chevron(&p, views_r.center() + vec2(-2., 0.), vec2(0., 1.), theme::fg2());
-            self.app_menu(&views);
-        }
+            art::icon_resp(
+                ui,
+                panel_r.center(),
+                snapicon::Icon::PanelLeft,
+                13.5,
+                theme::fg2(),
+                &panel,
+            );
+            self.agents_switcher(ui, rect(pos2(panel_r.right(), y - 13.), 71., 26.));
+            panel_r.right() + 75.
+        };
 
         // Back / forward through visited views.
-        let nav = rect(pos2(sb.right() + if in_ide { 2. } else { 6. }, y - 14.), 52., 28.);
+        let nav = rect(pos2(nav_x, y - 14.), 52., 28.);
         let back_ok = self.nav_pos > 0;
         let fwd_ok = self.nav_pos + 1 < self.nav_history.len();
         let back_r = rect(nav.min, 26., 28.);
@@ -1176,147 +1177,69 @@ impl App {
             if fwd_ok { theme::fg2() } else { theme::sub().gamma_multiply(0.55) },
         );
 
-        // Mode switcher matching Devin Desktop: Agents <-> IDE (RSCode + Devin AI).
-        let mode_label = if in_ide { "IDE" } else { "Agents" };
-        let mode_w = text_width(ui, mode_label, semi(13.)) + 32.;
-        let mode_r = rect(pos2(nav.right() + 6., y - 14.), mode_w, 28.);
-        let mode_btn = hit(ui, mode_r, "tb_mode").on_hover_text(format!(
-            "Switch between Agents view and IDE view ({}E)",
-            platform::SHORTCUT
-        ));
-        if mode_btn.hovered() {
-            pill(ui, mode_r);
-        }
-        p.text(
-            pos2(mode_r.left() + 10., y),
-            Align2::LEFT_CENTER,
-            mode_label,
-            semi(13.),
-            if in_ide || mode_btn.hovered() { theme::fg() } else { theme::fg2() },
+        let more_r = rect(pos2(nav.right() + 2., y - 12.), 24., 24.);
+        let more = hit(ui, more_r, "tb_views").on_hover_text("More");
+        art::icon_resp(
+            ui,
+            more_r.center(),
+            snapicon::Icon::More,
+            13.,
+            theme::fg2(),
+            &more,
         );
-        art::chevron(
-            &p,
-            pos2(mode_r.right() - 12., y),
-            vec2(0., 1.),
-            if in_ide || mode_btn.hovered() { theme::fg() } else { theme::sub() },
-        );
-        let mut mode_pick = None;
-        motion::menu(&mode_btn, 226., |ui| {
-            for (idx, icon, label, active) in [
-                (0u8, snapicon::Icon::Bot, "Agents view", !in_ide),
-                (1u8, snapicon::Icon::Code, "IDE view", in_ide),
-            ] {
-                let (r, resp) = hover_row(ui, 32.);
-                if active {
-                    ui.painter().rect_filled(r, 7, theme::tint(14));
-                }
-                snapicon::paint_resp(
-                    ui,
-                    pos2(r.left() + 16., r.center().y),
-                    icon,
-                    13.5,
-                    if active || resp.hovered() { theme::fg() } else { theme::fg2() },
-                    &resp,
-                );
-                ui.painter().text(
-                    pos2(r.left() + 34., r.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    if active { semi(13.5) } else { FontId::proportional(13.5) },
-                    theme::fg(),
-                );
-                if active {
-                    art::glyph(ui.painter(), pos2(r.right() - 14., r.center().y), '', 12., theme::fg());
-                }
-                if resp.clicked() {
-                    mode_pick = Some(idx);
-                    ui.close();
-                }
-            }
-            ui.add_space(3.);
-            ui.separator();
-            ui.add_space(2.);
-            for (idx, icon, label) in [
-                (2u8, snapicon::Icon::FileText, "Built-in Rust editor"),
-                (3u8, snapicon::Icon::Globe, "Browser preview"),
-                (4u8, snapicon::Icon::Wrench, "Tools & billing"),
-            ] {
-                let (r, resp) = hover_row(ui, 30.);
-                snapicon::paint_resp(
-                    ui,
-                    pos2(r.left() + 16., r.center().y),
-                    icon,
-                    13.,
-                    if resp.hovered() { theme::fg() } else { theme::fg2() },
-                    &resp,
-                );
-                ui.painter().text(
-                    pos2(r.left() + 34., r.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(13.),
-                    theme::fg2(),
-                );
-                if resp.clicked() {
-                    mode_pick = Some(idx);
-                    ui.close();
-                }
-            }
-        });
-        match mode_pick {
-            Some(0) => self.goto_view(View::Sessions),
-            Some(1) => {
-                self.ide.engine = ide::IdeEngine::RsCode;
-                self.goto_view(View::Editor);
-            }
-            Some(2) => {
-                self.ide.engine = ide::IdeEngine::BuiltIn;
-                self.goto_view(View::Editor);
-            }
-            Some(3) => self.goto_view(View::Browser),
-            Some(4) => self.goto_view(View::Tools),
-            _ => {}
-        }
-
-        // Search across sessions, centered on the window.
+        self.app_menu(&more);
         if in_ide {
-            self.ide_title_bar_extras(ui, bar, mode_r.right() + 6., bar.right() - caption_w - 6.);
+            self.ide_title_bar_extras(ui, bar, more_r.right() + 6., bar.right() - caption_w - 6.);
         } else {
-            let search_min_left = mode_r.right() + 12.;
+            let search_min_left = more_r.right() + 12.;
             let search_max_right = bar.right() - caption_w - 112.;
-            let avail_search = (search_max_right - search_min_left).max(140.);
-            let search_w = (screen.width() - 580.).clamp(140., 580.).min(avail_search);
-            let search_cx = bar
-                .center()
-                .x
-                .clamp(search_min_left + search_w * 0.5, search_max_right - search_w * 0.5);
-            let search = Rect::from_center_size(pos2(search_cx, y), vec2(search_w, 28.));
-            let search_resp =
-                search_with_trailing_space(ui, search, &mut self.search, "Search sessions", 34.);
-            if std::mem::take(&mut self.focus_search) {
-                search_resp.request_focus();
-            }
-            if search_resp.changed() {
-                self.sidebar = true;
-                self.side_panel = rail::SidePanel::Sessions;
-                if self.view != View::Sessions {
-                    self.goto_view(View::Sessions);
+            let avail_search = (search_max_right - search_min_left).max(0.);
+            if avail_search >= 96. {
+                let search_w = (screen.width() - 580.).clamp(140., 580.).min(avail_search);
+                let search_cx = bar.center().x
+                    .min(search_max_right - search_w * 0.5)
+                    .max(search_min_left + search_w * 0.5);
+                let search = Rect::from_center_size(pos2(search_cx, y), vec2(search_w, 28.));
+                let search_resp = search_with_trailing_space(
+                    ui,
+                    search,
+                    &mut self.search,
+                    "Search sessions",
+                    34.,
+                );
+                if std::mem::take(&mut self.focus_search) {
+                    search_resp.request_focus();
                 }
-            }
-            let refresh_r = Rect::from_center_size(pos2(search.right() - 16., y), vec2(24., 22.));
-            let refresh = hit(ui, refresh_r, "tb_refresh")
-                .on_hover_text("Refresh sessions, usage and pull requests");
-            if refresh.clicked() {
-                if self.hub.ready {
-                    self.hub.refresh_sessions();
-                } else {
-                    self.hub.start(self.ctx.clone(), &self.folder);
+                if search_resp.changed() {
+                    self.sidebar = true;
+                    self.side_panel = rail::SidePanel::Sessions;
+                    if self.view != View::Sessions {
+                        self.goto_view(View::Sessions);
+                    }
                 }
-                self.cloud.refresh(self.ctx.clone());
-                self.git.refresh(self.ctx.clone(), &self.folder);
-                self.refresh_github();
+                let refresh_r =
+                    Rect::from_center_size(pos2(search.right() - 16., y), vec2(24., 22.));
+                let refresh = hit(ui, refresh_r, "tb_refresh")
+                    .on_hover_text("Refresh sessions, usage and pull requests");
+                if refresh.clicked() {
+                    if self.hub.ready {
+                        self.hub.refresh_sessions();
+                    } else {
+                        self.hub.start(self.ctx.clone(), &self.folder);
+                    }
+                    self.cloud.refresh(self.ctx.clone());
+                    self.git.refresh(self.ctx.clone(), &self.folder);
+                    self.refresh_github();
+                }
+                art::glyph_resp(
+                    ui,
+                    refresh_r.center(),
+                    '\u{e72c}',
+                    12.,
+                    theme::fg2(),
+                    &refresh,
+                );
             }
-            art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12., theme::fg2(), &refresh);
 
             // Share, new session, split editor.
             let actions = rect(pos2(bar.right() - caption_w - 100., y - 14.), 92., 28.);

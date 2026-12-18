@@ -158,7 +158,7 @@ enum Action {
 fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>) {
     match action {
         Action::New => (snapicon::Icon::Plus, "Ctrl+N", None),
-        Action::View(View::Editor) => (snapicon::Icon::Code, "Ctrl+E", None),
+        Action::View(View::Editor) => (snapicon::Icon::Code, "View", None),
         Action::View(View::Split) => (snapicon::Icon::PanelLeft, "View", None),
         Action::View(View::Bots) => (snapicon::Icon::Bot, "View", None),
         Action::View(_) => (snapicon::Icon::Home, "View", None),
@@ -505,12 +505,7 @@ impl App {
         } else if key(Key::B) {
             self.sidebar = !self.sidebar;
         } else if key(Key::E) {
-            let next = if self.view == View::Editor {
-                View::Sessions
-            } else {
-                View::Editor
-            };
-            self.goto_view(next);
+            self.toggle_editor();
         } else if key(Key::J) || key(Key::Backtick) {
             self.terminal.open = !self.terminal.open;
         } else if key(Key::Comma) {
@@ -829,6 +824,7 @@ impl App {
             Some(Action::Folder) => self.pick_folder(),
             Some(Action::Workspaces) => self.desktop.workspaces.open = true,
             Some(Action::View(View::Bots)) => self.open_bots_page(),
+            Some(Action::View(View::Editor)) => self.open_editor_mode(ide::IdeEngine::RsCode),
             Some(Action::View(v)) => self.goto_view(v),
             Some(Action::Settings(t)) => self.open_settings(t),
             Some(Action::Tools(t)) => self.open_tools(t),
