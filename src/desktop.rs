@@ -489,7 +489,7 @@ impl App {
             self.open_new();
             self.goto_view(View::Sessions);
         } else if key(Key::B) {
-            self.sidebar = !self.sidebar;
+            self.toggle_sidebar();
         } else if key(Key::E) {
             let next = if self.view == View::Editor {
                 View::Sessions
@@ -818,7 +818,7 @@ impl App {
             Some(Action::View(v)) => self.goto_view(v),
             Some(Action::Settings(t)) => self.open_settings(t),
             Some(Action::Tools(t)) => self.open_tools(t),
-            Some(Action::Sidebar) => self.sidebar = !self.sidebar,
+            Some(Action::Sidebar) => self.toggle_sidebar(),
             Some(Action::Terminal) => self.terminal.open = !self.terminal.open,
             Some(Action::Panel(p)) => self.show_panel(p),
             Some(Action::Inbox) => self.desktop.inbox = true,

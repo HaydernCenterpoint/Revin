@@ -14,27 +14,44 @@ pub enum SidePanel {
 }
 
 impl App {
-    /// One rail button with a fading highlight while hovered or active; returns its response.
-    fn rail_button(
+    /// One unified sidebar item: icon stays anchored at x = RAIL_W / 2 while the pill and label expand smoothly.
+    fn sidebar_item(
         &self,
         ui: &mut Ui,
-        center: Pos2,
-        icon: char,
-        tip: &str,
+        r: Rect,
+        row_y: f32,
+        icon: snapicon::Icon,
+        label: &str,
         active: bool,
+        expand_t: f32,
     ) -> Response {
-        let r = Rect::from_center_size(center, vec2(36., 36.));
-        let resp = ui
-            .interact(r, ui.scope_id().with(("rail", tip)), Sense::click())
-            .on_hover_text(tip)
+        let row_w = (r.width() - 16.).max(36.);
+        let row = rect(pos2(r.left() + 8., row_y - 16.), row_w, 32.);
+        let mut resp = ui
+            .interact(row, ui.scope_id().with(("rail", label)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        selection_fill(ui, r, &resp, active);
+        if expand_t < 0.5 {
+            resp = resp.on_hover_text(label);
+        }
+        selection_fill(ui, row, &resp, active);
         let ink = if active {
             theme::primary()
         } else {
             theme::fg2()
         };
-        art::glyph_resp(ui, center, icon, 16., ink, &resp);
+        let icon_c = pos2(r.left() + RAIL_W * 0.5, row_y);
+        art::icon_resp(ui, icon_c, icon, 15.5, ink, &resp);
+        let label_alpha = ((expand_t - 0.15) / 0.85).clamp(0., 1.);
+        if label_alpha > 0.01 && row.width() > 54. {
+            let text_col = if active { theme::primary() } else { theme::fg() };
+            ui.painter().text(
+                pos2(r.left() + 46., row_y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(13.),
+                text_col.gamma_multiply(label_alpha),
+            );
+        }
         resp
     }
 
@@ -47,67 +64,112 @@ impl App {
     }
 
     pub fn rail(&mut self, ui: &mut Ui, r: Rect) {
+        self.unified_sidebar(ui, r, 0.);
+    }
+
+    /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
+    pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
+        let expand_t = expand_t.clamp(0., 1.);
         ui.painter().rect_filled(r, 0, theme::chrome());
         ui.painter().line_segment(
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
         );
-        let x = r.center().x;
-        let home_view = self.view == View::Sessions && self.side_panel == SidePanel::Sessions;
+        let x = r.left() + RAIL_W * 0.5;
+        let step = 34.;
+        let mut row_y = r.top() + 24.;
+        let home_active = self.view == View::Sessions
+            && self.side_panel == SidePanel::Sessions
+            && !self.chatting;
         if self
-            .rail_button(
+            .sidebar_item(
                 ui,
-                pos2(x, r.top() + 26.),
-                '\u{e80f}',
+                r,
+                row_y,
+                snapicon::Icon::Home,
                 "Home",
-                home_view && !self.chatting,
+                home_active,
+                expand_t,
             )
             .clicked()
         {
             self.open_new();
-            self.show_panel(SidePanel::Sessions);
+            self.side_panel = SidePanel::Sessions;
+            self.goto_view(View::Sessions);
         }
+        row_y += step;
         if self
-            .rail_button(
+            .sidebar_item(
                 ui,
-                pos2(x, r.top() + 66.),
-                '\u{e99a}',
+                r,
+                row_y,
+                snapicon::Icon::Bot,
                 "Bots",
                 self.view == View::Bots,
+                expand_t,
             )
             .clicked()
         {
             self.open_bots_page();
         }
+        row_y += step;
         if self
-            .rail_button(
+            .sidebar_item(
                 ui,
-                pos2(x, r.top() + 106.),
-                '\u{e721}',
-                "Search sessions",
-                false,
+                r,
+                row_y,
+                snapicon::Icon::Search,
+                "Sessions",
+                self.view == View::Board,
+                expand_t,
             )
             .clicked()
         {
-            self.show_panel(SidePanel::Sessions);
             self.goto_view(View::Board);
             self.focus_search = true;
         }
+        row_y += step;
         if self
-            .rail_button(
+            .sidebar_item(
                 ui,
-                pos2(x, r.top() + 146.),
-                '\u{ea18}',
+                r,
+                row_y,
+                snapicon::Icon::GitPr,
                 "Review",
-                self.side_panel == SidePanel::Review,
+                self.sidebar && self.side_panel == SidePanel::Review,
+                expand_t,
             )
             .clicked()
         {
             self.show_panel(SidePanel::Review);
         }
-        let bell = pos2(x, r.top() + 186.);
+        row_y += step;
         if self
-            .rail_button(ui, bell, '\u{ea8f}', "Inbox", self.desktop.inbox)
+            .sidebar_item(
+                ui,
+                r,
+                row_y,
+                snapicon::Icon::Clock,
+                "Automations",
+                self.view == View::Settings && self.settings_tab == SettingsTab::Automations,
+                expand_t,
+            )
+            .clicked()
+        {
+            self.open_settings(SettingsTab::Automations);
+        }
+        row_y += step;
+        let bell = pos2(x, row_y);
+        if self
+            .sidebar_item(
+                ui,
+                r,
+                row_y,
+                snapicon::Icon::Bell,
+                "Inbox",
+                self.desktop.inbox,
+                expand_t,
+            )
             .clicked()
         {
             self.desktop.inbox = true;
@@ -115,33 +177,31 @@ impl App {
         if self.desktop.alerts.iter().any(|a| !a.read) {
             ui.painter().circle_filled(bell + vec2(7., -7.), 3., theme::primary());
         }
-        if self
-            .rail_button(
-                ui,
-                pos2(x, r.top() + 226.),
-                '\u{e756}',
-                &format!("Command palette ({}K)", platform::SHORTCUT),
-                false,
-            )
-            .clicked()
-        {
-            self.open_command_palette();
-        }
-        let more = self.rail_button(ui, pos2(x, r.top() + 266.), '\u{e712}', "More", false);
+        row_y += step;
+        let more = self.sidebar_item(
+            ui,
+            r,
+            row_y,
+            snapicon::Icon::More,
+            "More",
+            false,
+            expand_t,
+        );
         let mut pick = None;
         motion::menu(&more, 220., |ui| {
             for (icon, label) in [
-                ('\u{e8a1}', "Review"),
-                ('\u{e895}', "Automations"),
-                ('\u{e8f1}', "Wiki"),
-                ('\u{e774}', "Apps"),
+                (snapicon::Icon::Terminal, "Command palette"),
+                (snapicon::Icon::ShieldCheck, "Security"),
+                (snapicon::Icon::BookOpen, "Wiki"),
+                (snapicon::Icon::Sliders, "Customize"),
+                (snapicon::Icon::Globe, "Apps"),
             ] {
                 let (row_r, resp) = hover_row(ui, 30.);
-                art::glyph_resp(
+                art::icon_resp(
                     ui,
                     pos2(row_r.left() + 14., row_r.center().y),
                     icon,
-                    12.5,
+                    13.,
                     theme::fg2(),
                     &resp,
                 );
@@ -154,23 +214,58 @@ impl App {
                 );
                 if resp.clicked() {
                     pick = Some(label);
+                    ui.close();
                 }
             }
         });
         match pick {
-            Some("Review") => self.show_panel(SidePanel::Review),
-            Some("Automations") => self.open_settings(SettingsTab::Automations),
+            Some("Command palette") => self.open_command_palette(),
+            Some("Security") => self.browse(&format!("{DEVIN_WEB}/settings/security")),
+            Some("Customize") => self.open_settings(SettingsTab::Desktop),
             Some(page) => self.browse(&format!("{DEVIN_WEB}/{}", page.to_lowercase())),
             None => {}
         }
 
+        let footer_top = r.bottom() - 122.;
+        let nav_bottom = row_y + 22.;
+        let list_alpha = ((expand_t - 0.15) / 0.85).clamp(0., 1.);
+        if list_alpha > 0.01 && r.width() > 90. && footer_top - nav_bottom > 44. {
+            ui.painter().hline(
+                (r.left() + 10.)..=(r.right() - 10.),
+                nav_bottom,
+                Stroke::new(1., theme::border_subtle().gamma_multiply(list_alpha)),
+            );
+            let mid_rect = Rect::from_min_max(
+                pos2(r.left(), nav_bottom + 2.),
+                pos2(r.right(), footer_top - 4.),
+            );
+            let mut mid = ui.new_child(UiBuilder::new().id_salt("sidebar_sessions").max_rect(mid_rect));
+            mid.set_clip_rect(mid_rect);
+            mid.multiply_opacity(list_alpha);
+            let list_top = self.sessions_header(&mut mid, mid_rect);
+            self.session_list_ui(
+                &mut mid,
+                Rect::from_min_max(
+                    pos2(mid_rect.left() + 8., list_top),
+                    pos2(mid_rect.right() - 8., mid_rect.bottom()),
+                ),
+            );
+        }
+
+        ui.painter().hline(
+            (r.left() + 10.)..=(r.right() - 10.),
+            footer_top,
+            Stroke::new(1., theme::border_subtle()),
+        );
         if self
-            .rail_button(
+            .sidebar_item(
                 ui,
-                pos2(x, r.bottom() - 108.),
-                '\u{e897}',
-                "Devin docs",
+                r,
+                r.bottom() - 98.,
+                snapicon::Icon::HelpCircle,
+                "Help",
                 false,
+                expand_t,
             )
             .clicked()
         {
@@ -178,34 +273,68 @@ impl App {
         }
         let in_settings = self.view == View::Settings;
         if self
-            .rail_button(
+            .sidebar_item(
                 ui,
-                pos2(x, r.bottom() - 68.),
-                '\u{e713}',
+                r,
+                r.bottom() - 64.,
+                snapicon::Icon::Settings,
                 "Settings",
                 in_settings,
+                expand_t,
             )
             .clicked()
         {
             self.open_settings(SettingsTab::Account);
         }
         let (name, _) = self.user_identity();
-        let avatar_c = pos2(x, r.bottom() - 26.);
-        let resp = ui
-            .interact(
-                Rect::from_center_size(avatar_c, vec2(34., 34.)),
-                ui.scope_id().with("rail_avatar"),
-                Sense::click(),
-            )
-            .on_hover_text(&name)
+        let avatar_y = r.bottom() - 24.;
+        let avatar_c = pos2(x, avatar_y);
+        let av_row = rect(
+            pos2(r.left() + 8., avatar_y - 18.),
+            (r.width() - 16.).max(36.),
+            36.,
+        );
+        let mut resp = ui
+            .interact(av_row, ui.scope_id().with("rail_avatar"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        if expand_t < 0.5 {
+            resp = resp.on_hover_text(&name);
+        }
+        selection_fill(ui, av_row, &resp, false);
         let grow = motion::hover(ui.ctx(), &resp);
-        account::avatar(ui.painter(), avatar_c, 14. + grow * 1.5, &name);
+        account::avatar(ui.painter(), avatar_c, 13.5 + grow * 1.2, &name);
         let online = self.cloud.snap.connected || self.hub.ready;
-        let dot = avatar_c + vec2(10., 10.);
+        let dot = avatar_c + vec2(9.5, 9.5);
         ui.painter().circle_filled(dot, 4.5, theme::chrome());
         ui.painter()
             .circle_filled(dot, 3., if online { theme::green() } else { theme::sub() });
+        if list_alpha > 0.01 && av_row.width() > 64. {
+            let status = if self.cloud.snap.connected {
+                "Devin Cloud"
+            } else if self.hub.ready {
+                "Devin ACP"
+            } else if self.prefs.aicore_only {
+                "aicore"
+            } else {
+                "Offline"
+            };
+            text_fit_font(
+                ui,
+                pos2(r.left() + 46., avatar_y - 14.),
+                &name,
+                semi(12.5),
+                theme::fg().gamma_multiply(list_alpha),
+                (av_row.right() - r.left() - 54.).max(20.),
+            );
+            text_fit(
+                ui,
+                pos2(r.left() + 46., avatar_y + 1.),
+                status,
+                11.,
+                theme::sub().gamma_multiply(list_alpha),
+                (av_row.right() - r.left() - 54.).max(20.),
+            );
+        }
         self.account_menu(&resp);
     }
 
