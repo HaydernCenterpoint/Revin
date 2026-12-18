@@ -5,9 +5,109 @@ use bots::LocalBot;
 use snapicon::Icon;
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedBotMessage {
+    pub role: String,
+    pub text: String,
+}
+
+pub fn is_internal_bot_prompt(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.contains("<onboarding_welcome>")
+        || trimmed.starts_with("The user just opened their first conversation with you.")
+}
+
+fn safe_bot_cache_id(bot_id: &str) -> String {
+    bot_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect()
+}
+
+fn bot_cache_path(bot_id: &str) -> Option<PathBuf> {
+    let safe = safe_bot_cache_id(bot_id);
+    if safe.is_empty() {
+        return None;
+    }
+    Some(
+        platform::data_dir()
+            .join("DevinRust")
+            .join("bot-chats")
+            .join(format!("{safe}.json")),
+    )
+}
+
+fn load_cached_bot_messages_from(path: &Path) -> Vec<CachedBotMessage> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<CachedBotMessage>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_cached_bot_messages_to(path: &Path, items: &[ChatItem]) {
+    let msgs: Vec<CachedBotMessage> = items
+        .iter()
+        .filter_map(|item| match item {
+            ChatItem::User(t) if !t.trim().is_empty() && !is_internal_bot_prompt(t) => {
+                Some(CachedBotMessage {
+                    role: "user".into(),
+                    text: t.clone(),
+                })
+            }
+            ChatItem::Assistant(t) if !t.trim().is_empty() => Some(CachedBotMessage {
+                role: "assistant".into(),
+                text: t.clone(),
+            }),
+            ChatItem::Notice(t) if !t.trim().is_empty() => Some(CachedBotMessage {
+                role: "notice".into(),
+                text: t.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    if msgs.is_empty() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_vec(&msgs) {
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, &json).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn cached_to_chat_items(msgs: &[CachedBotMessage]) -> Vec<ChatItem> {
+    msgs.iter()
+        .map(|m| match m.role.as_str() {
+            "user" => ChatItem::User(m.text.clone()),
+            "notice" => ChatItem::Notice(m.text.clone()),
+            _ => ChatItem::Assistant(m.text.clone()),
+        })
+        .collect()
+}
+
+fn paint_top_fade(painter: &Painter, r: Rect, bg: Color32) {
+    let top = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 245);
+    let bot = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+    let mut mesh = Mesh::default();
+    mesh.vertices = vec![
+        epaint::Vertex { pos: r.left_top(), uv: epaint::WHITE_UV, color: top },
+        epaint::Vertex { pos: r.right_top(), uv: epaint::WHITE_UV, color: top },
+        epaint::Vertex { pos: r.right_bottom(), uv: epaint::WHITE_UV, color: bot },
+        epaint::Vertex { pos: r.left_bottom(), uv: epaint::WHITE_UV, color: bot },
+    ];
+    mesh.indices = vec![0, 1, 2, 0, 2, 3];
+    painter.add(Shape::mesh(mesh));
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ActiveBot {
@@ -40,6 +140,7 @@ pub struct BotsPageState {
     pub sessions_active_expanded: bool,
     pub sessions_done_expanded: bool,
     pub show_archived: bool,
+    pub show_activity: bool,
     pub details: HashMap<String, cloud::BotDetail>,
     pub detail_errors: HashMap<String, String>,
     pub loading_detail: HashSet<String>,
@@ -63,6 +164,10 @@ pub struct BotsPageState {
     pub tx: Option<Sender<BotAsyncResult>>,
     pub scroll_to_bottom: bool,
     pub ready_session_to_open: Option<(String, String)>,
+    pub cached_bot_id: String,
+    pub cached_messages: Vec<ChatItem>,
+    pub last_saved_sig: (String, usize, usize),
+    width_cache: HashMap<Id, f32>,
 }
 
 impl BotsPageState {
@@ -85,6 +190,7 @@ impl Default for BotsPageState {
             sessions_active_expanded: true,
             sessions_done_expanded: false,
             show_archived: false,
+            show_activity: false,
             details: HashMap::new(),
             detail_errors: HashMap::new(),
             loading_detail: HashSet::new(),
@@ -108,11 +214,38 @@ impl Default for BotsPageState {
             tx: None,
             scroll_to_bottom: true,
             ready_session_to_open: None,
+            cached_bot_id: String::new(),
+            cached_messages: Vec::new(),
+            last_saved_sig: (String::new(), 0, 0),
+            width_cache: HashMap::new(),
         }
     }
 }
 
 impl BotsPageState {
+    fn bubble_width(&mut self, ui: &Ui, body: &str, max_width: f32) -> f32 {
+        // A replay can replace cached Markdown with different text of identical length.
+        let key = Id::unique((
+            body,
+            max_width.to_bits(),
+            ui.ctx().pixels_per_point().to_bits(),
+            theme::desktop(),
+        ));
+        *self.width_cache
+            .entry(key)
+            .or_insert_with(|| chat_markdown::bubble_width(ui, body, max_width))
+    }
+
+    fn load_cached_chat(&mut self, id: &str) {
+        self.width_cache.clear();
+        if self.cached_bot_id != id {
+            self.cached_bot_id = id.to_owned();
+            self.cached_messages = bot_cache_path(id)
+                .map(|p| cached_to_chat_items(&load_cached_bot_messages_from(&p)))
+                .unwrap_or_default();
+        }
+    }
+
     pub fn ensure_channel(&mut self) -> Sender<BotAsyncResult> {
         if self.tx.is_none() {
             let (tx, rx) = mpsc::channel();
@@ -229,6 +362,12 @@ impl BotsPageState {
                     match result {
                         Ok(detail) => {
                             self.detail_errors.remove(&bot_id);
+                            if !detail.devin_id.is_empty()
+                                && let Some(bot) = cloud.snap.bots.iter_mut().find(|b| b.id == bot_id)
+                                && bot.devin_id.is_empty()
+                            {
+                                bot.devin_id = detail.devin_id.clone();
+                            }
                             if matches!(&self.active, Some(ActiveBot::Cloud(id)) if id == &bot_id) {
                                 self.settings_name_buf = detail.name.clone();
                                 self.settings_budget_buf = detail
@@ -364,25 +503,13 @@ fn paint_monogram(ui: &Ui, center: Pos2, radius: f32, name: &str, color: Color32
 fn paint_avatar(ui: &Ui, state: Option<&AvatarState>, center: Pos2, radius: f32, name: &str, accent: Color32) {
     let r = Rect::from_center_size(center, vec2(radius * 2., radius * 2.));
     if let Some(AvatarState::Ready(texture)) = state {
-        let _ = r;
-        let segments = 28usize;
-        let mut mesh = Mesh::default();
-        mesh.texture_id = texture.id();
-        mesh.vertices.push(epaint::Vertex { pos: center, uv: pos2(0.5, 0.5), color: Color32::WHITE });
-        for i in 0..=segments {
-            let angle = i as f32 / segments as f32 * std::f32::consts::TAU;
-            let (sin, cos) = angle.sin_cos();
-            mesh.vertices.push(epaint::Vertex {
-                pos: center + vec2(cos * radius, sin * radius),
-                uv: pos2(0.5 + cos * 0.5, 0.5 + sin * 0.5),
-                color: Color32::WHITE,
-            });
-        }
-        for i in 1..=segments {
-            mesh.indices.extend_from_slice(&[0, i as u32, (i + 1) as u32]);
-        }
-        ui.painter().add(Shape::mesh(mesh));
-        ui.painter().circle_stroke(center, radius, Stroke::new(1., theme::border_subtle()));
+        // Render transparent bot avatars unclipped so custom silhouettes (e.g. diamonds) keep their shape.
+        ui.painter().image(
+            texture.id(),
+            r,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color32::WHITE,
+        );
     } else {
         paint_monogram(ui, center, radius, name, accent);
     }
@@ -415,9 +542,61 @@ impl App {
         {
             self.select_cloud_bot(&id);
         }
-        if self.bots_page.ensuring_session.is_some() {
-            return;
+        if self.view == View::Bots && self.chat.connected && !self.chat.items.is_empty() {
+            let matched_bot = match &self.bots_page.active {
+                Some(ActiveBot::Cloud(id)) => self
+                    .cloud
+                    .snap
+                    .bots
+                    .iter()
+                    .find(|b| &b.id == id && !b.devin_id.is_empty() && self.chat.id.as_deref() == Some(b.devin_id.as_str()))
+                    .map(|b| b.id.clone()),
+                Some(ActiveBot::Local(id)) if self.chat.id.as_deref() == Some(id.as_str()) => {
+                    Some(id.clone())
+                }
+                None => None,
+                _ => None,
+            };
+            if let Some(bot_id) = matched_bot {
+                let last_len = self
+                    .chat
+                    .items
+                    .last()
+                    .map(|it| match it {
+                        ChatItem::User(s) | ChatItem::Assistant(s) | ChatItem::Notice(s) => s.len(),
+                        ChatItem::Thought { text, .. } => text.len(),
+                        ChatItem::Tool(t) => t.output.len() + t.title.len(),
+                    })
+                    .unwrap_or(0);
+                let sig = (bot_id.clone(), self.chat.items.len(), last_len);
+                if sig != self.bots_page.last_saved_sig {
+                    self.bots_page.last_saved_sig = sig;
+                    if let Some(path) = bot_cache_path(&bot_id) {
+                        save_cached_bot_messages_to(&path, &self.chat.items);
+                    }
+                    self.bots_page.cached_bot_id = bot_id;
+                    self.bots_page.cached_messages = self.chat.items.clone();
+                }
+            }
         }
+        if self.bots_page.ensuring_session.is_none() {
+            self.finish_bot_start();
+        }
+        // A detail or snapshot refresh can discover an existing session while
+        // the user is typing, including while another bot is starting.
+        if self.view == View::Bots
+            && self.selected.is_none()
+            && let Some(id) = &self.chat.draft_bot
+            && self.bots_page.ensuring_session.as_ref() != Some(id)
+            && let Some(bot) = self.active_cloud_bot()
+            && bot.id == *id
+            && !bot.devin_id.is_empty()
+        {
+            self.open_bot_session(bot);
+        }
+    }
+
+    fn finish_bot_start(&mut self) {
         let ready = self.bots_page.ready_session_to_open.take();
         let Some((bot_id, message, files)) = self.bots_page.pending_first_message.take() else {
             return;
@@ -494,6 +673,7 @@ impl App {
             return;
         };
         self.bots_page.active = Some(ActiveBot::Cloud(bot.id.clone()));
+        self.bots_page.load_cached_chat(id);
         self.bots_page.selected_memory_path.clear();
         self.bots_page.request_detail(&self.ctx.clone(), &bot);
         if !bot.avatar_url.is_empty() {
@@ -523,6 +703,10 @@ impl App {
             }
             return;
         }
+        self.open_bot_session(bot);
+    }
+
+    fn open_bot_session(&mut self, bot: cloud::Bot) {
         let sel = Selection::Cloud(bot.devin_id.clone());
         if !self.resume_tab_in(&sel, true) {
             self.selected = Some(sel);
@@ -534,7 +718,7 @@ impl App {
                 Vec::new(),
             );
         }
-        self.restore_bot_draft(id);
+        self.restore_bot_draft(&bot.id);
     }
 
     pub fn select_local_bot(&mut self, bot: LocalBot) {
@@ -542,6 +726,7 @@ impl App {
         let id = bot.id.clone();
         self.open_bot_in_view(bot, true);
         if self.selected == Some(Selection::Aicore(id.clone())) {
+            self.bots_page.load_cached_chat(&id);
             self.bots_page.active = Some(ActiveBot::Local(id));
         }
     }
@@ -980,48 +1165,339 @@ impl App {
             self.bots_page.request_avatar(&self.ctx.clone(), &avatar_url);
         }
 
-        let top = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 42.));
-        ui.painter().rect_filled(top, 0, theme::chrome());
-        ui.painter().line_segment([top.left_bottom(), top.right_bottom()], Stroke::new(1., theme::border_subtle()));
-        let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
-        let lh_label = format!("Local Hands · {}", short(&folder_name, 16));
-        let lh_w = (text_width(ui, &lh_label, FontId::proportional(11.5)) + 52.)
-            .clamp(124., 260.)
-            .min((top.width() - 156.).max(52.));
-        let lh = rect(pos2(top.left() + 14., top.center().y - 14.), lh_w, 28.);
-        let lhr = hit(ui, lh, "bot_local_hands").on_hover_text("Local Hands workspace");
-        ui.painter().rect_filled(lh, 14, theme::surface());
+        let top = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 40.));
+        let composer_w = (area.width() - 20.).min(700.);
+        let layout = Composer::new(composer_w, false);
+        let composer_h = layout
+            .height(
+                ui,
+                composer_w,
+                &self.draft,
+                !self.attachments.is_empty(),
+                0.,
+            )
+            .min((area.height() - 160.).max(130.))
+            + 16.
+            + if self.call.is_some() || self.want_call {
+                40.
+            } else {
+                0.
+            };
+        let mut transcript_bottom = area.bottom() - composer_h;
+        if !self.chat.queue.is_empty() {
+            transcript_bottom -= 32.;
+            let bar = rect(pos2(area.center().x - composer_w * 0.5, transcript_bottom), composer_w, 30.);
+            self.queue_bar(&mut child(ui, bar, "bot_queue"));
+        }
+        let compact_header = top.width() < 340.;
+        let header_bottom = area.top() + 86.;
+        let transcript_r = Rect::from_min_max(
+            pos2(area.left(), header_bottom),
+            pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
+        );
+        let col_w = transcript_r.width().min(700.);
+        let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
+        let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
+        let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
+        let show_activity = self.bots_page.show_activity;
+        let active_tool_status = self.chat.items.iter().rev().find_map(|item| match item {
+            ChatItem::Tool(tool) if tool.status != "completed" && tool.status != "failed" => {
+                Some(tool.title.clone())
+            }
+            _ => None,
+        });
+        let active_id = match &self.bots_page.active {
+            Some(ActiveBot::Cloud(id)) | Some(ActiveBot::Local(id)) => id.as_str(),
+            None => "",
+        };
+        let use_cache = !self.chat.connected
+            && self.bots_page.cached_bot_id == active_id
+            && !self.bots_page.cached_messages.is_empty();
+        let display_items: Vec<ChatItem> = if use_cache {
+            self.bots_page.cached_messages.clone()
+        } else {
+            self.chat.items.clone()
+        };
+        if self.bots_page.width_cache.len() > 2048 {
+            self.bots_page.width_cache.clear();
+        }
+        ScrollArea::vertical()
+            .id_salt(("bot_messages", self.chat.tab_id, active_id))
+            .auto_shrink([false, false])
+            .stick_to_bottom(self.bots_page.scroll_to_bottom)
+            .show(&mut transcript_ui, |ui| {
+                ui.set_width(col_w);
+                ui.set_max_width(col_w);
+                ui.add_space(8.);
+
+                if display_items.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(46.);
+                        let msg = if !self.chat.connected && self.chatting {
+                            format!("Connecting to {bot_name}...")
+                        } else {
+                            format!("Start a conversation with {bot_name}")
+                        };
+                        ui.label(RichText::new(msg).size(13.).color(theme::sub()));
+                    });
+                }
+
+                let mut last_speaker: Option<u8> = None;
+                for (index, item) in display_items.into_iter().enumerate() {
+                    match item {
+                        ChatItem::User(body) => {
+                            if body.trim().is_empty()
+                                || (!show_activity && is_internal_bot_prompt(&body))
+                            {
+                                continue;
+                            }
+                            if last_speaker == Some(2) {
+                                ui.add_space(8.);
+                            }
+                            let max_w = (col_w * 0.66).max(120.);
+                            let content_w = self.bots_page.bubble_width(ui, &body, max_w);
+                            let outer_w = content_w + 28.;
+                            ui.horizontal_top(|ui| {
+                                let lead = (col_w - outer_w - 10.).max(0.);
+                                ui.add_space(lead);
+                                Frame::new()
+                                    .fill(accent)
+                                    .corner_radius(18)
+                                    .inner_margin(Margin::symmetric(14, 9))
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_width(content_w);
+                                            ui.set_max_width(content_w);
+                                            chat_markdown::show(ui, &body, Color32::WHITE);
+                                        });
+                                    });
+                            });
+                            ui.add_space(8.);
+                            last_speaker = Some(1);
+                        }
+                        ChatItem::Assistant(body) => {
+                            if body.trim().is_empty() {
+                                continue;
+                            }
+                            if last_speaker == Some(1) {
+                                ui.add_space(6.);
+                            }
+                            let show_name = last_speaker != Some(2);
+                            let row_left = ui.cursor().left();
+                            let max_w = (col_w - 48.).min(col_w * 0.72).max(160.);
+                            let content_w = self.bots_page.bubble_width(ui, &body, max_w);
+                            let mut bubble_rect = Rect::NOTHING;
+                            ui.horizontal_top(|ui| {
+                                ui.add_space(34.);
+                                ui.vertical(|ui| {
+                                    if show_name {
+                                        ui.label(RichText::new(&bot_name).size(11.5).color(theme::sub()));
+                                        ui.add_space(3.);
+                                    }
+                                    let resp = Frame::new()
+                                        .fill(theme::surface())
+                                        .stroke(Stroke::new(1., theme::border_subtle()))
+                                        .corner_radius(16)
+                                        .inner_margin(Margin::symmetric(14, 10))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(content_w);
+                                                ui.set_max_width(content_w);
+                                                chat_markdown::show(ui, &body, theme::fg());
+                                            });
+                                        });
+                                    bubble_rect = resp.response.rect;
+                                });
+                            });
+                            if bubble_rect != Rect::NOTHING {
+                                paint_avatar(
+                                    ui,
+                                    avatar_state.as_ref(),
+                                    pos2(row_left + 13., bubble_rect.bottom() - 13.),
+                                    12.,
+                                    &bot_name,
+                                    accent,
+                                );
+                            }
+                            ui.add_space(10.);
+                            last_speaker = Some(2);
+                        }
+                        ChatItem::Thought { text, expanded } => {
+                            if !show_activity {
+                                continue;
+                            }
+                            let label = if expanded { "Hide thought" } else { "Thought" };
+                            let (row, resp) = hover_row(ui, 25.);
+                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 2.5, theme::sub());
+                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), label, 11.5, theme::sub(), row.width() - 60.);
+                            if resp.clicked()
+                                && let ChatItem::Thought { expanded: ex, .. } = &mut self.chat.items[index]
+                            {
+                                *ex = !*ex;
+                            }
+                            if expanded {
+                                ui.add(Label::new(RichText::new(text).size(11.5).color(theme::sub())).wrap());
+                            }
+                        }
+                        ChatItem::Tool(tool) => {
+                            if !show_activity {
+                                continue;
+                            }
+                            let (row, resp) = hover_row(ui, 27.);
+                            let color = match tool.status.as_str() {
+                                "completed" => theme::green(),
+                                "failed" => theme::red(),
+                                _ => theme::amber(),
+                            };
+                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 3., color);
+                            let status = tool.status.replace('_', " ");
+                            let summary = if !status.is_empty() && !tool.title.to_ascii_lowercase().ends_with(&status.to_ascii_lowercase()) {
+                                format!("{} · {}", tool.title, status)
+                            } else {
+                                tool.title.clone()
+                            };
+                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), &summary, 11.5, theme::sub(), row.width() - 60.);
+                            if resp.clicked()
+                                && let ChatItem::Tool(tc) = &mut self.chat.items[index]
+                            {
+                                tc.expanded = !tc.expanded;
+                            }
+                            if tool.expanded {
+                                Frame::new().fill(theme::surface_alt()).corner_radius(8).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                                    let text = if tool.output.is_empty() { tool.input.clone() } else { tool.output.clone() };
+                                    ui.add(Label::new(RichText::new(short(&text, 1800)).monospace().size(11.).color(theme::fg2())).wrap());
+                                });
+                            }
+                        }
+                        ChatItem::Notice(body) => {
+                            if body.trim().is_empty() {
+                                continue;
+                            }
+                            ui.add_space(3.);
+                            ui.horizontal(|ui| {
+                                ui.add_space(34.);
+                                let lower = body.to_ascii_lowercase();
+                                let notice_icon = if lower.contains("call") || lower.contains("voice") { Icon::Phone } else { Icon::Sparkles };
+                                let (icon_r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                                snapicon::paint(ui.painter(), icon_r.center(), notice_icon, 10.5, theme::sub(), 0.);
+                                ui.label(RichText::new(strip_markdown_preview(&body)).size(11.5).color(theme::sub()));
+                            });
+                            ui.add_space(4.);
+                        }
+                    }
+                }
+
+                if self.chat.waiting {
+                    let row_left = ui.cursor().left();
+                    let mut bubble_rect = Rect::NOTHING;
+                    let wait_label = active_tool_status.or_else(|| {
+                        self.active_cloud_bot().and_then(|bot| {
+                            self.bots_page.details.get(&bot.id).and_then(|d| d.working_summary.clone())
+                        })
+                    });
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(34.);
+                        let resp = Frame::new()
+                            .fill(theme::surface())
+                            .stroke(Stroke::new(1., theme::border_subtle()))
+                            .corner_radius(16)
+                            .inner_margin(Margin::symmetric(14, 9))
+                            .show(ui, |ui| {
+                                if let Some(label) = wait_label {
+                                    ui.label(RichText::new(short(&label, 64)).size(12.).color(theme::sub()));
+                                } else {
+                                    ui.label(RichText::new("● ● ●").size(11.5).color(theme::sub()));
+                                }
+                            });
+                        bubble_rect = resp.response.rect;
+                    });
+                    if bubble_rect != Rect::NOTHING {
+                        paint_avatar(
+                            ui,
+                            avatar_state.as_ref(),
+                            pos2(row_left + 13., bubble_rect.bottom() - 13.),
+                            12.,
+                            &bot_name,
+                            accent,
+                        );
+                    }
+                }
+                ui.add_space(16.);
+            });
+
+        // Floating top-center bot avatar badge with subtle fade scrim over scrolled messages.
+        paint_top_fade(
+            ui.painter(),
+            rect(pos2(area.left(), header_bottom), area.width(), 8.),
+            theme::bg(),
+        );
+        // Leave the four right-hand buttons clear when the bot list is open.
+        let header_cx = if compact_header {
+            (top.left() + 40. + top.right() - 136.) * 0.5
+        } else {
+            col_r.center().x
+        };
+        let av_center = pos2(header_cx, area.top() + 34.);
+        paint_avatar(ui, avatar_state.as_ref(), av_center, 22., &bot_name, accent);
+        let name_w = (text_width(ui, &bot_name, semi(11.5)) + 16.).clamp(40., 180.);
+        let name_pill = Rect::from_center_size(pos2(header_cx, av_center.y + 24.), vec2(name_w, 20.));
+        ui.painter().rect_filled(name_pill, 10, theme::surface());
         ui.painter().rect_stroke(
-            lh,
-            14,
+            name_pill,
+            10,
             Stroke::new(1., theme::border_subtle()),
             StrokeKind::Inside,
         );
+        paint_label(
+            ui,
+            name_pill.center(),
+            &bot_name,
+            semi(11.5),
+            theme::fg(),
+            name_w - 12.,
+            Align2::CENTER_CENTER,
+        );
+        if use_cache && self.chatting {
+            ui.painter().text(
+                pos2(header_cx, name_pill.bottom() + 9.),
+                Align2::CENTER_CENTER,
+                "Syncing latest...",
+                FontId::proportional(10.5),
+                theme::sub(),
+            );
+        }
+
+        let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
+        let lh_label = "Local Hands";
+        let lh_w = if compact_header {
+            26.
+        } else {
+            text_width(ui, lh_label, FontId::proportional(12.5)) + 36.
+        };
+        let lh = rect(pos2(top.left() + 12., top.center().y - 13.), lh_w, 26.);
+        let lhr = hit(ui, lh, "bot_local_hands")
+            .on_hover_text(format!("Local Hands · {}", folder_name));
+        if lhr.hovered() || self.bots_page.local_hands_open {
+            ui.painter().rect_filled(lh, 7, theme::tint(14));
+        }
         art::icon_resp(
             ui,
-            pos2(lh.left() + 15., lh.center().y),
+            pos2(lh.left() + 12., lh.center().y),
             Icon::Monitor,
-            12.,
-            theme::fg2(),
+            13.,
+            theme::sub(),
             &lhr,
         );
-        centered_label(
-            ui,
-            pos2(lh.left() + 31., lh.center().y),
-            &lh_label,
-            FontId::proportional(11.5),
-            theme::fg2(),
-            lh.width() - 50.,
-        );
-        ui.painter().circle_filled(
-            pos2(lh.right() - 12., lh.center().y),
-            3.,
-            if self.hub.ready {
-                theme::green()
-            } else {
-                theme::sub()
-            },
-        );
+        if !compact_header {
+            centered_label(
+                ui,
+                pos2(lh.left() + 26., lh.center().y),
+                lh_label,
+                FontId::proportional(12.5),
+                theme::fg2(),
+                lh.width() - 30.,
+            );
+        }
         if lhr.clicked() {
             self.bots_page.local_hands_open = !self.bots_page.local_hands_open;
         }
@@ -1067,6 +1543,8 @@ impl App {
         let mut mark_read = false;
         let mut archive: Option<bool> = None;
         motion::menu(&more, 180., |ui| {
+            ui.checkbox(&mut self.bots_page.show_activity, "Show activity & thoughts");
+            ui.separator();
             if ui.button("Refresh detail").clicked() { refresh_detail = true; }
             if ui.button("Mark as read").clicked() { mark_read = true; }
             if let Some(bot) = self.active_cloud_bot() {
@@ -1093,177 +1571,6 @@ impl App {
                 });
             }
         }
-
-        let composer_w = (area.width() - 20.).min(700.);
-        let layout = Composer::new(composer_w, false);
-        let composer_h = layout
-            .height(
-                ui,
-                composer_w,
-                &self.draft,
-                !self.attachments.is_empty(),
-                0.,
-            )
-            .min((area.height() - 160.).max(130.))
-            + 16.
-            + if self.call.is_some() || self.want_call {
-                40.
-            } else {
-                0.
-            };
-        let mut transcript_bottom = area.bottom() - composer_h;
-        if !self.chat.queue.is_empty() {
-            transcript_bottom -= 32.;
-            let bar = rect(pos2(area.center().x - composer_w * 0.5, transcript_bottom), composer_w, 30.);
-            self.queue_bar(&mut child(ui, bar, "bot_queue"));
-        }
-        let transcript_r = Rect::from_min_max(
-            pos2(area.left(), top.bottom()),
-            pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
-        );
-        let col_w = transcript_r.width().min(780.);
-        let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
-        let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(self.bots_page.scroll_to_bottom)
-            .show(&mut transcript_ui, |ui| {
-                ui.add_space(18.);
-                let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
-                ui.vertical_centered(|ui| {
-                    let (ar, _) = ui.allocate_exact_size(vec2(56., 56.), Sense::hover());
-                    ui.painter().circle_filled(ar.center(), 31., accent.gamma_multiply(0.16));
-                    paint_avatar(ui, avatar_state.as_ref(), ar.center(), 26., &bot_name, accent);
-                    ui.add_space(5.);
-                    ui.label(RichText::new(&bot_name).font(semi(14.5)).color(theme::fg()));
-                    let status = self.active_cloud_bot().and_then(|bot| {
-                        self.bots_page.details.get(&bot.id).and_then(|d| d.working_summary.clone())
-                    });
-                    if self.chat.waiting || status.is_some() {
-                        let label = status.unwrap_or_else(|| "Thinking...".into());
-                        Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(11).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-                            ui.label(RichText::new(short(&label, 80)).size(11.5).color(theme::sub()));
-                        });
-                    }
-                });
-                ui.add_space(18.);
-
-                if self.chat.items.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(46.);
-                        let msg = if !self.chat.connected && self.chatting {
-                            format!("Connecting to {bot_name}...")
-                        } else {
-                            format!("Start a conversation with {bot_name}")
-                        };
-                        ui.label(RichText::new(msg).size(13.).color(theme::sub()));
-                    });
-                }
-
-                for index in 0..self.chat.items.len() {
-                    let item = self.chat.items[index].clone();
-                    match item {
-                        ChatItem::User(body) => {
-                            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                                Frame::new()
-                                    .fill(accent)
-                                    .corner_radius(16)
-                                    .inner_margin(Margin::symmetric(13, 9))
-                                    .show(ui, |ui| {
-                                        ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                                            ui.set_max_width(col_w * 0.66);
-                                            chat_markdown::show(ui, &body, Color32::WHITE);
-                                        });
-                                    });
-                            });
-                            ui.add_space(7.);
-                        }
-                        ChatItem::Assistant(body) => {
-                            ui.horizontal_top(|ui| {
-                                let (av, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                                paint_avatar(ui, avatar_state.as_ref(), av.center(), 11., &bot_name, accent);
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(&bot_name).size(10.5).color(theme::sub()));
-                                    Frame::new()
-                                        .fill(theme::surface())
-                                        .stroke(Stroke::new(1., theme::border_subtle()))
-                                        .corner_radius(14)
-                                        .inner_margin(Margin::symmetric(13, 9))
-                                        .show(ui, |ui| {
-                                            ui.set_max_width(col_w * 0.72);
-                                            chat_markdown::show(ui, &body, theme::fg());
-                                        });
-                                });
-                            });
-                            ui.add_space(8.);
-                        }
-                        ChatItem::Thought { text, expanded } => {
-                            let label = if expanded { "Hide thought" } else { "Thought" };
-                            let (row, resp) = hover_row(ui, 25.);
-                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 2.5, theme::sub());
-                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), label, 11.5, theme::sub(), row.width() - 60.);
-                            if resp.clicked()
-                                && let ChatItem::Thought { expanded: ex, .. } = &mut self.chat.items[index]
-                            {
-                                *ex = !*ex;
-                            }
-                            if expanded {
-                                ui.add(Label::new(RichText::new(text).size(11.5).color(theme::sub())).wrap());
-                            }
-                        }
-                        ChatItem::Tool(tool) => {
-                            let (row, resp) = hover_row(ui, 27.);
-                            let color = match tool.status.as_str() {
-                                "completed" => theme::green(),
-                                "failed" => theme::red(),
-                                _ => theme::amber(),
-                            };
-                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 3., color);
-                            let status = tool.status.replace('_', " ");
-                            let summary = if !status.is_empty() && !tool.title.to_ascii_lowercase().ends_with(&status.to_ascii_lowercase()) {
-                                format!("{} · {}", tool.title, status)
-                            } else {
-                                tool.title.clone()
-                            };
-                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), &summary, 11.5, theme::sub(), row.width() - 60.);
-                            if resp.clicked()
-                                && let ChatItem::Tool(tc) = &mut self.chat.items[index]
-                            {
-                                tc.expanded = !tc.expanded;
-                            }
-                            if tool.expanded {
-                                Frame::new().fill(theme::surface_alt()).corner_radius(8).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-                                    let text = if tool.output.is_empty() { tool.input.clone() } else { tool.output.clone() };
-                                    ui.add(Label::new(RichText::new(short(&text, 1800)).monospace().size(11.).color(theme::fg2())).wrap());
-                                });
-                            }
-                        }
-                        ChatItem::Notice(body) => {
-                            ui.add_space(3.);
-                            ui.horizontal(|ui| {
-                                ui.add_space(34.);
-                                let lower = body.to_ascii_lowercase();
-                                let notice_icon = if lower.contains("call") || lower.contains("voice") { Icon::Phone } else { Icon::Sparkles };
-                                let (icon_r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
-                                snapicon::paint(ui.painter(), icon_r.center(), notice_icon, 10.5, theme::sub(), 0.);
-                                ui.label(RichText::new(strip_markdown_preview(&body)).size(11.5).color(theme::sub()));
-                            });
-                            ui.add_space(4.);
-                        }
-                    }
-                }
-
-                if self.chat.waiting {
-                    ui.horizontal_top(|ui| {
-                        let (av, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                        paint_avatar(ui, avatar_state.as_ref(), av.center(), 11., &bot_name, accent);
-                        Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(14).inner_margin(Margin::symmetric(13, 9)).show(ui, |ui| {
-                            ui.label(RichText::new("● ● ●").size(12.).color(theme::sub()));
-                        });
-                    });
-                }
-                ui.add_space(16.);
-            });
 
         if !self.chat.permissions.is_empty() {
             let comp_top = transcript_bottom;
@@ -1365,11 +1672,33 @@ impl App {
             );
         });
         let controls_y = layout.toolbar_top(comp) + 14.;
-        let attach_r = Rect::from_center_size(pos2(comp.left() + 26., controls_y), vec2(28., 28.));
-        let attach = hit(ui, attach_r, "bot_attach").on_hover_text("Attach files");
-        art::icon_resp(ui, attach_r.center(), Icon::Paperclip, 13.5, theme::fg2(), &attach);
+        let attach_r = Rect::from_center_size(pos2(comp.left() + 24., controls_y), vec2(26., 26.));
+        let attach = hit(ui, attach_r, "bot_attach").on_hover_text("Add files");
+        art::icon_resp(ui, attach_r.center(), Icon::Plus, 14., theme::fg2(), &attach);
         if attach.clicked() {
             self.attach_file();
+        }
+        let slash_r = Rect::from_center_size(pos2(comp.left() + 52., controls_y), vec2(26., 26.));
+        let slash = hit(ui, slash_r, "bot_slash").on_hover_text("Quick commands");
+        art::icon_resp(ui, slash_r.center(), Icon::SlashBox, 13.5, theme::fg2(), &slash);
+        let mut insert_prompt: Option<&str> = None;
+        motion::menu(&slash, 210., |ui| {
+            for (label, text) in [
+                ("Summarize active work", "Give me a quick status update on what you're working on."),
+                ("Check inbox items", "Check my open inbox items and tell me what needs attention."),
+                ("Review recent changes", "Review the latest changes in this repository."),
+            ] {
+                if ui.button(label).clicked() {
+                    insert_prompt = Some(text);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(text) = insert_prompt {
+            if !self.draft.is_empty() && !self.draft.ends_with(' ') {
+                self.draft.push(' ');
+            }
+            self.draft.push_str(text);
         }
 
         let mut x = comp.right() - layout.inset - 14.;
@@ -1377,11 +1706,25 @@ impl App {
         let can_send = !self.draft.trim().is_empty() || !self.attachments.is_empty();
         let sending = self.chat.waiting;
         let send_resp = hit(ui, send_r, "bot_send").on_hover_text(if sending { "Stop" } else { "Send" });
-        ui.painter().circle_filled(send_r.center(), 14.5, if sending { theme::red().gamma_multiply(0.88) } else if can_send { theme::primary() } else { theme::surface_alt() });
-        if sending {
-            ui.painter().rect_filled(Rect::from_center_size(send_r.center(), vec2(8., 8.)), 1.5, theme::on_primary());
+        let send_fill = if sending {
+            theme::red().gamma_multiply(0.88)
+        } else if can_send {
+            theme::fg()
         } else {
-            ui.painter().text(send_r.center(), Align2::CENTER_CENTER, "↑", FontId::proportional(16.), if can_send { theme::on_primary() } else { theme::sub() });
+            theme::tint(34)
+        };
+        let send_ink = if sending {
+            Color32::WHITE
+        } else if can_send {
+            theme::bg()
+        } else {
+            theme::bg().gamma_multiply(0.8)
+        };
+        ui.painter().circle_filled(send_r.center(), 13.5, send_fill);
+        if sending {
+            ui.painter().rect_filled(Rect::from_center_size(send_r.center(), vec2(8., 8.)), 1.5, send_ink);
+        } else {
+            art::arrow_up(ui.painter(), send_r.center(), send_ink);
         }
         if send_resp.clicked() {
             if sending {
@@ -1393,11 +1736,11 @@ impl App {
         if enter_send && can_send {
             self.send_bot_prompt();
         }
-        x -= 36.;
-        let voice_r = Rect::from_center_size(pos2(x, controls_y), vec2(28., 28.));
+        x -= 32.;
+        let voice_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
         let in_call = self.call.is_some() || self.want_call;
         let voice = hit(ui, voice_r, "bot_voice").on_hover_text(if in_call { "End voice call" } else { "Start voice call" });
-        art::icon_resp(ui, voice_r.center(), Icon::Waveform, 14., if in_call { theme::primary() } else { theme::fg2() }, &voice);
+        art::icon_resp(ui, voice_r.center(), Icon::Waveform, 13.5, if in_call { theme::primary() } else { theme::fg2() }, &voice);
         if voice.clicked() {
             if in_call {
                 self.end_call();
@@ -1407,12 +1750,22 @@ impl App {
                 self.notice = "Start a bot session before calling.".into();
             }
         }
-        x -= 34.;
+        x -= 28.;
+        let mic_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
+        let mic = hit(ui, mic_r, "bot_mic").on_hover_text("Dictate");
+        art::icon_resp(ui, mic_r.center(), Icon::Mic, 13.5, theme::fg2(), &mic);
+        if mic.clicked() {
+            ui.ctx().memory_mut(|m| m.request_focus(prompt_id));
+            if let Err(msg) = voice::start_dictation() {
+                self.notice = msg.into();
+            }
+        }
+        x -= 24.;
 
         if self.chat.is_aicore() {
             let slot = Rect::from_min_max(
-                pos2(attach_r.right() + 6., controls_y - 13.),
-                pos2(x + 8., controls_y + 13.),
+                pos2((slash_r.right() + 6.).min(x), controls_y - 13.),
+                pos2(x, controls_y + 13.),
             );
             self.session_mode_picker(ui, comp, Some(slot));
             return;
@@ -1424,14 +1777,20 @@ impl App {
             .unwrap_or_default();
         let current_mode = &modes.default_devin_mode;
         let mode_label = cloud::format_devin_mode(current_mode);
-        let mw = (text_width(ui, &mode_label, FontId::proportional(11.5)) + 24.)
-            .min((x - attach_r.right()).max(0.));
-        let mode_r = Rect::from_center_size(pos2(x - mw * 0.5 + 8., controls_y), vec2(mw, 27.));
+        let mw = (text_width(ui, &mode_label, FontId::proportional(12.)) + 18.).min((x - slash_r.right() - 6.).max(0.));
+        let mode_r = Rect::from_center_size(pos2(x - mw * 0.5, controls_y), vec2(mw, 26.));
         let mode_resp = hit(ui, mode_r, "bot_mode");
-        ui.painter().rect_filled(mode_r, 13.5, theme::surface_alt());
-        ui.painter().rect_stroke(mode_r, 13.5, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
-        centered_label(ui, mode_r.left_center() + vec2(10., 0.), &mode_label,
-            FontId::proportional(11.5), theme::fg2(), (mw - 20.).max(0.));
+        if mode_resp.hovered() {
+            ui.painter().rect_filled(mode_r, 8, theme::tint(14));
+        }
+        centered_label(
+            ui,
+            pos2(mode_r.left() + 8., mode_r.center().y),
+            &mode_label,
+            FontId::proportional(12.),
+            theme::fg2(),
+            mw - 14.,
+        );
         let mut next_mode: Option<String> = None;
         motion::menu(&mode_resp, 180., |ui| {
             for mode in ["normal", "fast", "max", "lite", "gpt-6-3-astra"] {
@@ -1901,5 +2260,64 @@ mod tests {
         assert_eq!(needs.len(), 1);
         assert_eq!(snoozed.len(), 1);
         assert_eq!(done.len(), 2);
+    }
+
+    #[test]
+    fn ordered_list_bubbles_keep_numbers_and_inline_styles() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            chat_markdown::show(ui, "12. *Next* item", Color32::BLACK);
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert_eq!(labels, ["12.", "Next item"]);
+    }
+
+    #[test]
+    fn short_dm_bubbles_measure_compact_instead_of_full_width() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let short_w = chat_markdown::bubble_width(ui, "hi", 460.);
+            let long_w = chat_markdown::bubble_width(
+                ui,
+                "can you find some songs that have the exact same heroic fantasy orchestral vibe from that soundtrack across multiple lines",
+                460.,
+            );
+            assert!(short_w < 60., "expected compact bubble width, got {short_w}");
+            assert!(
+                long_w > 360. && long_w <= 460.,
+                "expected wrapped width within (360, 460], got {long_w}"
+            );
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn filters_internal_onboarding_prompt_and_caches_clean_dm_messages() {
+        let onboarding = "The user just opened their first conversation with you.\n\n<onboarding_welcome>\nHi, I'm Vera.\n</onboarding_welcome>";
+        assert!(is_internal_bot_prompt(onboarding));
+        assert!(!is_internal_bot_prompt("hi"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("bot-1.json");
+        let items = vec![
+            ChatItem::User(onboarding.into()),
+            ChatItem::Assistant("Hi, I'm Vera.".into()),
+            ChatItem::Thought {
+                text: "internal".into(),
+                expanded: false,
+            },
+            ChatItem::User("hi".into()),
+            ChatItem::Assistant("Hey!".into()),
+        ];
+        save_cached_bot_messages_to(&path, &items);
+        let loaded = cached_to_chat_items(&load_cached_bot_messages_from(&path));
+        assert_eq!(loaded.len(), 3);
+        assert!(matches!(&loaded[0], ChatItem::Assistant(s) if s == "Hi, I'm Vera."));
+        assert!(matches!(&loaded[1], ChatItem::User(s) if s == "hi"));
+        assert!(matches!(&loaded[2], ChatItem::Assistant(s) if s == "Hey!"));
     }
 }

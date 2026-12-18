@@ -126,8 +126,9 @@ impl Chat {
         let Some(t) = transport.as_ref() else {
             return changes;
         };
-        // Bound work on each tab so a busy stream cannot starve other tabs.
-        for _ in 0..256 {
+        // Drain initial session/load replay quickly; bound live streaming so busy tabs stay responsive.
+        let budget = if self.connected { 256 } else { 8192 };
+        for _ in 0..budget {
             let event = match t.events.try_recv() {
                 Ok(event) => event,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return changes,
@@ -161,6 +162,9 @@ impl Chat {
             changes.connected |= !was_connected && self.connected;
             if !was_connected && self.connected && !self.queue_paused {
                 self.send_next(t);
+            }
+            if !was_connected && self.connected {
+                return changes;
             }
             if was_connected && !self.connected {
                 self.pause_queue();

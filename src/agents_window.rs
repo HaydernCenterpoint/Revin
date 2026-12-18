@@ -1,12 +1,23 @@
 //! Window chrome and expanded sidebar shared by the Agents views.
 use super::*;
-use account::{DEVIN_WEB, SettingsTab};
+use account::SettingsTab;
 use snapicon::Icon;
 
 impl App {
     pub(super) fn agents_window(&self, width: f32) -> bool {
         matches!(self.view, View::Board | View::Sessions)
             || (self.view == View::Split && self.chatting && theme::desktop() && width >= 1040.)
+    }
+
+    pub(super) fn toggle_sidebar(&mut self) {
+        if self.view == View::Bots {
+            self.bots_page.sidebar_open = !self.bots_page.sidebar_open;
+        } else if self.sidebar {
+            self.sidebar = false;
+        } else {
+            self.sidebar = true;
+            self.side_panel = rail::SidePanel::Sessions;
+        }
     }
 
     fn history_buttons(&mut self, ui: &mut Ui, center: Pos2, salt: &str) {
@@ -163,16 +174,15 @@ impl App {
         }
     }
 
-    pub(super) fn agents_title(&mut self, ui: &mut Ui, bar: Rect, caption: f32) {
+    pub(super) fn agents_title(&mut self, ui: &mut Ui, bar: Rect, caption: f32, chrome_w: f32) {
         let p = ui.painter().clone();
         p.rect_filled(
             rect(bar.min, bar.width() - caption, bar.height()),
             0,
             theme::chrome(),
         );
-        let expanded = self.sidebar && self.side_panel == rail::SidePanel::Sessions;
         let x = bar.left() + if cfg!(target_os = "macos") { 96. } else { 22. };
-        let y = bar.top() + 16.;
+        let y = bar.center().y;
         let panel = Rect::from_center_size(pos2(x, y), vec2(24., 24.));
         let toggle = hit(ui, panel, "agents_panel").on_hover_text("Toggle sidebar");
         art::icon_resp(
@@ -184,24 +194,27 @@ impl App {
             &toggle,
         );
         if toggle.clicked() {
-            self.sidebar = !expanded;
-            self.side_panel = rail::SidePanel::Sessions;
+            self.toggle_sidebar();
         }
         let menu = rect(pos2(x + 13., y - 13.), 71., 26.);
         self.agents_switcher(ui, menu);
-        let left = bar.left()
-            + if expanded {
-                SIDEBAR_W
-            } else {
-                menu.right() - bar.left() + 8.
-            };
-        if expanded {
-            self.history_buttons(ui, pos2(left - 41., y), "sidebar_history");
-            p.vline(left, bar.y_range(), Stroke::new(1., theme::border()));
+        let content_left = bar.left() + chrome_w;
+        let vline_alpha = ((content_left - (menu.right() + 6.)) / 24.).clamp(0., 1.);
+        if vline_alpha > 0. {
+            p.vline(
+                content_left,
+                bar.y_range(),
+                Stroke::new(1., theme::border().gamma_multiply(vline_alpha)),
+            );
         }
+        let left = content_left.max(menu.right() + 8.);
         let cy = bar.center().y;
         let right = bar.right() - caption;
-        p.hline(left..=right, bar.bottom(), Stroke::new(1., theme::border()));
+        p.hline(
+            content_left..=right,
+            bar.bottom(),
+            Stroke::new(1., theme::border()),
+        );
         self.history_buttons(ui, pos2(left + 37., cy), "agents_history");
         let show_actions = self.view == View::Sessions && right - left >= 310.;
         let mut title_end = right - if show_actions { 150. } else { 60. };
@@ -396,70 +409,15 @@ impl App {
                 if index == 0 {
                     self.desktop.inbox = true;
                 } else {
-                    self.sidebar = !self.sidebar;
+                    self.toggle_sidebar();
                 }
             }
         }
     }
 
-    pub(super) fn session_navigation(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+    pub(super) fn sessions_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = ui.painter().clone();
-        let compact = area.height() < 350.;
-        let row_h = if compact { 24. } else { 31. };
-        let mut top = area.top() + 8.;
-        for (icon, label) in [
-            (Icon::Plus, "New session"),
-            (Icon::Clock, "Automations"),
-            (Icon::ShieldCheck, "Security"),
-            (Icon::GitPr, "Review"),
-            (Icon::BookOpen, "Wiki"),
-            (Icon::Sliders, "Customize"),
-        ] {
-            let mut row = rect(pos2(area.left() + 9., top), area.width() - 17., row_h);
-            top += row_h;
-            if matches!(icon, Icon::Plus) {
-                if !self.chatting && self.selected.is_none() {
-                    p.rect_filled(row, 6, theme::tint(16));
-                }
-                let bots = rect(row.right_top() - vec2(32., 0.), 32., row_h);
-                row.max.x = bots.left();
-                let open = hit(ui, bots, "Bots").on_hover_text("Bots");
-                art::icon_resp(ui, bots.center(), Icon::Bot, 14., theme::fg2(), &open);
-                if open.clicked() {
-                    self.open_bots_page();
-                }
-            }
-            let button = hit(ui, row, label);
-            art::icon_resp(
-                ui,
-                row.left_center() + vec2(15., 0.),
-                icon,
-                12.,
-                theme::fg2(),
-                &button,
-            );
-            p.text(
-                row.left_center() + vec2(32., 0.),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(13.),
-                theme::fg(),
-            );
-            if button.clicked() {
-                match icon {
-                    Icon::Plus => {
-                        self.open_new();
-                        self.goto_view(View::Sessions);
-                    }
-                    Icon::Clock => self.open_settings(SettingsTab::Automations),
-                    Icon::ShieldCheck => self.browse(&format!("{DEVIN_WEB}/settings/security")),
-                    Icon::GitPr => self.show_panel(rail::SidePanel::Review),
-                    Icon::BookOpen => self.browse(&format!("{DEVIN_WEB}/wiki")),
-                    _ => self.open_settings(SettingsTab::Desktop),
-                }
-            }
-        }
-        let y = top + 24.;
+        let y = area.top() + 20.;
         let title = rect(pos2(area.left() + 9., y - 15.), 150., 30.);
         if hit(ui, title, "all_sessions").clicked() {
             self.goto_view(View::Board);
@@ -496,6 +454,6 @@ impl App {
                 }
             }
         }
-        y + 16.
+        y + 18.
     }
 }

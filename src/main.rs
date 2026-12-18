@@ -985,7 +985,7 @@ impl App {
             for (view, label) in [
                 (View::Board, "Sessions"),
                 (View::Sessions, "Agents view"),
-                (View::Editor, "IDE view (RSCode)"),
+                (View::Editor, "IDE view (Devin)"),
                 (View::Split, "Split view"),
                 (View::Browser, "Browser"),
                 (View::Bots, "Bots"),
@@ -1051,7 +1051,7 @@ impl App {
         }
     }
 
-    fn title_bar(&mut self, ui: &mut Ui, screen: Rect, signed_in: bool) {
+    fn title_bar(&mut self, ui: &mut Ui, screen: Rect, signed_in: bool, agents_chrome_w: f32) {
         let bar = rect(screen.min, screen.width(), TOP_BAR);
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -1125,7 +1125,7 @@ impl App {
             return;
         }
         if self.agents_window(screen.width()) {
-            self.agents_title(ui, bar, caption_w);
+            self.agents_title(ui, bar, caption_w, agents_chrome_w);
             return;
         }
 
@@ -1137,7 +1137,7 @@ impl App {
             let panel_r = rect(pos2(start, y - 14.), 30., 28.);
             let panel = hit(ui, panel_r, "tb_panel").on_hover_text("Toggle sidebar");
             if panel.clicked() {
-                self.sidebar = !self.sidebar;
+                self.toggle_sidebar();
             }
             art::icon_resp(
                 ui,
@@ -1291,18 +1291,12 @@ impl App {
     }
 
     fn navigation(&mut self, ui: &mut Ui, r: Rect) {
-        let p = ui.painter().clone();
-        p.rect_filled(r, 0, theme::chrome());
-        let top = self.session_navigation(ui, r);
+        self.unified_sidebar(ui, r, 1.);
+    }
+
+    fn session_list_ui(&mut self, ui: &mut Ui, r: Rect) {
         let entries = self.matching_sessions();
-        let mut list = child(
-            ui,
-            Rect::from_min_max(
-                pos2(r.left() + 8., top),
-                pos2(r.right() - 8., r.bottom()),
-            ),
-            "sessions",
-        );
+        let mut list = child(ui, r, "sessions");
         let mut open = None;
         ScrollArea::vertical().show(&mut list, |ui| {
             self.tab_list(ui);
@@ -1415,10 +1409,21 @@ impl eframe::App for App {
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
         self.art.animated = self.prefs.desktop.animated_bg;
         let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
-        self.title_bar(ui, screen, signed_in);
+        let ease = emath::easing::cubic_out;
+        let agents = signed_in && self.agents_window(screen.width());
+        let side_open = signed_in && self.sidebar && (agents || self.view == View::Tools);
+        let side_t = ctx.animate_bool_with_time_and_easing(
+            Id::unique("sidebar_open"),
+            side_open,
+            motion::OPEN,
+            ease,
+        );
+        let replace_rail =
+            (agents || self.view == View::Tools) && self.side_panel == rail::SidePanel::Sessions;
+        let agents_chrome_w = sidebar_chrome_width(replace_rail, side_t);
+        self.title_bar(ui, screen, signed_in, agents_chrome_w);
 
         let mut area = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
-        let ease = emath::easing::cubic_out;
 
         // Terminal drawer slides up from the bottom edge.
         let term_t = ctx.animate_bool_with_time_and_easing(
@@ -1444,40 +1449,35 @@ impl eframe::App for App {
         if signed_in {
             self.desktop_shortcuts(&ctx);
         }
-        // The compact rail replaces the expanded sidebar in the Agents window.
-        let agents = self.agents_window(screen.width());
-        let side_open = signed_in && self.sidebar && (agents || self.view == View::Tools);
-        let expanded = agents && side_open && self.side_panel == rail::SidePanel::Sessions;
-        if signed_in && agents {
+        if agents {
             let status = rect(pos2(screen.left(), area.bottom() - 24.), screen.width(), 24.);
             self.agents_status(ui, status);
             area.max.y = status.top() - 1.;
         }
-        if signed_in && self.view != View::Editor && !expanded {
-            self.rail(ui, rect(area.min, rail::RAIL_W, area.height()));
-            area.min.x += rail::RAIL_W;
-        }
-        let side_t = ctx.animate_bool_with_time_and_easing(
-            Id::unique("sidebar_open"),
-            side_open,
-            motion::OPEN,
-            ease,
-        );
-        if side_t > 0. {
-            let shown = SIDEBAR_W * side_t;
-            if expanded {
-                area.min.y -= 9.;
+        // Smoothly morph the single sidebar between 52 px (icon-only) and 300 px (icons + labels + sessions).
+        if replace_rail {
+            let side_rect = rect(area.min, agents_chrome_w, area.height());
+            let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(side_rect));
+            side.set_clip_rect(side_rect);
+            self.unified_sidebar(&mut side, side_rect, side_t);
+            area.min.x += agents_chrome_w;
+        } else {
+            if signed_in && self.view != View::Editor {
+                self.rail(ui, rect(area.min, rail::RAIL_W, area.height()));
+                area.min.x += rail::RAIL_W;
             }
-            let full = rect(
-                pos2(area.min.x + shown - SIDEBAR_W, area.min.y),
-                SIDEBAR_W,
-                area.height(),
-            );
-            let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(full));
-            side.set_clip_rect(rect(area.min, shown, area.height()));
-            self.side_panel_ui(&mut side, full);
-            area.min.x += shown;
-            area.min.y = screen.top() + TOP_BAR;
+            if side_t > 0. {
+                let shown = SIDEBAR_W * side_t;
+                let full = rect(
+                    pos2(area.min.x + shown - SIDEBAR_W, area.min.y),
+                    SIDEBAR_W,
+                    area.height(),
+                );
+                let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(full));
+                side.set_clip_rect(rect(area.min, shown, area.height()));
+                self.side_panel_ui(&mut side, full);
+                area.min.x += shown;
+            }
         }
 
         // Each new screen fades in while rising into place.
@@ -1488,10 +1488,8 @@ impl eframe::App for App {
             self.screen_since = now;
         }
         let screen_t = motion::progress(&ctx, now - self.screen_since, 0.32);
-        if signed_in && agents {
-            if expanded {
-                ui.painter().vline(area.left(), area.y_range(), Stroke::new(1., theme::border()));
-            }
+        if agents {
+            ui.painter().vline(area.left(), area.y_range(), Stroke::new(1., theme::border()));
             area = area.shrink2(vec2(1., 0.));
             area.min.y += 1.;
         }
@@ -1856,4 +1854,23 @@ fn search_icon_focuses_input_and_typing_preserves_alignment() {
         let _ = frame(vec![Event::Text("editor".into())]);
         check_center(frame(vec![]), "editor");
     }
+}
+
+fn sidebar_chrome_width(replace_rail: bool, side_t: f32) -> f32 {
+    let t = side_t.clamp(0., 1.);
+    if replace_rail {
+        rail::RAIL_W + (SIDEBAR_W - rail::RAIL_W) * t
+    } else {
+        rail::RAIL_W + SIDEBAR_W * t
+    }
+}
+
+#[test]
+fn agents_sidebar_width_interpolates_smoothly_without_overshoot() {
+    assert_eq!(sidebar_chrome_width(true, 0.), rail::RAIL_W);
+    assert_eq!(sidebar_chrome_width(true, 1.), SIDEBAR_W);
+    let mid = sidebar_chrome_width(true, 0.5);
+    assert!(mid > rail::RAIL_W && mid < SIDEBAR_W);
+    assert_eq!(sidebar_chrome_width(false, 0.), rail::RAIL_W);
+    assert_eq!(sidebar_chrome_width(false, 1.), rail::RAIL_W + SIDEBAR_W);
 }

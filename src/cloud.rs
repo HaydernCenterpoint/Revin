@@ -5,8 +5,12 @@ use std::{
     fs,
     io::Write,
     process::Stdio,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Mutex, OnceLock,
+        mpsc::{self, Receiver},
+    },
     thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -217,6 +221,7 @@ pub struct BotTemplate {
 pub struct BotDetail {
     pub bot_id: String,
     pub org_id: String,
+    pub devin_id: String,
     pub name: String,
     pub avatar_url: String,
     pub archived: bool,
@@ -385,6 +390,15 @@ pub fn exchange_devin_token(creds: &Credentials) -> Result<String, String> {
     if creds.api_key.starts_with("devin-session-token$") {
         return Ok(creds.api_key.clone());
     }
+    static CACHE: OnceLock<Mutex<Option<(String, String, Instant)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((key, tok, at)) = guard.as_ref()
+        && key == &creds.api_key
+        && at.elapsed() < Duration::from_secs(600)
+    {
+        return Ok(tok.clone());
+    }
     let url = format!(
         "{}/exa.seat_management_pb.SeatManagementService/GetSelfDevinSessionToken",
         creds.api_server_url
@@ -407,11 +421,15 @@ pub fn exchange_devin_token(creds: &Credentials) -> Result<String, String> {
         ],
         Some(&body),
     )?;
-    res["sessionToken"]
+    let token = res["sessionToken"]
         .as_str()
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
-        .ok_or_else(|| "Empty Devin session token".into())
+        .ok_or_else(|| "Empty Devin session token".to_string())?;
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((creds.api_key.clone(), token.clone(), Instant::now()));
+    }
+    Ok(token)
 }
 
 pub fn format_unix_reset(ts: i64) -> String {
@@ -1117,6 +1135,13 @@ pub fn fetch_bot_detail(bot_id: &str, org_id: &str, inbox_board_id: &str) -> Res
         detail.org_id = b["org_id"].as_str().unwrap_or_default().to_string();
     }
     if let Ok(sess) = session {
+        if let Some(did) = sess["devin_id"]
+            .as_str()
+            .or_else(|| sess["session"]["devin_id"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            detail.devin_id = did.to_string();
+        }
         detail.session_status = sess["status"]
             .as_str()
             .or_else(|| sess["session"]["status"].as_str())

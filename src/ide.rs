@@ -598,18 +598,75 @@ pub fn patch_rscode_watermark_bytes(bytes: &mut [u8]) -> bool {
     true
 }
 
+/// Exact-length in-place branding replacements for Devin Rust's managed IDE runtime binary.
+pub fn patch_ide_branding_bytes(bytes: &mut [u8]) -> bool {
+    let mut changed = patch_rscode_watermark_bytes(bytes);
+    const PAIRS: &[(&[u8], &[u8])] = &[
+        (b"\"nameShort\": \"RSCode\"", b"\"nameShort\": \"Devin\" "),
+        (b"\"nameLong\": \"RSCode\"", b"\"nameLong\": \"Devin\" "),
+        (b"core editor in RSCode is", b"core editor in Devin  is"),
+        (b"RSCode comes with the", b"Devin  comes with the"),
+        (b"RSCode's IntelliSense", b"Devin's  IntelliSense"),
+        (b"features in RSCode.", b"features in Devin ."),
+        (b"\"RSCode: the extension", b"\"Devin:  the extension"),
+        (b"\"The RSCode icon:", b"\"The Devin  icon:"),
+        (b"\"RSCode: the look", b"\"Devin:  the look"),
+        (b"releases of RSCode.", b"releases of Devin ."),
+    ];
+    for &(needle, replacement) in PAIRS {
+        debug_assert_eq!(needle.len(), replacement.len());
+        let mut offset = 0usize;
+        while let Some(rel) = find_subslice(&bytes[offset..], needle) {
+            let pos = offset + rel;
+            bytes[pos..pos + needle.len()].copy_from_slice(replacement);
+            offset = pos + needle.len();
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn patch_managed_product_json(bin: &Path) {
+    let Some(dir) = bin.parent() else {
+        return;
+    };
+    let candidates = [
+        dir.join("resources/app/product.json"),
+        dir.join("../Resources/app/product.json"),
+    ];
+    for path in candidates {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(mut val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let mut changed = false;
+        for key in ["nameShort", "nameLong"] {
+            if val[key].as_str() != Some("Devin") {
+                val[key] = json!("Devin");
+                changed = true;
+            }
+        }
+        if changed && let Ok(pretty) = serde_json::to_string_pretty(&val) {
+            let _ = fs::write(&path, pretty);
+        }
+    }
+}
+
 pub fn patch_managed_rscode_watermark(bin: &Path) {
     if !bin.starts_with(rscode_base_dir()) {
         return;
     }
-    let marker = bin.with_file_name(".devin-watermark-v1");
+    patch_managed_product_json(bin);
+    let marker = bin.with_file_name(".devin-brand-v2");
     if marker.is_file() {
         return;
     }
     let Ok(mut bytes) = fs::read(bin) else {
         return;
     };
-    if patch_rscode_watermark_bytes(&mut bytes) {
+    if patch_ide_branding_bytes(&mut bytes) {
         let tmp = bin.with_extension("devin-tmp");
         if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, bin).is_ok() {
             #[cfg(target_os = "macos")]
@@ -667,15 +724,15 @@ fn download_and_install_rscode() -> Result<PathBuf, String> {
             RSCODE_RELEASES_API,
         ])
         .output()
-        .map_err(|e| format!("Could not query RSCode releases: {e}"))?;
+        .map_err(|e| format!("Could not query Devin IDE releases: {e}"))?;
     if !meta.status.success() {
         return Err(format!(
-            "RSCode release lookup failed: {}",
+            "Devin IDE release lookup failed: {}",
             String::from_utf8_lossy(&meta.stderr).trim()
         ));
     }
     let parsed: Value = serde_json::from_slice(&meta.stdout)
-        .map_err(|e| format!("Could not parse RSCode release metadata: {e}"))?;
+        .map_err(|e| format!("Could not parse Devin IDE release metadata: {e}"))?;
     let suffix = release_asset_suffix();
     let url = parsed["assets"]
         .as_array()
@@ -687,20 +744,20 @@ fn download_and_install_rscode() -> Result<PathBuf, String> {
                     .flatten()
             })
         })
-        .ok_or_else(|| format!("No RSCode release asset ending with {suffix}"))?;
+        .ok_or_else(|| format!("No Devin IDE release asset ending with {suffix}"))?;
 
     let dest = rscode_base_dir().join("rscode");
-    fs::create_dir_all(&dest).map_err(|e| format!("Could not create RSCode directory: {e}"))?;
+    fs::create_dir_all(&dest).map_err(|e| format!("Could not create Devin IDE directory: {e}"))?;
     let archive = std::env::temp_dir().join(format!("devin-rust-rscode-{suffix}"));
     let dl = std::process::Command::new(curl)
         .args(["-fsSL", "-o"])
         .arg(&archive)
         .arg(&url)
         .output()
-        .map_err(|e| format!("Failed downloading RSCode: {e}"))?;
+        .map_err(|e| format!("Failed downloading Devin IDE: {e}"))?;
     if !dl.status.success() {
         return Err(format!(
-            "RSCode download failed: {}",
+            "Devin IDE download failed: {}",
             String::from_utf8_lossy(&dl.stderr).trim()
         ));
     }
@@ -722,15 +779,15 @@ fn download_and_install_rscode() -> Result<PathBuf, String> {
             .output()
     };
     let _ = fs::remove_file(&archive);
-    let extract = extract.map_err(|e| format!("Could not extract RSCode archive: {e}"))?;
+    let extract = extract.map_err(|e| format!("Could not extract Devin IDE archive: {e}"))?;
     if !extract.status.success() {
         return Err(format!(
-            "RSCode extract failed: {}",
+            "Devin IDE extract failed: {}",
             String::from_utf8_lossy(&extract.stderr).trim()
         ));
     }
     find_rscode_in_dir(&dest)
-        .ok_or_else(|| format!("RSCode extracted to {}, but binary was not found.", dest.display()))
+        .ok_or_else(|| format!("Devin IDE extracted to {}, but binary was not found.", dest.display()))
 }
 
 pub struct IdeState {
@@ -795,7 +852,7 @@ impl IdeState {
         let user_data = base.join("rscode-data");
         let ext_dir = base.join("rscode-extensions");
         if let Err(e) = seed_rscode_settings(&user_data) {
-            self.error = format!("Could not prepare RSCode settings: {e}");
+            self.error = format!("Could not prepare Devin IDE settings: {e}");
             return;
         }
         let _ = sync_rscode_theme(&user_data, theme::current_id());
@@ -933,7 +990,7 @@ impl App {
                 Ok(bin) => {
                     self.ide.rscode_bin = Some(bin);
                     self.ide.error.clear();
-                    self.notice = "RSCode engine installed and ready.".into();
+                    self.notice = "Devin IDE installed and ready.".into();
                 }
                 Err(e) => {
                     self.ide.error = e.clone();
@@ -1150,7 +1207,7 @@ impl App {
             ("Help", &[
                 ("Show All Commands", "workbench.action.showCommands"),
                 ("Keyboard Shortcuts", "workbench.action.openGlobalKeybindings"),
-                ("Restart RSCode Engine", "__restart_rscode"),
+                ("Restart Devin IDE", "__restart_rscode"),
                 ("Switch to Built-in Editor", "__toggle_engine"),
                 ("Switch to Agents View", "__agents"),
             ]),
@@ -1263,7 +1320,7 @@ impl App {
                 .x
                 .clamp(min_l + sw * 0.5, max_r - sw * 0.5);
             let sr = Rect::from_center_size(pos2(scx, y), vec2(sw, 24.));
-            let sresp = hit(ui, sr, "ide_tb_search").on_hover_text("Go to file in RSCode (Ctrl+P)");
+            let sresp = hit(ui, sr, "ide_tb_search").on_hover_text("Go to file in Devin (Ctrl+P)");
             p.rect_filled(sr, 6, theme::surface());
             p.rect_stroke(sr, 6, Stroke::new(1., theme::border()), StrokeKind::Inside);
             art::glyph(&p, pos2(sr.left() + 14., y), '\u{e721}', 11., theme::sub());
@@ -1368,11 +1425,11 @@ impl App {
         let msg = if !self.ide.error.is_empty() {
             self.ide.error.as_str()
         } else if cfg!(windows) && self.ide.host.is_running() {
-            "Close menu to return to RSCode"
+            "Close menu to return to Devin IDE"
         } else if cfg!(windows) {
-            "Starting RSCode IDE engine..."
+            "Starting Devin IDE..."
         } else {
-            "RSCode is running in a linked window with Devin AI bridge active."
+            "Devin IDE is running in a linked window with Devin AI bridge active."
         };
         p.text(
             pos2(r.center().x, r.center().y - 14.),
@@ -1383,7 +1440,7 @@ impl App {
         );
         if !cfg!(windows) || !self.ide.error.is_empty() {
             let btn_r = Rect::from_center_size(pos2(r.center().x - 74., r.center().y + 22.), vec2(138., 30.));
-            if ui.place(btn_r, Button::new("Relaunch RSCode")).clicked() {
+            if ui.place(btn_r, Button::new("Relaunch Devin IDE")).clicked() {
                 let folder = self.folder.clone();
                 self.ide.restart(&self.ctx, &folder);
             }
@@ -1402,11 +1459,11 @@ impl App {
         p.rect_stroke(card, 12, Stroke::new(1., theme::border()), StrokeKind::Inside);
         let mut inner = child(ui, card.shrink(22.), "rscode_setup");
         inner.vertical(|ui| {
-            ui.label(RichText::new("RSCode IDE Engine").font(semi(16.)).color(theme::fg()));
+            ui.label(RichText::new("Devin IDE").font(semi(16.)).color(theme::fg()));
             ui.add_space(6.);
             ui.label(
                 RichText::new(
-                    "Wrap RSCode (VS Code rebuilt in Rust) inside Devin Rust's IDE view alongside Devin AI, extensions, Git, and terminal.",
+                    "Run Devin IDE inside this window alongside Devin AI, extensions, Git, and terminal.",
                 )
                 .size(13.)
                 .color(theme::sub()),
@@ -1419,9 +1476,9 @@ impl App {
             ui.horizontal(|ui| {
                 if self.ide.installing {
                     ui.spinner();
-                    ui.label(RichText::new("Downloading and extracting RSCode...").color(theme::fg2()));
+                    ui.label(RichText::new("Downloading and extracting Devin IDE...").color(theme::fg2()));
                 } else {
-                    if ui.button("Install RSCode Engine").clicked() {
+                    if ui.button("Install Devin IDE").clicked() {
                         self.ide.start_install(self.ctx.clone());
                     }
                     if ui.button("Use Built-in Rust Editor").clicked() {
@@ -1491,12 +1548,12 @@ impl App {
             let eng_label = if self.ide.engine == IdeEngine::RsCode {
                 "Switch to Built-in editor"
             } else {
-                "Switch to RSCode IDE"
+                "Switch to Devin IDE"
             };
             for (idx, icon, label) in [
                 (3u8, snapicon::Icon::ExternalLink, "Open in Agents view"),
                 (4u8, snapicon::Icon::Code, eng_label),
-                (5u8, snapicon::Icon::Refresh, "Restart RSCode engine"),
+                (5u8, snapicon::Icon::Refresh, "Restart Devin IDE"),
             ] {
                 let (rr, resp) = hover_row(ui, 30.);
                 snapicon::paint_resp(ui, pos2(rr.left() + 16., rr.center().y), icon, 12.5, theme::fg2(), &resp);
@@ -1636,7 +1693,7 @@ impl App {
                 let cw = (text_width(ui, &badge, FontId::proportional(11.5)) + 30.).min(comp_r.width());
                 let cr = rect(pos2(comp_r.left(), comp_r.top() - 26.), cw, 20.);
                 let cbtn = hit(ui, cr, "ide_ctx_attach")
-                    .on_hover_text("Attach active RSCode file/selection to prompt");
+                    .on_hover_text("Attach active Devin IDE file/selection to prompt");
                 p.rect_filled(cr, 5, theme::tint(8));
                 art::icon_resp(ui, pos2(cr.left() + 11., cr.center().y), snapicon::Icon::FileText, 11., theme::primary(), &cbtn);
                 text_fit(ui, pos2(cr.left() + 22., cr.top() + 3.), &badge, 11.5, theme::fg2(), cw - 26.);
@@ -1858,5 +1915,18 @@ mod tests {
         assert!(text.contains("M18.585 20.129"));
         assert!(!text.contains("M442 172H582A120"));
         assert!(!patch_rscode_watermark_bytes(&mut fake_bin));
+    }
+
+    #[test]
+    fn patch_ide_branding_rebrands_product_names_at_exact_length() {
+        let mut fake = b"{\"nameShort\": \"RSCode\",\"nameLong\": \"RSCode\",\"cert\":\"0\\x06RSCode0\"}".to_vec();
+        let orig_len = fake.len();
+        assert!(patch_ide_branding_bytes(&mut fake));
+        assert_eq!(fake.len(), orig_len);
+        let text = std::str::from_utf8(&fake).unwrap();
+        assert!(text.contains("\"nameShort\": \"Devin\" "));
+        assert!(text.contains("\"nameLong\": \"Devin\" "));
+        assert!(text.contains("0\\x06RSCode0"));
+        assert!(!patch_ide_branding_bytes(&mut fake));
     }
 }
