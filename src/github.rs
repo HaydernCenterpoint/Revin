@@ -1,10 +1,11 @@
 //! Pull requests from GitHub: the signed-in user's PRs plus recent PRs of local git repos.
 //! The token comes from Git Credential Manager, so no extra sign-in is needed.
 use crate::cloud::CloudPr;
+use chrono::{DateTime, Local, NaiveDate};
 use eframe::egui::Context;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -96,13 +97,275 @@ pub fn parse_pr(p: &Value) -> Option<CloudPr> {
     })
 }
 
-/// The signed-in GitHub login and the PRs to show.
-fn fetch(repos: &[PathBuf]) -> Result<(String, Vec<CloudPr>), String> {
-    let token = std::env::var("GH_TOKEN")
+const GRAPHQL_API: &str = "https://api.github.com/graphql";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GithubDayActivity {
+    pub contributions: u64,
+    pub level: u8,
+    pub commits: u64,
+    pub prs_opened: u64,
+    pub prs_merged: u64,
+    pub commit_repos: Vec<(String, u64)>,
+    pub pr_notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GithubActivity {
+    pub login: String,
+    pub start: String,
+    pub end: String,
+    pub total_contributions: u64,
+    pub total_commits: u64,
+    pub total_prs_opened: u64,
+    pub total_prs_merged: u64,
+    pub days: BTreeMap<NaiveDate, GithubDayActivity>,
+}
+
+pub fn normalize_username(raw: &str) -> Result<Option<String>, String> {
+    let clean = raw.trim().trim_start_matches('@').trim();
+    if clean.is_empty() {
+        return Ok(None);
+    }
+    let valid = clean.len() <= 39
+        && !clean.starts_with('-')
+        && !clean.ends_with('-')
+        && clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !valid {
+        return Err("Enter a valid GitHub username.".into());
+    }
+    Ok(Some(clean.to_owned()))
+}
+
+fn github_token() -> Result<String, String> {
+    std::env::var("GH_TOKEN")
         .or_else(|_| std::env::var("GITHUB_TOKEN"))
         .ok()
         .or_else(credential_token)
-        .ok_or("Sign in to GitHub with Git (Git Credential Manager) to see your pull requests.")?;
+        .ok_or_else(|| {
+            "Sign in to GitHub with Git (Git Credential Manager) to see your GitHub activity."
+                .into()
+        })
+}
+
+fn short_repo(full: &str) -> String {
+    full.rsplit('/').next().unwrap_or(full).to_owned()
+}
+
+fn parse_local_day(ts: &str) -> Option<NaiveDate> {
+    DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|dt| dt.with_timezone(&Local).date_naive())
+}
+
+pub fn parse_activity_response(body: &Value) -> Result<GithubActivity, String> {
+    if let Some(err) = body["errors"]
+        .as_array()
+        .and_then(|arr| arr.first())
+        .and_then(|e| e["message"].as_str())
+    {
+        return Err(err.to_owned());
+    }
+    let user = if !body["data"]["viewer"].is_null() {
+        &body["data"]["viewer"]
+    } else if !body["data"]["user"].is_null() {
+        &body["data"]["user"]
+    } else {
+        return Err("GitHub user not found.".into());
+    };
+    let login = user["login"].as_str().unwrap_or_default().to_owned();
+    let cc = &user["contributionsCollection"];
+    let cal = &cc["contributionCalendar"];
+    let mut days: BTreeMap<NaiveDate, GithubDayActivity> = BTreeMap::new();
+    let mut first_date: Option<String> = None;
+    let mut last_date: Option<String> = None;
+    for week in cal["weeks"].as_array().into_iter().flatten() {
+        for day in week["contributionDays"].as_array().into_iter().flatten() {
+            let Some(date_str) = day["date"].as_str() else {
+                continue;
+            };
+            let Ok(date) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") else {
+                continue;
+            };
+            if first_date.is_none() {
+                first_date = Some(date_str.to_owned());
+            }
+            last_date = Some(date_str.to_owned());
+            let level = match day["contributionLevel"].as_str().unwrap_or_default() {
+                "FIRST_QUARTILE" => 1,
+                "SECOND_QUARTILE" => 2,
+                "THIRD_QUARTILE" => 3,
+                "FOURTH_QUARTILE" => 4,
+                _ => 0,
+            };
+            let entry = days.entry(date).or_default();
+            entry.contributions = day["contributionCount"].as_u64().unwrap_or(0);
+            entry.level = level;
+        }
+    }
+
+    let mut repo_counts: HashMap<NaiveDate, HashMap<String, u64>> = HashMap::new();
+    for by_repo in cc["commitContributionsByRepository"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let repo_name = short_repo(
+            by_repo["repository"]["nameWithOwner"]
+                .as_str()
+                .unwrap_or_default(),
+        );
+        for node in by_repo["contributions"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let count = node["commitCount"].as_u64().unwrap_or(0);
+            if count == 0 {
+                continue;
+            }
+            let Some(date) = node["occurredAt"].as_str().and_then(parse_local_day) else {
+                continue;
+            };
+            days.entry(date).or_default().commits += count;
+            if !repo_name.is_empty() {
+                *repo_counts
+                    .entry(date)
+                    .or_default()
+                    .entry(repo_name.clone())
+                    .or_insert(0) += count;
+            }
+        }
+    }
+    for (date, map) in repo_counts {
+        let mut pairs: Vec<(String, u64)> = map.into_iter().collect();
+        pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        days.entry(date).or_default().commit_repos = pairs;
+    }
+
+    let mut total_prs_merged = 0u64;
+    for node in cc["pullRequestContributions"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let pr = &node["pullRequest"];
+        let num = pr["number"].as_u64().unwrap_or(0);
+        let title = pr["title"].as_str().unwrap_or_default();
+        let repo = short_repo(pr["repository"]["nameWithOwner"].as_str().unwrap_or_default());
+        let tag = if repo.is_empty() {
+            format!("#{num} {title}")
+        } else {
+            format!("#{num} {repo} — {title}")
+        };
+        if let Some(date) = node["occurredAt"].as_str().and_then(parse_local_day) {
+            let entry = days.entry(date).or_default();
+            entry.prs_opened += 1;
+            let note = format!("Opened {tag}");
+            if !entry.pr_notes.contains(&note) {
+                entry.pr_notes.push(note);
+            }
+        }
+        if pr["merged"].as_bool() == Some(true)
+            && let Some(date) = pr["mergedAt"].as_str().and_then(parse_local_day)
+        {
+            let entry = days.entry(date).or_default();
+            entry.prs_merged += 1;
+            total_prs_merged += 1;
+            let note = format!("Merged {tag}");
+            if !entry.pr_notes.contains(&note) {
+                entry.pr_notes.push(note);
+            }
+        }
+    }
+
+    Ok(GithubActivity {
+        login,
+        start: first_date.unwrap_or_default(),
+        end: last_date.unwrap_or_default(),
+        total_contributions: cal["totalContributions"].as_u64().unwrap_or(0),
+        total_commits: cc["totalCommitContributions"].as_u64().unwrap_or(0),
+        total_prs_opened: cc["totalPullRequestContributions"].as_u64().unwrap_or(0),
+        total_prs_merged,
+        days,
+    })
+}
+
+fn fetch_activity(target: Option<&str>) -> Result<GithubActivity, String> {
+    let token = github_token()?;
+    let auth = format!("Bearer {token}");
+    let to = chrono::Utc::now();
+    let from = to - chrono::Duration::days(182);
+    let fields = r#"
+        login
+        contributionsCollection(from: $from, to: $to) {
+          totalCommitContributions
+          totalPullRequestContributions
+          contributionCalendar {
+            totalContributions
+            weeks {
+              contributionDays {
+                date
+                contributionCount
+                contributionLevel
+              }
+            }
+          }
+          commitContributionsByRepository(maxRepositories: 30) {
+            repository { nameWithOwner }
+            contributions(first: 100) {
+              nodes { occurredAt commitCount }
+            }
+          }
+          pullRequestContributions(first: 100) {
+            nodes {
+              occurredAt
+              pullRequest {
+                number
+                title
+                merged
+                mergedAt
+                repository { nameWithOwner }
+              }
+            }
+          }
+        }
+    "#;
+    let body = if let Some(login) = target {
+        serde_json::json!({
+            "query": format!("query($login: String!, $from: DateTime!, $to: DateTime!) {{ user(login: $login) {{ {fields} }} }}"),
+            "variables": {
+                "login": login,
+                "from": from.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                "to": to.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            }
+        })
+    } else {
+        serde_json::json!({
+            "query": format!("query($from: DateTime!, $to: DateTime!) {{ viewer {{ {fields} }} }}"),
+            "variables": {
+                "from": from.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                "to": to.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            }
+        })
+    };
+    let resp = crate::cloud::curl_json(
+        "POST",
+        GRAPHQL_API,
+        &[
+            ("Authorization", &auth),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/vnd.github+json"),
+            ("User-Agent", "devin-rust"),
+        ],
+        Some(&body),
+    )?;
+    parse_activity_response(&resp)
+}
+
+/// The signed-in GitHub login and the PRs to show.
+fn fetch(repos: &[PathBuf]) -> Result<(String, Vec<CloudPr>), String> {
+    let token = github_token()?;
     let auth = format!("Bearer {token}");
     let get = |path: &str| {
         crate::cloud::curl_json(
@@ -163,9 +426,59 @@ pub struct GithubPrs {
     pub loading: bool,
     last_refresh: Option<Instant>,
     rx: Option<Receiver<Result<(String, Vec<CloudPr>), String>>>,
+    pub activity: Option<GithubActivity>,
+    pub activity_target: String,
+    pub activity_loading: bool,
+    pub activity_error: String,
+    activity_rx: Option<Receiver<Result<GithubActivity, String>>>,
 }
 
 impl GithubPrs {
+    pub fn refresh_activity(&mut self, ctx: Context, target: &str) {
+        let normalized = match normalize_username(target) {
+            Ok(v) => v,
+            Err(err) => {
+                self.activity_loading = false;
+                self.activity_rx = None;
+                self.activity_error = err;
+                return;
+            }
+        };
+        let next_target = normalized.clone().unwrap_or_default();
+        if self.activity_target != next_target {
+            self.activity = None;
+        }
+        self.activity_target = next_target;
+        self.activity_loading = true;
+        self.activity_error.clear();
+        let (tx, rx) = mpsc::channel();
+        self.activity_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(fetch_activity(normalized.as_deref()));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn poll_activity(&mut self) {
+        let Some(result) = self.activity_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.activity_loading = false;
+        self.activity_rx = None;
+        match result {
+            Ok(activity) => {
+                if self.login.is_empty() && self.activity_target.is_empty() {
+                    self.login = activity.login.clone();
+                }
+                self.activity = Some(activity);
+                self.activity_error.clear();
+            }
+            Err(err) => {
+                self.activity_error = err;
+            }
+        }
+    }
+
     pub fn refresh(&mut self, ctx: Context, repos: Vec<PathBuf>) {
         if self.loading {
             return;
@@ -266,6 +579,64 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(listed.state, "DRAFT");
+    }
+
+    #[test]
+    fn parses_github_graphql_activity_and_validates_usernames() {
+        assert_eq!(normalize_username("  @HaydernCenterpoint ").unwrap(), Some("HaydernCenterpoint".into()));
+        assert_eq!(normalize_username("   ").unwrap(), None);
+        assert!(normalize_username("bad user!").is_err());
+        assert!(normalize_username("-leading").is_err());
+
+        let payload = json!({
+            "data": {
+                "viewer": {
+                    "login": "HaydernCenterpoint",
+                    "contributionsCollection": {
+                        "totalCommitContributions": 12,
+                        "totalPullRequestContributions": 2,
+                        "contributionCalendar": {
+                            "totalContributions": 15,
+                            "weeks": [{
+                                "contributionDays": [
+                                    {"date": "2026-12-17", "contributionCount": 3, "contributionLevel": "FIRST_QUARTILE"},
+                                    {"date": "2026-12-18", "contributionCount": 12, "contributionLevel": "FOURTH_QUARTILE"}
+                                ]
+                            }]
+                        },
+                        "commitContributionsByRepository": [{
+                            "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"},
+                            "contributions": {"nodes": [
+                                {"occurredAt": "2026-12-18T12:00:00Z", "commitCount": 10}
+                            ]}
+                        }],
+                        "pullRequestContributions": {"nodes": [{
+                            "occurredAt": "2026-12-18T12:30:00Z",
+                            "pullRequest": {
+                                "number": 14,
+                                "title": "Desktop views",
+                                "merged": true,
+                                "mergedAt": "2026-12-18T13:00:00Z",
+                                "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"}
+                            }
+                        }]}
+                    }
+                }
+            }
+        });
+        let act = parse_activity_response(&payload).unwrap();
+        assert_eq!(act.login, "HaydernCenterpoint");
+        assert_eq!(act.total_contributions, 15);
+        assert_eq!(act.total_commits, 12);
+        assert_eq!(act.total_prs_opened, 2);
+        assert_eq!(act.total_prs_merged, 1);
+        let d18 = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        assert_eq!(act.days[&d18].contributions, 12);
+        assert_eq!(act.days[&d18].level, 4);
+        let commit_sum: u64 = act.days.values().map(|d| d.commits).sum();
+        assert_eq!(commit_sum, 10);
+        assert_eq!(act.days.values().map(|d| d.prs_opened).sum::<u64>(), 1);
+        assert_eq!(act.days.values().map(|d| d.prs_merged).sum::<u64>(), 1);
     }
 
     #[test]

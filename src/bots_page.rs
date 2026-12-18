@@ -23,6 +23,35 @@ pub fn is_internal_bot_prompt(text: &str) -> bool {
         || trimmed.starts_with("The user just opened their first conversation with you.")
 }
 
+/// Filters background system/housekeeping tool events from the bot typing/status bubble.
+pub fn is_internal_bot_tool(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with("session analysis")
+        || lower.contains("acu usage reset")
+        || lower == "stopped working"
+        || lower.contains("devin_board_manage")
+}
+
+fn paint_typing_dots(ui: &mut Ui, accent: Color32) {
+    let time = ui.input(|i| i.time);
+    ui.ctx().request_repaint();
+    let (r, _) = ui.allocate_exact_size(vec2(32., 16.), Sense::hover());
+    let p = ui.painter();
+    for idx in 0..3 {
+        let phase = (time * 5.2 - idx as f64 * 0.95).sin() as f32;
+        let lift = phase.max(0.) * 3.8;
+        let blend = (phase * 0.5 + 0.5).clamp(0., 1.);
+        let color = theme::sub().lerp_to_gamma(accent, 0.25 + 0.65 * blend);
+        let radius = 2.6 + 0.7 * phase.max(0.);
+        p.circle_filled(
+            pos2(r.left() + 6. + idx as f32 * 10., r.center().y + 1.2 - lift),
+            radius,
+            color,
+        );
+    }
+}
+
 fn safe_bot_cache_id(bot_id: &str) -> String {
     bot_id
         .chars()
@@ -183,6 +212,10 @@ pub struct BotsPageState {
     pub cached_messages: Vec<ChatItem>,
     pub last_saved_sig: (String, usize, usize),
     bubbles: Vec<BubbleLayout>,
+    pub live_reasoning_open: bool,
+    anim_bot_id: String,
+    anim_seen: usize,
+    anim_start: HashMap<usize, f64>,
 }
 
 impl BotsPageState {
@@ -233,6 +266,10 @@ impl Default for BotsPageState {
             cached_messages: Vec::new(),
             last_saved_sig: (String::new(), 0, 0),
             bubbles: Vec::new(),
+            live_reasoning_open: false,
+            anim_bot_id: String::new(),
+            anim_seen: 0,
+            anim_start: HashMap::new(),
         }
     }
 }
@@ -1341,12 +1378,30 @@ impl App {
         let mut transcript_ui = child(ui, transcript_r, "bot_transcript_col");
         let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
         let show_activity = self.bots_page.show_activity;
+        let hide_thoughts = self.prefs.desktop.hide_thoughts;
         let active_tool_status = self.chat.items.iter().rev().find_map(|item| match item {
-            ChatItem::Tool(tool) if tool.status != "completed" && tool.status != "failed" => {
+            ChatItem::Tool(tool)
+                if tool.status != "completed"
+                    && tool.status != "failed"
+                    && !is_internal_bot_tool(&tool.title) =>
+            {
                 Some(tool.title.clone())
             }
             _ => None,
         });
+        let live_thought: Option<String> = if self.chat.waiting && !hide_thoughts {
+            self.chat
+                .items
+                .iter()
+                .rev()
+                .take_while(|item| !matches!(item, ChatItem::User(_) | ChatItem::Assistant(_)))
+                .find_map(|item| match item {
+                    ChatItem::Thought { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+                    _ => None,
+                })
+        } else {
+            None
+        };
         let active_id = match &self.bots_page.active {
             Some(ActiveBot::Cloud(id)) | Some(ActiveBot::Local(id)) => id.as_str(),
             None => "",
@@ -1358,12 +1413,29 @@ impl App {
             self.bots_page.active_cloud_bot_id()
                 .and_then(|id| self.bots_page.details.get(id))
                 .and_then(|d| d.working_summary.clone())
+                .filter(|s| !is_internal_bot_tool(s))
         });
         let display_items = if use_cache {
             &mut self.bots_page.cached_messages
         } else {
             &mut self.chat.items
         };
+        let now = ui.input(|i| i.time);
+        if self.bots_page.anim_bot_id != active_id {
+            self.bots_page.anim_bot_id = active_id.to_owned();
+            self.bots_page.anim_seen = display_items.len();
+            self.bots_page.anim_start.clear();
+        } else if display_items.len() > self.bots_page.anim_seen {
+            for idx in self.bots_page.anim_seen..display_items.len() {
+                self.bots_page.anim_start.insert(idx, now);
+            }
+            self.bots_page.anim_seen = display_items.len();
+        } else if display_items.len() < self.bots_page.anim_seen {
+            self.bots_page.anim_seen = display_items.len();
+            self.bots_page.anim_start.retain(|&idx, _| idx < self.bots_page.anim_seen);
+        }
+        let anim_start = &self.bots_page.anim_start;
+        let live_reasoning_open = &mut self.bots_page.live_reasoning_open;
         let bubbles = &mut self.bots_page.bubbles;
         bubbles.resize_with(display_items.len(), BubbleLayout::default);
         let layout_key = Id::unique((
@@ -1397,7 +1469,11 @@ impl App {
                 let mut last_speaker: Option<u8> = None;
                 let clip = ui.clip_rect().expand(100.);
                 let mut budget = 24;
-                for (item, bubble) in display_items.iter_mut().zip(bubbles) {
+                for (idx, (item, bubble)) in display_items.iter_mut().zip(bubbles).enumerate() {
+                    let enter_t = anim_start
+                        .get(&idx)
+                        .map(|&started| motion::progress(ui.ctx(), now - started, 0.24))
+                        .unwrap_or(1.);
                     let top = ui.next_widget_position().y;
                     let message = match &*item {
                         ChatItem::User(body) => Some((1, body)),
@@ -1436,10 +1512,17 @@ impl App {
                             if last_speaker == Some(2) {
                                 ui.add_space(8.);
                             }
+                            if enter_t < 1. {
+                                ui.add_space((1. - enter_t) * 8.);
+                            }
                             let max_w = (col_w * 0.66).max(120.);
                             let content_w = bubble.width(ui, body, max_w);
                             let outer_w = content_w + 28.;
-                            ui.horizontal_top(|ui| {
+                            ui.scope(|ui| {
+                                if enter_t < 1. {
+                                    ui.multiply_opacity(enter_t);
+                                }
+                                ui.horizontal_top(|ui| {
                                 let lead = (col_w - outer_w - 10.).max(0.);
                                 ui.add_space(lead);
                                 Frame::new()
@@ -1453,6 +1536,7 @@ impl App {
                                             chat_markdown::show(ui, body, Color32::WHITE);
                                         });
                                     });
+                                });
                             });
                             ui.add_space(8.);
                             last_speaker = Some(1);
@@ -1461,31 +1545,39 @@ impl App {
                             if last_speaker == Some(1) {
                                 ui.add_space(6.);
                             }
+                            if enter_t < 1. {
+                                ui.add_space((1. - enter_t) * 8.);
+                            }
                             let show_name = last_speaker != Some(2);
                             let row_left = ui.cursor().left();
                             let max_w = (col_w - 48.).min(col_w * 0.72).max(160.);
                             let content_w = bubble.width(ui, body, max_w);
                             let mut bubble_rect = Rect::NOTHING;
-                            ui.horizontal_top(|ui| {
-                                ui.add_space(34.);
-                                ui.vertical(|ui| {
-                                    if show_name {
-                                        ui.label(RichText::new(&bot_name).size(11.5).color(theme::sub()));
-                                        ui.add_space(3.);
-                                    }
-                                    let resp = Frame::new()
-                                        .fill(theme::surface())
-                                        .stroke(Stroke::new(1., theme::border_subtle()))
-                                        .corner_radius(16)
-                                        .inner_margin(Margin::symmetric(14, 10))
-                                        .show(ui, |ui| {
-                                            ui.vertical(|ui| {
-                                                ui.set_width(content_w);
-                                                ui.set_max_width(content_w);
-                                                chat_markdown::show(ui, body, theme::fg());
+                            ui.scope(|ui| {
+                                if enter_t < 1. {
+                                    ui.multiply_opacity(enter_t);
+                                }
+                                ui.horizontal_top(|ui| {
+                                    ui.add_space(34.);
+                                    ui.vertical(|ui| {
+                                        if show_name {
+                                            ui.label(RichText::new(&bot_name).size(11.5).color(theme::sub()));
+                                            ui.add_space(3.);
+                                        }
+                                        let resp = Frame::new()
+                                            .fill(theme::surface())
+                                            .stroke(Stroke::new(1., theme::border_subtle()))
+                                            .corner_radius(16)
+                                            .inner_margin(Margin::symmetric(14, 10))
+                                            .show(ui, |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.set_width(content_w);
+                                                    ui.set_max_width(content_w);
+                                                    chat_markdown::show(ui, body, theme::fg());
+                                                });
                                             });
-                                        });
-                                    bubble_rect = resp.response.rect;
+                                        bubble_rect = resp.response.rect;
+                                    });
                                 });
                             });
                             if bubble_rect != Rect::NOTHING {
@@ -1502,22 +1594,62 @@ impl App {
                             last_speaker = Some(2);
                         }
                         ChatItem::Thought { text, expanded } => {
-                            if !show_activity {
+                            if !show_activity || hide_thoughts || text.trim().is_empty() {
                                 continue;
                             }
-                            let label = if *expanded { "Hide thought" } else { "Thought" };
-                            let (row, resp) = hover_row(ui, 25.);
-                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 2.5, theme::sub());
-                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), label, 11.5, theme::sub(), row.width() - 60.);
+                            let label = if *expanded { "Hide reasoning" } else { "Reasoning" };
+                            let (row, resp) = hover_row(ui, 26.);
+                            let dir = chat::chevron_dir(ui, &resp, *expanded);
+                            art::chevron(ui.painter(), pos2(row.left() + 40., row.center().y), dir, theme::sub());
+                            text_fit(
+                                ui,
+                                pos2(row.left() + 52., row.center().y - 7.),
+                                label,
+                                11.5,
+                                theme::sub(),
+                                row.width() - 64.,
+                            );
                             if resp.clicked() {
                                 *expanded = !*expanded;
                             }
-                            if *expanded {
-                                ui.add(Label::new(RichText::new(text.as_str()).size(11.5).color(theme::sub())).wrap());
+                            let reveal = ui.ctx().animate_bool_with_time(
+                                resp.id.with("thought_open"),
+                                *expanded,
+                                0.16,
+                            );
+                            if reveal > 0.01 {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(34.);
+                                    ui.scope(|ui| {
+                                        ui.multiply_opacity(reveal);
+                                        let card = Frame::new()
+                                            .fill(theme::surface_alt())
+                                            .stroke(Stroke::new(1., theme::border_subtle()))
+                                            .corner_radius(10)
+                                            .inner_margin(Margin::symmetric(12, 8))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width((col_w - 64.).max(160.));
+                                                ui.add(
+                                                    Label::new(
+                                                        RichText::new(text.trim())
+                                                            .size(12.)
+                                                            .color(theme::fg2()),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                        let r = card.response.rect;
+                                        ui.painter().line_segment(
+                                            [pos2(r.left() + 1., r.top() + 8.), pos2(r.left() + 1., r.bottom() - 8.)],
+                                            Stroke::new(2., accent.gamma_multiply(0.55)),
+                                        );
+                                    });
+                                });
+                                ui.add_space(4.);
                             }
                         }
                         ChatItem::Tool(tool) => {
-                            if !show_activity {
+                            if !show_activity || is_internal_bot_tool(&tool.title) {
                                 continue;
                             }
                             let (row, resp) = hover_row(ui, 27.);
@@ -1576,19 +1708,67 @@ impl App {
                             .corner_radius(16)
                             .inner_margin(Margin::symmetric(14, 9))
                             .show(ui, |ui| {
-                                if let Some(label) = wait_label {
-                                    ui.label(RichText::new(short(&label, 64)).size(12.).color(theme::sub()));
-                                } else {
-                                    ui.label(RichText::new("● ● ●").size(11.5).color(theme::sub()));
-                                }
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.;
+                                        paint_typing_dots(ui, accent);
+                                        if let Some(label) = &wait_label {
+                                            ui.label(
+                                                RichText::new(short(label, 56))
+                                                    .size(12.)
+                                                    .color(theme::fg2()),
+                                            );
+                                        } else if live_thought.is_some() {
+                                            let toggle = ui
+                                                .add(
+                                                    Label::new(
+                                                        RichText::new(if *live_reasoning_open {
+                                                            "Reasoning ▾"
+                                                        } else {
+                                                            "Thinking ▸"
+                                                        })
+                                                        .size(12.)
+                                                        .color(theme::fg2()),
+                                                    )
+                                                    .sense(Sense::click()),
+                                                )
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .on_hover_text("Toggle live reasoning");
+                                            if toggle.clicked() {
+                                                *live_reasoning_open = !*live_reasoning_open;
+                                            }
+                                        }
+                                    });
+                                    if *live_reasoning_open
+                                        && let Some(thought) = &live_thought
+                                    {
+                                        ui.add_space(6.);
+                                        ui.set_max_width((col_w - 86.).max(160.));
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(short(thought.trim(), 360))
+                                                    .size(11.5)
+                                                    .color(theme::sub()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                });
                             });
                         bubble_rect = resp.response.rect;
                     });
                     if bubble_rect != Rect::NOTHING {
+                        let pulse = ((now * 3.2).sin() as f32 * 0.5 + 0.5).clamp(0., 1.);
+                        let av_c = pos2(row_left + 13., bubble_rect.bottom() - 13.);
+                        ui.painter().circle_stroke(
+                            av_c,
+                            13.5 + pulse * 2.2,
+                            Stroke::new(1.4, accent.gamma_multiply(0.22 + 0.25 * (1. - pulse))),
+                        );
                         paint_avatar(
                             ui,
                             avatar_state.as_ref(),
-                            pos2(row_left + 13., bubble_rect.bottom() - 13.),
+                            av_c,
                             12.,
                             &bot_name,
                             accent,
@@ -2544,5 +2724,16 @@ mod tests {
         assert!(matches!(&loaded[0], ChatItem::Assistant(s) if s == "Hi, I'm Vera."));
         assert!(matches!(&loaded[1], ChatItem::User(s) if s == "hi"));
         assert!(matches!(&loaded[2], ChatItem::Assistant(s) if s == "Hey!"));
+    }
+
+    #[test]
+    fn filters_internal_bot_tool_statuses() {
+        assert!(is_internal_bot_tool("session analysis: started"));
+        assert!(is_internal_bot_tool("Session Analysis: completed"));
+        assert!(is_internal_bot_tool("ACU usage reset"));
+        assert!(is_internal_bot_tool("Stopped working"));
+        assert!(is_internal_bot_tool("MCP call devin_board_manage (devin_mcp)"));
+        assert!(!is_internal_bot_tool("Reading src/main.rs"));
+        assert!(!is_internal_bot_tool("Running cargo test"));
     }
 }

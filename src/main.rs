@@ -667,6 +667,13 @@ impl App {
         repos.sort();
         repos.dedup();
         self.github.refresh(self.ctx.clone(), repos);
+        self.refresh_github_activity();
+    }
+
+    /// Reloads per-day GitHub contribution activity for the selected GitHub username (or signed-in viewer).
+    pub fn refresh_github_activity(&mut self) {
+        self.github
+            .refresh_activity(self.ctx.clone(), &self.prefs.desktop.github_activity_user);
     }
 
     pub fn end_call(&mut self) {

@@ -1349,8 +1349,9 @@ impl App {
         }
         self.local_usage(ui);
         ui.add_space(16.);
+        let act_h = self.activity_card_height(ui.available_width());
         let (activity, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 162.), Sense::hover());
+            ui.allocate_exact_size(vec2(ui.available_width(), act_h), Sense::hover());
         self.activity_card(ui, activity);
         if !self.cloud.quota.show_previous && self.cloud.snap.billing.cycle_used.is_some() {
             ui.add_space(12.);

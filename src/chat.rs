@@ -70,7 +70,7 @@ impl RowSize {
 }
 
 /// Chevron direction that turns smoothly from right (closed) to down (open).
-fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
+pub(super) fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
     let t = ui
         .ctx()
         .animate_bool_with_time(resp.id.with("chevron"), open, 0.15);
@@ -316,6 +316,7 @@ impl App {
         if self.github.poll() && self.prefs.desktop.celebration_effects {
             self.desktop.merge_effect = Some(std::time::Instant::now());
         }
+        self.github.poll_activity();
         // Load GitHub PRs once the local sessions (and their repos) are known, then every few minutes.
         if self.github.stale() && !self.hub.loading {
             self.refresh_github();

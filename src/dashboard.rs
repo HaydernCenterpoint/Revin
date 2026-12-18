@@ -1,6 +1,6 @@
 use super::*;
-use chrono::{Datelike, Days, Local, Months, NaiveDate};
-use std::collections::HashMap;
+use chrono::{Datelike, Days, Local, Months, NaiveDate, Weekday};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LocalUsage {
@@ -86,7 +86,6 @@ struct HomeGrid {
     height: f32,
     recent: Rect,
     changes: Rect,
-    activity: Rect,
     month: Rect,
     usage: Rect,
 }
@@ -96,20 +95,18 @@ impl HomeGrid {
         available: f32,
         recent: f32,
         changes: f32,
-        activity: f32,
         month: f32,
         usage: f32,
     ) -> Self {
         let margin = if available < 544. { 20. } else { 32. };
         let width = (available - 2. * margin).clamp(0., 700.);
-        let split = width >= 620. && recent + changes > 0. && activity + month + usage > 0.;
+        let split = width >= 620. && recent + changes > 0. && month + usage > 0.;
         let work_w = if split { (width - GAP) * 0.55 } else { width };
         let mut work = pos2(0., 0.);
         let recent = Self::section(&mut work, work_w, recent);
         let changes = Self::section(&mut work, work_w, changes);
         let mut stats = if split { pos2(work_w + GAP, 0.) } else { work };
         let stats_w = width - stats.x;
-        let activity = Self::section(&mut stats, stats_w, activity);
         let month = Self::section(&mut stats, stats_w, month);
         let usage = Self::section(&mut stats, stats_w, usage);
         Self {
@@ -117,7 +114,6 @@ impl HomeGrid {
             height: (work.y.max(stats.y) - GAP).max(0.),
             recent,
             changes,
-            activity,
             month,
             usage,
         }
@@ -151,6 +147,10 @@ impl App {
         let syncing = self.hub.loading || self.cloud.loading;
         let has_activity = self.cloud.snap.activity.is_some()
             || !self.hub.sessions.is_empty()
+            || self.github.activity.is_some()
+            || self.github.activity_loading
+            || !self.github.activity_error.is_empty()
+            || self.prefs.desktop.activity_source == desktop::ActivitySource::Github
             || !self.github.login.is_empty()
                 && self
                     .github
@@ -174,7 +174,6 @@ impl App {
                 lines.len(),
                 self.github.loading || !self.github.error.is_empty(),
             ),
-            if has_activity || syncing { 162. } else { 0. },
             if has_activity || !self.cloud.snap.pr_cycles.is_empty() {
                 98.
             } else {
@@ -182,6 +181,16 @@ impl App {
             },
             if has_usage { 112. } else { 0. },
         );
+        let activity_h = if has_activity || syncing {
+            self.activity_card_height(grid.width)
+        } else {
+            0.
+        };
+        let activity_block = if activity_h > 0. {
+            activity_h + 24.
+        } else {
+            0.
+        };
         let comp_h = model_picker::extra_height(grid.width)
             + if theme::desktop() {
                 Composer::new(grid.width, true).height(
@@ -198,10 +207,14 @@ impl App {
             };
         let org_picker = self.cloud_mode && !self.aicore_mode && self.cloud.snap.orgs.len() > 1;
         let actions_h = if org_picker { 36. } else { 0. };
-        let block_h = 52. + comp_h + actions_h + 60. + grid.height;
-        let top_margin = ((area.height() - comp_h) * 0.5 - 52.)
-            .min(area.height() - block_h - 20.)
-            .max(16.);
+        let block_h = activity_block + 52. + comp_h + actions_h + 60. + grid.height;
+        let top_margin = if activity_h > 0. {
+            ((area.height() - block_h) * 0.35).clamp(16., 40.)
+        } else {
+            ((area.height() - comp_h) * 0.5 - 52.)
+                .min(area.height() - block_h - 20.)
+                .max(16.)
+        };
         let mut dashboard = child(ui, area, "dashboard");
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -210,10 +223,19 @@ impl App {
                     vec2(ui.available_width(), top_margin + block_h + 20.),
                     Sense::hover(),
                 );
+                let col_left = content.center().x - grid.width / 2.;
+                if activity_h > 0. {
+                    let act_rect = rect(
+                        pos2(col_left, content.top() + top_margin),
+                        grid.width,
+                        activity_h,
+                    );
+                    self.activity_card(ui, act_rect);
+                }
                 let composer = rect(
                     pos2(
-                        content.center().x - grid.width / 2.,
-                        content.top() + top_margin + 52.,
+                        col_left,
+                        content.top() + top_margin + activity_block + 52.,
                     ),
                     grid.width,
                     comp_h,
@@ -231,9 +253,6 @@ impl App {
                 }
                 if grid.changes.is_positive() {
                     self.prs_card(ui, grid.changes.translate(offset), &lines);
-                }
-                if grid.activity.is_positive() {
-                    self.activity_card(ui, grid.activity.translate(offset));
                 }
                 if grid.month.is_positive() {
                     self.month_card(ui, grid.month.translate(offset));
@@ -654,93 +673,633 @@ impl App {
         )
     }
 
-    /// Heatmap of Devin Cloud activity (/personal-analytics/activity) plus local sessions,
-    /// colored the way the Devin Activity widget does.
-    pub(super) fn activity_card(&mut self, ui: &mut Ui, r: Rect) {
-        let icon = self.card(ui, r, "Activity");
-        art::glyph(ui.painter(), icon, '\u{e787}', 12.5, theme::fg2());
-        let parse = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
-        let cloud_activity = self.cloud.snap.activity.as_ref();
-        let cloud_range = cloud_activity.and_then(|a| Some((parse(&a.start)?, parse(&a.end)?)));
-        let local_days = self.local_session_days();
-        let (opened_days, merged_days) = self.github_pr_days();
-        if cloud_range.is_none() && local_days.is_empty() && opened_days.is_empty() {
-            let message = if self.cloud.loading || self.hub.loading {
-                "Loading activity..."
-            } else {
-                "No activity yet"
-            };
-            ui.painter().text(
-                pos2(r.left() + 16., r.top() + 48.),
-                Align2::LEFT_CENTER,
-                message,
-                FontId::proportional(13.),
-                theme::sub(),
-            );
-            return;
-        }
-        // Without cloud data, cover the same 26 weeks Devin asks for, starting on a Monday.
-        let (start, end) = cloud_range.unwrap_or_else(|| {
-            let today = Local::now().date_naive();
-            let back = today - Days::new(25 * 7);
-            (
-                back - Days::new(back.weekday().num_days_from_monday() as u64),
-                today,
-            )
-        });
+    pub(super) fn activity_card_height(&self, width: f32) -> f32 {
+        let wide = width >= 480.;
+        let base = if wide { 232. } else { 176. };
+        let panel = if !self.desktop.activity_panel {
+            0.
+        } else if wide {
+            78.
+        } else {
+            90.
+        };
+        base + panel
+    }
 
-        // Each day holds the merged counts and how many of its sessions were local.
-        let mut days: HashMap<NaiveDate, (cloud::ActivityDay, u64)> = HashMap::new();
-        for day in cloud_activity.into_iter().flat_map(|a| &a.days) {
-            if let Some(date) = parse(&day.date) {
-                days.entry(date).or_default().0 = day.clone();
+    /// PR descriptions per local day for Devin-mode hover details.
+    fn pr_notes_by_day(&self, login_filter: Option<&str>) -> HashMap<NaiveDate, Vec<String>> {
+        let mut map: HashMap<NaiveDate, Vec<String>> = HashMap::new();
+        let mut seen = HashSet::new();
+        let all = self.cloud.snap.prs.iter().chain(&self.github.prs);
+        for pr in all {
+            if !seen.insert(pr.url.as_str()) {
+                continue;
+            }
+            if let Some(login) = login_filter
+                && !login.is_empty()
+                && !pr.author.eq_ignore_ascii_case(login)
+            {
+                continue;
+            }
+            let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+            let tag = if repo.is_empty() {
+                format!("#{} {}", pr.number, pr.title)
+            } else {
+                format!("#{} {} — {}", pr.number, repo, pr.title)
+            };
+            if let Some(dt) = cloud::parse_time(&pr.created_at) {
+                let day = dt.with_timezone(&Local).date_naive();
+                let list = map.entry(day).or_default();
+                let note = format!("Opened {tag}");
+                if !list.contains(&note) {
+                    list.push(note);
+                }
+            }
+            if let Some(dt) = cloud::parse_time(&pr.merged_at) {
+                let day = dt.with_timezone(&Local).date_naive();
+                let list = map.entry(day).or_default();
+                let note = format!("Merged {tag}");
+                if !list.contains(&note) {
+                    list.push(note);
+                }
             }
         }
-        for (date, n) in &local_days {
-            let (day, local) = days.entry(*date).or_default();
-            day.sessions += n;
-            *local += n;
+        map
+    }
+
+    /// Interactive Activity heatmap supporting Devin activity and per-day GitHub contributions.
+    pub(super) fn activity_card(&mut self, ui: &mut Ui, r: Rect) {
+        use desktop::ActivitySource;
+        let icon = self.card(ui, r, "Activity");
+        art::glyph(ui.painter(), icon, '\u{e787}', 12.5, theme::fg2());
+        let wide = r.width() >= 480.;
+        let source = self.prefs.desktop.activity_source;
+
+        // Header controls: source toggle (Devin | GitHub) and loader/account panel trigger.
+        let panel_btn_w = if wide { 96. } else { 28. };
+        let panel_btn_r = rect(
+            pos2(r.right() - 14. - panel_btn_w, r.top() + 9.),
+            panel_btn_w,
+            24.,
+        );
+        let seg_w = 114.;
+        let seg_r = rect(pos2(panel_btn_r.left() - seg_w - 8., r.top() + 9.), seg_w, 24.);
+
+        // Segmented source pill: Devin | GitHub.
+        ui.painter().rect_filled(seg_r, 7, theme::surface_alt());
+        ui.painter().rect_stroke(
+            seg_r,
+            7,
+            Stroke::new(1., theme::border_subtle()),
+            StrokeKind::Inside,
+        );
+        let mut next_source = None;
+        for (choice, label, salt, x_off, w) in [
+            (ActivitySource::Devin, "Devin", "act_src_devin", 2., 52.),
+            (ActivitySource::Github, "GitHub", "act_src_github", 54., 58.),
+        ] {
+            let btn_r = rect(pos2(seg_r.left() + x_off, seg_r.top() + 2.), w, 20.);
+            let active = source == choice;
+            let resp = hit(ui, btn_r, salt).on_hover_text(match choice {
+                ActivitySource::Devin => "Show Devin sessions, PRs, and local activity",
+                ActivitySource::Github => "Show your daily GitHub contributions, commits, and PRs",
+            });
+            if active {
+                ui.painter().rect_filled(btn_r, 5, theme::surface());
+                ui.painter().rect_stroke(
+                    btn_r,
+                    5,
+                    Stroke::new(1., theme::border_subtle()),
+                    StrokeKind::Inside,
+                );
+            } else if resp.hovered() {
+                ui.painter().rect_filled(btn_r, 5, theme::tint(10));
+            }
+            ui.painter().text(
+                btn_r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                if active { semi(11.5) } else { FontId::proportional(11.5) },
+                if active { theme::fg() } else { theme::fg2() },
+            );
+            if resp.clicked() && !active {
+                next_source = Some(choice);
+            }
         }
-        for (date, n) in &opened_days {
-            days.entry(*date).or_default().0.prs_opened += n;
+        if let Some(choice) = next_source {
+            self.prefs.desktop.activity_source = choice;
+            self.save_prefs();
+            if choice == ActivitySource::Github
+                && self.github.activity.is_none()
+                && !self.github.activity_loading
+            {
+                self.refresh_github_activity();
+            }
         }
-        for (date, n) in &merged_days {
-            days.entry(*date).or_default().0.prs_merged += n;
+
+        // Loader / GitHub switcher panel toggle button.
+        let panel_resp = hit(ui, panel_btn_r, "act_panel_btn")
+            .on_hover_text("Open GitHub activity loader and account switcher");
+        let panel_fill = if self.desktop.activity_panel {
+            theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 })
+        } else if panel_resp.hovered() {
+            theme::tint(14)
+        } else {
+            theme::surface_alt()
+        };
+        ui.painter().rect_filled(panel_btn_r, 7, panel_fill);
+        ui.painter().rect_stroke(
+            panel_btn_r,
+            7,
+            Stroke::new(
+                1.,
+                if self.desktop.activity_panel {
+                    theme::primary().gamma_multiply(0.45)
+                } else {
+                    theme::border_subtle()
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let icon_x = panel_btn_r.left() + if wide { 14. } else { panel_btn_w * 0.5 };
+        if self.github.activity_loading {
+            let spin_r = Rect::from_center_size(pos2(icon_x, panel_btn_r.center().y), vec2(12., 12.));
+            let mut sp = child(ui, spin_r, "act_hdr_spin");
+            sp.add(Spinner::new().size(11.));
+        } else {
+            art::icon_resp(
+                ui,
+                pos2(icon_x, panel_btn_r.center().y),
+                snapicon::Icon::Sliders,
+                12.,
+                if self.desktop.activity_panel {
+                    theme::primary()
+                } else {
+                    theme::fg2()
+                },
+                &panel_resp,
+            );
         }
-        let score = |d: &cloud::ActivityDay| d.sessions + d.prs_opened + d.prs_merged;
-        let busiest = days
-            .iter()
-            .filter(|(date, _)| (start..=end).contains(*date))
-            .map(|(_, (d, _))| score(d))
-            .max()
-            .unwrap_or(0);
+        if wide {
+            let btn_label = if self.github.activity_loading {
+                "Loading".to_owned()
+            } else if let Some(act) = &self.github.activity {
+                format!("@{}", short(&act.login, 9))
+            } else if !self.github.login.is_empty() {
+                format!("@{}", short(&self.github.login, 9))
+            } else {
+                "GitHub".to_owned()
+            };
+            centered_label(
+                ui,
+                pos2(panel_btn_r.left() + 24., panel_btn_r.center().y),
+                &btn_label,
+                FontId::proportional(11.5),
+                if self.desktop.activity_panel {
+                    theme::primary()
+                } else {
+                    theme::fg2()
+                },
+                panel_btn_w - 28.,
+            );
+        }
+        if panel_resp.clicked() {
+            self.desktop.activity_panel = !self.desktop.activity_panel;
+            if self.desktop.activity_panel {
+                self.desktop.github_user_draft = self.prefs.desktop.github_activity_user.clone();
+            }
+        }
+
+        // Inline loader & GitHub account switcher panel.
+        let mut grid_top = r.top() + 42.;
+        if self.desktop.activity_panel {
+            let panel_h = if wide { 68. } else { 80. };
+            let panel_r = rect(pos2(r.left() + 14., r.top() + 40.), r.width() - 28., panel_h);
+            ui.painter().rect_filled(panel_r, 8, theme::surface_alt());
+            ui.painter().rect_stroke(
+                panel_r,
+                8,
+                Stroke::new(1., theme::border_subtle()),
+                StrokeKind::Inside,
+            );
+            let mut panel = child(ui, panel_r.shrink2(vec2(10., 6.)), "activity_loader_panel");
+            panel.spacing_mut().item_spacing = vec2(6., 5.);
+            let mut trigger_load: Option<String> = None;
+            let mut trigger_refresh = false;
+            panel.horizontal(|ui| {
+                if self.github.activity_loading {
+                    ui.add(Spinner::new().size(12.));
+                    let who = if !self.github.activity_target.is_empty() {
+                        format!("@{}", self.github.activity_target)
+                    } else if !self.github.login.is_empty() {
+                        format!("@{}", self.github.login)
+                    } else {
+                        "your account".to_owned()
+                    };
+                    ui.label(
+                        RichText::new(format!("Loading GitHub daily activity for {who}…"))
+                            .size(12.)
+                            .color(theme::fg2()),
+                    );
+                } else if !self.github.activity_error.is_empty() {
+                    let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, theme::amber());
+                    ui.add(
+                        Label::new(
+                            RichText::new(short(&self.github.activity_error, 64))
+                                .size(12.)
+                                .color(theme::amber()),
+                        )
+                        .truncate(),
+                    );
+                    if ui.small_button("Retry").clicked() {
+                        trigger_refresh = true;
+                    }
+                } else if let Some(act) = &self.github.activity {
+                    let (dot, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                    ui.painter().circle_filled(dot.center(), 3.5, theme::green());
+                    ui.label(
+                        RichText::new(format!("GitHub @{}", act.login))
+                            .font(semi(12.))
+                            .color(theme::fg()),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "· {} · {}",
+                            count_label(act.total_contributions, "contribution", "contributions"),
+                            count_label(act.total_commits, "commit", "commits"),
+                        ))
+                        .size(11.5)
+                        .color(theme::sub()),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("Load your GitHub account or enter any GitHub username")
+                            .size(12.)
+                            .color(theme::sub()),
+                    );
+                }
+            });
+            panel.horizontal(|ui| {
+                let reserve = if self.prefs.desktop.github_activity_user.is_empty() {
+                    130.
+                } else {
+                    196.
+                };
+                let input_w = (ui.available_width() - reserve).max(110.);
+                let resp = ui.add(
+                    TextEdit::singleline(&mut self.desktop.github_user_draft)
+                        .desired_width(input_w)
+                        .hint_text("GitHub username (blank = your own)"),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if ui.small_button("Load").clicked() || enter {
+                    trigger_load = Some(self.desktop.github_user_draft.clone());
+                }
+                if !self.prefs.desktop.github_activity_user.is_empty()
+                    && ui.small_button("My GitHub").clicked()
+                {
+                    self.desktop.github_user_draft.clear();
+                    trigger_load = Some(String::new());
+                }
+                if ui.small_button("Refresh").clicked() {
+                    trigger_refresh = true;
+                }
+            });
+            if let Some(raw) = trigger_load {
+                let cleaned = raw.trim().trim_start_matches('@').trim().to_owned();
+                self.prefs.desktop.github_activity_user = cleaned;
+                self.prefs.desktop.activity_source = ActivitySource::Github;
+                self.save_prefs();
+                self.refresh_github_activity();
+            } else if trigger_refresh {
+                self.refresh_github_activity();
+                if self.prefs.desktop.activity_source == ActivitySource::Devin {
+                    self.cloud.refresh(self.ctx.clone());
+                }
+            }
+            grid_top = panel_r.bottom() + 8.;
+        }
+
+        let source = self.prefs.desktop.activity_source;
+        let parse = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
+        let grid_bottom = r.bottom() - 32.;
+
+        enum DayDetail {
+            Devin {
+                day: cloud::ActivityDay,
+                local: u64,
+                pr_notes: Vec<String>,
+            },
+            Github(github::GithubDayActivity),
+        }
+
+        let (start, end, day_levels, day_details, levels, footer_text, range_prefix): (
+            NaiveDate,
+            NaiveDate,
+            HashMap<NaiveDate, usize>,
+            HashMap<NaiveDate, DayDetail>,
+            [Color32; 5],
+            String,
+            Option<String>,
+        ) = if source == ActivitySource::Github {
+            let gh_levels = if theme::is_light() {
+                [
+                    theme::tint(22),
+                    Color32::from_rgb(155, 233, 168),
+                    Color32::from_rgb(64, 196, 99),
+                    Color32::from_rgb(48, 161, 78),
+                    Color32::from_rgb(33, 110, 57),
+                ]
+            } else {
+                [
+                    theme::tint(14),
+                    Color32::from_rgb(14, 68, 41),
+                    Color32::from_rgb(0, 109, 50),
+                    Color32::from_rgb(38, 166, 65),
+                    Color32::from_rgb(57, 211, 83),
+                ]
+            };
+            let Some(gh) = self.github.activity.clone() else {
+                if !self.github.activity_loading && self.github.activity_error.is_empty() {
+                    self.refresh_github_activity();
+                }
+                let mid_r = Rect::from_min_max(
+                    pos2(r.left() + 16., grid_top),
+                    pos2(r.right() - 16., grid_bottom),
+                );
+                let mut mid = child(ui, mid_r, "gh_act_state");
+                mid.vertical_centered(|ui| {
+                    ui.add_space(((mid_r.height() - 48.) * 0.45).max(8.));
+                    if self.github.activity_loading {
+                        ui.add(Spinner::new().size(20.));
+                        ui.add_space(6.);
+                        ui.label(
+                            RichText::new("Loading your GitHub activity…")
+                                .size(13.)
+                                .color(theme::sub()),
+                        );
+                    } else if !self.github.activity_error.is_empty() {
+                        ui.label(
+                            RichText::new(&self.github.activity_error)
+                                .size(12.5)
+                                .color(theme::amber()),
+                        );
+                        ui.add_space(6.);
+                        if ui.button("Retry GitHub load").clicked() {
+                            self.refresh_github_activity();
+                        }
+                    }
+                });
+                return;
+            };
+            let today = Local::now().date_naive();
+            let start = parse(&gh.start).unwrap_or(today - Days::new(182));
+            let end = parse(&gh.end).unwrap_or(today);
+            let mut merged_days = gh.days.clone();
+            if !self.github.login.is_empty() && gh.login.eq_ignore_ascii_case(&self.github.login) {
+                for pr in &self.github.prs {
+                    if !pr.author.eq_ignore_ascii_case(&gh.login) {
+                        continue;
+                    }
+                    let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
+                    let tag = format!("#{} {} — {}", pr.number, repo, pr.title);
+                    if let Some(dt) = cloud::parse_time(&pr.created_at) {
+                        let d = dt.with_timezone(&Local).date_naive();
+                        if (start..=end).contains(&d) {
+                            let entry = merged_days.entry(d).or_default();
+                            let note = format!("Opened {tag}");
+                            if !entry.pr_notes.contains(&note) {
+                                entry.prs_opened += 1;
+                                entry.pr_notes.push(note);
+                            }
+                        }
+                    }
+                    if let Some(dt) = cloud::parse_time(&pr.merged_at) {
+                        let d = dt.with_timezone(&Local).date_naive();
+                        if (start..=end).contains(&d) {
+                            let entry = merged_days.entry(d).or_default();
+                            let note = format!("Merged {tag}");
+                            if !entry.pr_notes.contains(&note) {
+                                entry.prs_merged += 1;
+                                entry.pr_notes.push(note);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut lvl_map = HashMap::new();
+            let mut det_map = HashMap::new();
+            let mut total_merged = 0u64;
+            for (date, day) in merged_days {
+                if (start..=end).contains(&date) {
+                    total_merged += day.prs_merged;
+                }
+                lvl_map.insert(date, (day.level as usize).min(4));
+                det_map.insert(date, DayDetail::Github(day));
+            }
+            let footer = format!(
+                "{} · {} · {} · {}",
+                count_label(gh.total_contributions, "contribution", "contributions"),
+                count_label(gh.total_commits, "commit", "commits"),
+                count_label(gh.total_prs_opened, "PR", "PRs"),
+                count_label(total_merged.max(gh.total_prs_merged), "PR merged", "PRs merged"),
+            );
+            (
+                start,
+                end,
+                lvl_map,
+                det_map,
+                gh_levels,
+                footer,
+                (!gh.login.is_empty()).then(|| format!("@{}", gh.login)),
+            )
+        } else {
+            let cloud_activity = self.cloud.snap.activity.as_ref();
+            let cloud_range = cloud_activity.and_then(|a| Some((parse(&a.start)?, parse(&a.end)?)));
+            let local_days = self.local_session_days();
+            let (opened_days, merged_days) = self.github_pr_days();
+            if cloud_range.is_none() && local_days.is_empty() && opened_days.is_empty() {
+                let message = if self.cloud.loading || self.hub.loading {
+                    "Loading activity..."
+                } else {
+                    "No activity yet"
+                };
+                ui.painter().text(
+                    pos2(r.left() + 16., grid_top + 18.),
+                    Align2::LEFT_CENTER,
+                    message,
+                    FontId::proportional(13.),
+                    theme::sub(),
+                );
+                return;
+            }
+            let (start, end) = cloud_range.unwrap_or_else(|| {
+                let today = Local::now().date_naive();
+                let back = today - Days::new(25 * 7);
+                (
+                    back - Days::new(back.weekday().num_days_from_monday() as u64),
+                    today,
+                )
+            });
+            let mut days: HashMap<NaiveDate, (cloud::ActivityDay, u64)> = HashMap::new();
+            for day in cloud_activity.into_iter().flat_map(|a| &a.days) {
+                if let Some(date) = parse(&day.date) {
+                    days.entry(date).or_default().0 = day.clone();
+                }
+            }
+            for (date, n) in &local_days {
+                let (day, local) = days.entry(*date).or_default();
+                day.sessions += n;
+                *local += n;
+            }
+            for (date, n) in &opened_days {
+                days.entry(*date).or_default().0.prs_opened += n;
+            }
+            for (date, n) in &merged_days {
+                days.entry(*date).or_default().0.prs_merged += n;
+            }
+            let pr_notes = self.pr_notes_by_day(
+                (!self.github.login.is_empty()).then_some(self.github.login.as_str()),
+            );
+            let score = |d: &cloud::ActivityDay| d.sessions + d.prs_opened + d.prs_merged;
+            let busiest = days
+                .iter()
+                .filter(|(date, _)| (start..=end).contains(*date))
+                .map(|(_, (d, _))| score(d))
+                .max()
+                .unwrap_or(0);
+            let devin_levels = [
+                theme::tint(if theme::is_light() { 22 } else { 14 }),
+                theme::accent().lerp_to_gamma(theme::surface(), 0.55),
+                theme::accent(),
+                theme::accent().lerp_to_gamma(theme::primary(), 0.55),
+                theme::primary(),
+            ];
+            let mut lvl_map = HashMap::new();
+            let mut det_map = HashMap::new();
+            let mut totals = cloud::ActivityDay::default();
+            for (date, (d, local)) in days {
+                let value = score(&d);
+                let level = if value == 0 || busiest == 0 {
+                    0
+                } else {
+                    (1 + 3 * (value - 1) / busiest.saturating_sub(1).max(1)).min(4) as usize
+                };
+                if (start..=end).contains(&date) {
+                    totals.sessions += d.sessions;
+                    totals.prs_opened += d.prs_opened;
+                    totals.prs_merged += d.prs_merged;
+                    totals.lines += d.lines;
+                }
+                lvl_map.insert(date, level);
+                det_map.insert(
+                    date,
+                    DayDetail::Devin {
+                        day: d,
+                        local,
+                        pr_notes: pr_notes.get(&date).cloned().unwrap_or_default(),
+                    },
+                );
+            }
+            let footer = format!(
+                "{} · {} · {} · {}",
+                count_label(totals.sessions, "session", "sessions"),
+                count_label(totals.prs_opened, "PR opened", "PRs opened"),
+                count_label(totals.prs_merged, "PR merged", "PRs merged"),
+                count_label(totals.lines, "line", "lines"),
+            );
+            (start, end, lvl_map, det_map, devin_levels, footer, None)
+        };
+
+        let range = if start.year() == end.year() {
+            format!("{} – {}", start.format("%b"), end.format("%b"))
+        } else {
+            format!("{} – {}", start.format("%b %Y"), end.format("%b %Y"))
+        };
+        let subtitle = match range_prefix {
+            Some(who) => format!("{who} · {range}"),
+            None => range,
+        };
+        let sub_left = r.left() + 104.;
+        let sub_avail = seg_r.left() - sub_left - 8.;
+        if sub_avail >= 52. {
+            centered_label(
+                ui,
+                pos2(sub_left, r.top() + 21.),
+                &subtitle,
+                FontId::proportional(11.5),
+                theme::sub(),
+                sub_avail,
+            );
+        }
 
         let day_count = (end - start).num_days().max(0) as usize + 1;
         let cols = day_count.div_ceil(7);
-        let gap = ((r.width() - 32.) / cols as f32 * 0.28).min(4.);
-        let cell = ((r.width() - 32. - gap * (cols - 1) as f32) / cols as f32)
-            .min((r.height() - 40. - 36. - gap * 6.) / 7.)
-            .floor();
-        let grid_w = cell * cols as f32 + gap * (cols - 1) as f32;
-        let x0 = r.left() + (r.width() - grid_w) / 2.;
-        let y0 = r.center().y - (7. * cell + 6. * gap) / 2. + 2.;
-        let levels = [
-            theme::tint(if theme::is_light() { 22 } else { 14 }),
-            theme::accent().lerp_to_gamma(theme::surface(), 0.55),
-            theme::accent(),
-            theme::accent().lerp_to_gamma(theme::primary(), 0.55),
-            theme::primary(),
-        ];
-        let mut totals = cloud::ActivityDay::default();
+        let show_labels = wide && (grid_bottom - grid_top) >= 112.;
+        let month_h = if show_labels { 16. } else { 0. };
+        let day_label_w = if show_labels { 28. } else { 0. };
+        let avail_w = (r.width() - 32. - day_label_w).max(60.);
+        let avail_h = (grid_bottom - grid_top - month_h).max(42.);
+        let gap = if wide {
+            4.
+        } else {
+            (avail_w / cols as f32 * 0.28).min(4.)
+        };
+        let cell = ((avail_w - gap * (cols.saturating_sub(1)) as f32) / cols as f32)
+            .min((avail_h - gap * 6.) / 7.)
+            .floor()
+            .max(4.);
+        let rounding = if cell >= 12. { 3.5 } else { 2. };
+        let grid_w = cell * cols as f32 + gap * (cols.saturating_sub(1)) as f32;
+        let grid_h = 7. * cell + 6. * gap;
+        let total_w = day_label_w + grid_w;
+        let block_left = r.left() + (r.width() - total_w) / 2.;
+        let x0 = block_left + day_label_w;
+        let y0 = grid_top + month_h + ((avail_h - grid_h) * 0.5).max(0.);
+
+        if show_labels {
+            for row_i in 0..7usize {
+                let wd = (start + Days::new(row_i as u64)).weekday();
+                let label = match wd {
+                    Weekday::Mon => Some("Mon"),
+                    Weekday::Wed => Some("Wed"),
+                    Weekday::Fri => Some("Fri"),
+                    _ => None,
+                };
+                if let Some(text) = label {
+                    ui.painter().text(
+                        pos2(x0 - 6., y0 + row_i as f32 * (cell + gap) + cell / 2.),
+                        Align2::RIGHT_CENTER,
+                        text,
+                        FontId::proportional(10.5),
+                        theme::sub(),
+                    );
+                }
+            }
+            let mut last_month = None;
+            let mut last_label_x = f32::NEG_INFINITY;
+            for col in 0..cols {
+                let date = start + Days::new((col * 7) as u64);
+                let m = (date.year(), date.month());
+                let x = x0 + col as f32 * (cell + gap);
+                if last_month != Some(m) && x - last_label_x >= 30. {
+                    ui.painter().text(
+                        pos2(x, y0 - 8.),
+                        Align2::LEFT_CENTER,
+                        date.format("%b").to_string(),
+                        FontId::proportional(10.5),
+                        theme::sub(),
+                    );
+                    last_label_x = x;
+                    last_month = Some(m);
+                }
+            }
+        }
+
         for i in 0..day_count {
             let date = start + Days::new(i as u64);
-            let entry = days.get(&date);
-            let value = entry.map(|(d, _)| score(d)).unwrap_or(0);
-            let level = if value == 0 || busiest == 0 {
-                0
-            } else {
-                (1 + 3 * (value - 1) / busiest.saturating_sub(1).max(1)).min(4) as usize
-            };
+            let level = day_levels.get(&date).copied().unwrap_or(0);
             let (col, row_i) = (i / 7, i % 7);
             // Columns light up left to right when the screen opens.
             let t = self.reveal(ui, 0.15 + col as f32 * 0.015);
@@ -752,58 +1311,169 @@ impl App {
                 vec2(cell, cell) * (0.6 + 0.4 * t),
             );
             ui.painter()
-                .rect_filled(cell_r, 2, levels[level].gamma_multiply(t));
-            let label = date.format("%b %-d");
-            let tip = match entry {
-                Some((d, local)) if value > 0 => {
-                    let local_note = if *local > 0 {
-                        format!(" ({local} local)")
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "{label}: {}{local_note}, {}, {}, {}",
-                        count_label(d.sessions, "session", "sessions"),
-                        count_label(d.prs_opened, "PR opened", "PRs opened"),
-                        count_label(d.prs_merged, "PR merged", "PRs merged"),
-                        count_label(d.lines, "line changed", "lines changed")
-                    )
-                }
-                _ => format!("{label}: No activity"),
-            };
-            if ui.rect_contains_pointer(cell_r) {
-                ui.interact(cell_r, ui.scope_id().with(("heat", i)), Sense::hover())
-                    .on_hover_text(tip);
-            }
-            if let Some((d, _)) = entry {
-                totals.sessions += d.sessions;
-                totals.prs_merged += d.prs_merged;
-                totals.lines += d.lines;
+                .rect_filled(cell_r, rounding, levels[level].gamma_multiply(t));
+            let hit_r = cell_r.expand(gap * 0.45);
+            if ui.rect_contains_pointer(hit_r) {
+                ui.painter().rect_stroke(
+                    cell_r.expand(0.5),
+                    rounding,
+                    Stroke::new(1.5, theme::fg()),
+                    StrokeKind::Outside,
+                );
+                let detail = day_details.get(&date);
+                let date_title = date.format("%a, %b %-d, %Y").to_string();
+                ui.interact(
+                    hit_r,
+                    ui.scope_id().with(("heat", source as u8, i)),
+                    Sense::hover(),
+                )
+                .on_hover_ui(|ui| {
+                    ui.set_max_width(290.);
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.label(RichText::new(&date_title).font(semi(12.5)).color(theme::fg()));
+                    match detail {
+                        Some(DayDetail::Github(g))
+                            if g.contributions > 0
+                                || g.commits > 0
+                                || g.prs_opened > 0
+                                || g.prs_merged > 0 =>
+                        {
+                            ui.label(
+                                RichText::new(count_label(
+                                    g.contributions,
+                                    "GitHub contribution",
+                                    "GitHub contributions",
+                                ))
+                                .font(semi(12.))
+                                .color(levels[4]),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} pushed · {} · {}",
+                                    count_label(g.commits, "commit", "commits"),
+                                    count_label(g.prs_opened, "PR opened", "PRs opened"),
+                                    count_label(g.prs_merged, "PR merged", "PRs merged"),
+                                ))
+                                .size(12.)
+                                .color(theme::fg2()),
+                            );
+                            if !g.commit_repos.is_empty() {
+                                let repos = g
+                                    .commit_repos
+                                    .iter()
+                                    .take(3)
+                                    .map(|(name, n)| format!("{name} ({n})"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                ui.label(
+                                    RichText::new(format!("Pushed to {repos}"))
+                                        .size(11.5)
+                                        .color(theme::sub()),
+                                );
+                            }
+                            for note in g.pr_notes.iter().take(3) {
+                                ui.label(
+                                    RichText::new(short(note, 48))
+                                        .size(11.5)
+                                        .color(theme::fg2()),
+                                );
+                            }
+                            if g.pr_notes.len() > 3 {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "+{} more PR events",
+                                        g.pr_notes.len() - 3
+                                    ))
+                                    .size(11.)
+                                    .color(theme::sub()),
+                                );
+                            }
+                        }
+                        Some(DayDetail::Devin {
+                            day: d,
+                            local,
+                            pr_notes,
+                        }) if d.sessions + d.prs_opened + d.prs_merged + d.lines > 0 => {
+                            let local_note = if *local > 0 {
+                                format!(" ({local} local)")
+                            } else {
+                                String::new()
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}{local_note}",
+                                    count_label(d.sessions, "session", "sessions"),
+                                ))
+                                .font(semi(12.))
+                                .color(theme::primary()),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} · {} · {}",
+                                    count_label(d.prs_opened, "PR opened", "PRs opened"),
+                                    count_label(d.prs_merged, "PR merged", "PRs merged"),
+                                    count_label(d.lines, "line changed", "lines changed"),
+                                ))
+                                .size(12.)
+                                .color(theme::fg2()),
+                            );
+                            for note in pr_notes.iter().take(3) {
+                                ui.label(
+                                    RichText::new(short(note, 48))
+                                        .size(11.5)
+                                        .color(theme::fg2()),
+                                );
+                            }
+                        }
+                        _ => {
+                            ui.label(
+                                RichText::new(if source == ActivitySource::Github {
+                                    "No GitHub activity"
+                                } else {
+                                    "No activity"
+                                })
+                                .size(12.)
+                                .color(theme::sub()),
+                            );
+                        }
+                    }
+                });
             }
         }
 
-        self.footer(
+        let legend_w = if wide { 126. } else { 0. };
+        text_fit(
             ui,
-            r,
-            &format!(
-                "{} · {} · {}",
-                count_label(totals.sessions, "session", "sessions"),
-                count_label(totals.prs_merged, "PR merged", "PRs merged"),
-                count_label(totals.lines, "line", "lines")
-            ),
-        );
-        let range = if start.year() == end.year() {
-            format!("{} – {}", start.format("%b"), end.format("%b"))
-        } else {
-            format!("{} – {}", start.format("%b %Y"), end.format("%b %Y"))
-        };
-        ui.painter().text(
-            pos2(r.right() - 16., r.top() + 21.),
-            Align2::RIGHT_CENTER,
-            range,
-            FontId::proportional(11.5),
+            pos2(r.left() + 16., r.bottom() - 25.),
+            &footer_text,
+            12.,
             theme::sub(),
+            (r.width() - 32. - legend_w).max(60.),
         );
+        if wide {
+            let ly = r.bottom() - 18.;
+            let mut lx = r.right() - 16.;
+            ui.painter().text(
+                pos2(lx, ly),
+                Align2::RIGHT_CENTER,
+                "More",
+                FontId::proportional(10.5),
+                theme::sub(),
+            );
+            lx -= 32.;
+            for &color in levels.iter().rev() {
+                let sq = Rect::from_center_size(pos2(lx - 5., ly), vec2(10., 10.));
+                ui.painter().rect_filled(sq, 2, color);
+                lx -= 13.;
+            }
+            ui.painter().text(
+                pos2(lx - 2., ly),
+                Align2::RIGHT_CENTER,
+                "Less",
+                FontId::proportional(10.5),
+                theme::sub(),
+            );
+        }
     }
 
     fn recent_card(&mut self, ui: &mut Ui, r: Rect, entries: &[Entry]) {
@@ -1208,11 +1878,10 @@ fn count_days<'a>(timestamps: impl Iterator<Item = &'a str>) -> HashMap<NaiveDat
 #[test]
 fn dashboard_sections_collapse_and_reflow_without_overlap() {
     for available in [435., 543., 544., 684., 900., 1400.] {
-        let grid = HomeGrid::new(available, 180., 92., 162., 98., 112.);
+        let grid = HomeGrid::new(available, 180., 92., 98., 112.);
         let sections = [
             grid.recent,
             grid.changes,
-            grid.activity,
             grid.month,
             grid.usage,
         ];
@@ -1221,11 +1890,11 @@ fn dashboard_sections_collapse_and_reflow_without_overlap() {
             assert!(area.bottom() <= grid.height);
             assert!(sections[..i].iter().all(|other| !area.intersects(*other)));
         }
-        assert_eq!(grid.recent.top() == grid.activity.top(), available >= 684.);
-        let single = HomeGrid::new(available, 92., 0., 0., 0., 0.);
+        assert_eq!(grid.recent.top() == grid.month.top(), available >= 684.);
+        let single = HomeGrid::new(available, 92., 0., 0., 0.);
         assert_eq!(single.height, 92.);
         assert_eq!(single.recent.width(), single.width);
-        assert_eq!(HomeGrid::new(available, 0., 0., 0., 0., 0.).height, 0.);
+        assert_eq!(HomeGrid::new(available, 0., 0., 0., 0.).height, 0.);
     }
 }
 

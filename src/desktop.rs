@@ -63,6 +63,14 @@ impl Server {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivitySource {
+    #[default]
+    Devin,
+    Github,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -89,6 +97,8 @@ pub struct Preferences {
     pub compact_settings: bool,
     pub compact_tools: bool,
     pub shifted_shortcuts: std::collections::BTreeSet<String>,
+    pub activity_source: ActivitySource,
+    pub github_activity_user: String,
 }
 
 impl Default for Preferences {
@@ -116,6 +126,8 @@ impl Default for Preferences {
             compact_settings: false,
             compact_tools: false,
             shifted_shortcuts: Default::default(),
+            activity_source: ActivitySource::Devin,
+            github_activity_user: String::new(),
         }
     }
 }
@@ -164,6 +176,8 @@ pub struct Desktop {
     pub alerts: Vec<sessions::Alert>,
     pub session_error: Option<(String, std::time::Instant)>,
     pub merge_effect: Option<std::time::Instant>,
+    pub activity_panel: bool,
+    pub github_user_draft: String,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

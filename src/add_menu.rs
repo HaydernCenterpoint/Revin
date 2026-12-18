@@ -162,7 +162,9 @@ impl App {
                 .show(ui, &files_btn, |ui| {
                     self.context.refresh(&self.folder);
                     let files = self.context.files.clone();
-                    pick = pick.take().or(self.path_list(ui, &files, Pick::File));
+                    pick = pick
+                        .take()
+                        .or(self.path_list(ui, &files, '\u{e8a5}', Pick::File));
                 });
             let dirs_btn = menu_item(ui, '\u{e8b7}', "Directories", true);
             SubMenu::new()
@@ -170,7 +172,9 @@ impl App {
                 .show(ui, &dirs_btn, |ui| {
                     self.context.refresh(&self.folder);
                     let dirs = self.context.dirs.clone();
-                    pick = pick.take().or(self.path_list(ui, &dirs, Pick::Directory));
+                    pick = pick
+                        .take()
+                        .or(self.path_list(ui, &dirs, '\u{e8b7}', Pick::Directory));
                 });
             let git_btn = menu_item(ui, '\u{f8f0}', "Git", true);
             SubMenu::new().show(ui, &git_btn, |ui| {
@@ -265,25 +269,70 @@ impl App {
     }
 
     /// Search box and matching paths for the Files and Directories submenus.
-    fn path_list(&mut self, ui: &mut Ui, list: &[String], make: fn(String) -> Pick) -> Option<Pick> {
-        ui.set_min_width(300.);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
+    fn path_list(
+        &mut self,
+        ui: &mut Ui,
+        list: &[String],
+        icon: char,
+        make: fn(String) -> Pick,
+    ) -> Option<Pick> {
+        let width = 300.;
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        let (r, _) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
         search_field(ui, r, &mut self.context.query, "Search").request_focus();
+        ui.add_space(4.);
         let matches = self.context.matching(list);
         if matches.is_empty() {
-            ui.label(RichText::new("No matches").color(theme::sub()));
+            ui.add_space(4.);
+            ui.label(RichText::new("No matches").size(12.5).color(theme::sub()));
+            return None;
         }
         let mut picked = None;
         ScrollArea::vertical()
-            .min_scrolled_height(300.)
-            .max_height(320.)
+            .auto_shrink([false, true])
+            .max_height(280.)
             .show(ui, |ui| {
-            for path in matches {
-                if ui.add(Button::new(path.as_str()).truncate()).clicked() {
-                    picked = Some(make(path.clone()));
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 1.;
+                for path in matches {
+                    let (row_r, resp) = hover_row(ui, 28.);
+                    let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
+                    art::glyph_resp(ui, pos2(row_r.left() + 14., row_r.center().y), icon, 12.5, color, &resp);
+                    let (name, parent) = match path.rsplit_once('/') {
+                        Some((dir, leaf)) => (leaf, Some(dir)),
+                        None => (path.as_str(), None),
+                    };
+                    let name_font = FontId::proportional(13.);
+                    let name_avail = (row_r.width() - 36.).max(40.);
+                    let name_w = text_width(ui, name, name_font.clone()).min(name_avail);
+                    centered_label(
+                        ui,
+                        pos2(row_r.left() + 30., row_r.center().y),
+                        name,
+                        name_font,
+                        theme::fg(),
+                        name_w,
+                    );
+                    if let Some(dir) = parent {
+                        let dir_x = row_r.left() + 30. + name_w + 8.;
+                        let dir_avail = row_r.right() - dir_x - 8.;
+                        if dir_avail > 28. {
+                            centered_label(
+                                ui,
+                                pos2(dir_x, row_r.center().y),
+                                dir,
+                                FontId::proportional(11.5),
+                                theme::sub(),
+                                dir_avail,
+                            );
+                        }
+                    }
+                    if resp.on_hover_text(path.as_str()).clicked() {
+                        picked = Some(make(path.clone()));
+                    }
                 }
-            }
-        });
+            });
         picked
     }
 
