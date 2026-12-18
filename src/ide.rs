@@ -799,6 +799,7 @@ pub struct IdeState {
     pub viewport: Option<Rect>,
     pub error: String,
     pub installing: bool,
+    extensions_requested: bool,
     install_rx: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     bridge: Option<IdeBridge>,
     host: PlatformHost,
@@ -816,6 +817,7 @@ impl Default for IdeState {
             viewport: None,
             error: String::new(),
             installing: false,
+            extensions_requested: false,
             install_rx: None,
             bridge: None,
             host: PlatformHost::default(),
@@ -909,6 +911,10 @@ impl IdeState {
         {
             b.queue_open_file(path, line);
         }
+    }
+
+    pub fn open_extensions(&mut self) {
+        self.extensions_requested = true;
     }
 
     pub fn run_command(&mut self, command: &str) {
@@ -1405,6 +1411,10 @@ impl App {
                     let folder = self.folder.clone();
                     let ctx = self.ctx.clone();
                     self.ide.ensure_started(&ctx, &folder);
+                    if self.ide.extensions_requested && self.ide.host.is_running() {
+                        self.ide.run_command("workbench.view.extensions");
+                        self.ide.extensions_requested = false;
+                    }
                     self.ide.host.sync_bounds(frame, ui.ctx(), ide_pane);
                     self.rscode_backdrop(ui, ide_pane);
                 } else {
@@ -1618,7 +1628,7 @@ impl App {
         });
         if let Some(entry) = open_hist {
             self.open_entry(entry);
-            self.view = View::Editor;
+            self.goto_view(View::Editor);
         }
 
         // Left active session tab + "+" new session button.

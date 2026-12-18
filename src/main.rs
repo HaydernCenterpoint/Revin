@@ -69,6 +69,23 @@ pub enum View {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    View(View),
+    Settings(account::SettingsTab),
+    Tools(tools_view::ToolsTab),
+}
+
+impl Page {
+    fn view(self) -> View {
+        match self {
+            Self::Settings(_) => View::Settings,
+            Self::Tools(_) => View::Tools,
+            Self::View(view) => view,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub enum Selection {
     Remote(String),
@@ -504,7 +521,7 @@ struct App {
     notice: String,
     sidebar: bool,
     view: View,
-    nav_history: Vec<View>,
+    nav_history: Vec<Page>,
     nav_pos: usize,
     tools_tab: tools_view::ToolsTab,
     model_filter: String,
@@ -515,9 +532,15 @@ struct App {
 
 impl App {
     pub fn goto_view(&mut self, v: View) {
-        if self.view != v {
+        self.desktop.sidebar_overlay = false;
+        let page = match v {
+            View::Settings => Page::Settings(self.settings_tab),
+            View::Tools => Page::Tools(self.tools_tab),
+            _ => Page::View(v),
+        };
+        if self.nav_history.get(self.nav_pos) != Some(&page) {
             self.nav_history.truncate(self.nav_pos + 1);
-            self.nav_history.push(v);
+            self.nav_history.push(page);
             self.nav_pos = self.nav_history.len() - 1;
             self.view = v;
         }
@@ -532,7 +555,8 @@ impl App {
     }
 
     pub fn open_tools(&mut self, tab: tools_view::ToolsTab) {
-        self.tools_tab = tab;
+        self.skill_filter.clear();
+        self.tools_tab = tab.for_theme();
         self.goto_view(View::Tools);
     }
 
@@ -1124,6 +1148,10 @@ impl App {
             p.rect_filled(rect(bar.min, bar.width() - caption_w, bar.height()), 0, theme::bg());
             return;
         }
+        if self.desktop_shell() {
+            self.desktop_title(ui, bar, caption_w);
+            return;
+        }
         if self.agents_window(screen.width()) {
             self.agents_title(ui, bar, caption_w, agents_chrome_w);
             return;
@@ -1291,7 +1319,43 @@ impl App {
     }
 
     fn navigation(&mut self, ui: &mut Ui, r: Rect) {
-        self.unified_sidebar(ui, r, 1.);
+        if !self.desktop_shell() {
+            self.unified_sidebar(ui, r, 1.);
+            return;
+        }
+        ui.painter().rect_filled(r, 0, theme::bg());
+        ui.painter().vline(
+            r.right(),
+            r.y_range(),
+            Stroke::new(1., theme::border_subtle()),
+        );
+        let top = self.sessions_header(ui, r);
+        let row = rect(pos2(r.left() + 8., top), r.width() - 16., 32.);
+        let new = hit(ui, row, "sidebar_new");
+        selection_fill(ui, row, &new, false);
+        art::icon_resp(
+            ui,
+            row.left_center() + vec2(17., 0.),
+            snapicon::Icon::Plus,
+            14.,
+            theme::fg2(),
+            &new,
+        );
+        ui.painter().text(
+            row.left_center() + vec2(33., 0.),
+            Align2::LEFT_CENTER,
+            "New session",
+            FontId::proportional(13.),
+            theme::fg(),
+        );
+        if new.clicked() {
+            self.open_new();
+            self.goto_view(View::Sessions);
+        }
+        self.session_list_ui(
+            ui,
+            Rect::from_min_max(row.left_bottom() + vec2(0., 4.), r.max - vec2(8., 6.)),
+        );
     }
 
     fn session_list_ui(&mut self, ui: &mut Ui, r: Rect) {
@@ -1323,9 +1387,19 @@ impl App {
     }
 
     fn restore_view(&mut self) {
-        self.view = self.nav_history[self.nav_pos];
-        if self.view == View::Bots {
-            self.resume_bot();
+        let page = self.nav_history[self.nav_pos];
+        self.view = page.view();
+        match page {
+            Page::Settings(tab) => {
+                self.desktop.settings_search.clear();
+                self.settings_tab = tab;
+            }
+            Page::Tools(tab) => {
+                self.skill_filter.clear();
+                self.tools_tab = tab.for_theme();
+            }
+            Page::View(View::Bots) => self.resume_bot(),
+            _ => {}
         }
     }
 
@@ -1411,15 +1485,23 @@ impl eframe::App for App {
         let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
         let ease = emath::easing::cubic_out;
         let agents = signed_in && self.agents_window(screen.width());
-        let side_open = signed_in && self.sidebar && (agents || self.view == View::Tools);
+        let desktop = signed_in && self.desktop_shell();
+        let side_open = if desktop && self.view == View::Browser {
+            self.desktop.browser_sidebar && !self.needs_sidebar_overlay()
+        } else if desktop {
+            self.sidebar && agents && !self.needs_sidebar_overlay()
+        } else {
+            signed_in && self.sidebar && (agents || self.view == View::Tools)
+        };
         let side_t = ctx.animate_bool_with_time_and_easing(
             Id::unique("sidebar_open"),
             side_open,
             motion::OPEN,
             ease,
         );
-        let replace_rail =
-            (agents || self.view == View::Tools) && self.side_panel == rail::SidePanel::Sessions;
+        let replace_rail = !desktop
+            && (agents || self.view == View::Tools)
+            && self.side_panel == rail::SidePanel::Sessions;
         let agents_chrome_w = sidebar_chrome_width(replace_rail, side_t);
         self.title_bar(ui, screen, signed_in, agents_chrome_w);
 
@@ -1449,8 +1531,20 @@ impl eframe::App for App {
         if signed_in {
             self.desktop_shortcuts(&ctx);
         }
-        if agents {
-            let status = rect(pos2(screen.left(), area.bottom() - 24.), screen.width(), 24.);
+        if desktop {
+            ui.painter().rect_filled(area, 0, theme::window_bar());
+            area.max -= vec2(6., 6.);
+        } else if agents
+            || (signed_in
+                && self.view == View::Editor
+                && theme::desktop()
+                && self.ide.engine == ide::IdeEngine::BuiltIn)
+        {
+            let status = rect(
+                pos2(screen.left(), area.bottom() - 24.),
+                screen.width(),
+                24.,
+            );
             self.agents_status(ui, status);
             area.max.y = status.top() - 1.;
         }
@@ -1488,10 +1582,13 @@ impl eframe::App for App {
             self.screen_since = now;
         }
         let screen_t = motion::progress(&ctx, now - self.screen_since, 0.32);
-        if agents {
+        if agents && !desktop {
             ui.painter().vline(area.left(), area.y_range(), Stroke::new(1., theme::border()));
             area = area.shrink2(vec2(1., 0.));
             area.min.y += 1.;
+        }
+        if desktop {
+            ui.painter().rect_filled(area, 10, theme::bg());
         }
         let clip = area;
         let area = area.translate(vec2(0., (1. - screen_t) * 14.));
@@ -1514,10 +1611,11 @@ impl eframe::App for App {
                 View::Browser => {
                     let mut page = area;
                     if self.desktop.browser.split && self.chatting {
-                        page.min.x = area.center().x;
+                        page.min.x =
+                            self.split_divider(ui, area, desktop && area.width() >= 760.) + 1.;
                         self.conversation(
                             ui,
-                            Rect::from_min_max(area.min, pos2(page.left(), area.bottom())),
+                            Rect::from_min_max(area.min, pos2(page.left() - 1., area.bottom())),
                         );
                     }
                     if let Some(text) = self.desktop.browser.show(ui, frame, page, self.chatting) {
@@ -1732,6 +1830,11 @@ fn main() -> eframe::Result {
             let history = store::load_for_startup(&path);
             let prefs = store::load_prefs(&prefs_path);
             theme::apply_visuals(ctx, prefs.theme);
+            if let Some(color) = prefs.desktop.icon_color {
+                ctx.send_viewport_cmd(ViewportCommand::Icon(Some(
+                    art::application_icon(color).into(),
+                )));
+            }
             ctx.set_zoom_factor(prefs.desktop.zoom);
             let folder = env::current_dir()?;
 
@@ -1797,7 +1900,7 @@ fn main() -> eframe::Result {
                 },
                 sidebar: true,
                 view: View::Sessions,
-                nav_history: vec![View::Sessions],
+                nav_history: vec![Page::View(View::Sessions)],
                 nav_pos: 0,
                 tools_tab: tools_view::ToolsTab::Mcp,
                 model_filter: String::new(),

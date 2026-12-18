@@ -80,6 +80,7 @@ pub struct Editor {
     exit: bool,
     pub mode: SidebarMode,
     file_filter: String,
+    show_file_filter: bool,
     search_query: String,
     search: FolderSearch,
     pub diff_view: Option<(String, String)>,
@@ -295,19 +296,50 @@ impl Editor {
                 if !filter.is_empty() && !name.to_lowercase().contains(filter) {
                     continue;
                 }
-                if ui
-                    .selectable_label(
-                        self.diff_view.is_none()
-                            && self.tabs.get(self.active).is_some_and(|t| t.path == *path),
-                        name,
-                    )
-                    .clicked()
-                {
+                let active = self.diff_view.is_none()
+                    && self.tabs.get(self.active).is_some_and(|t| t.path == *path);
+                let response = if theme::desktop() {
+                    let (row, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::click());
+                    selection_fill(ui, row, &response, active);
+                    let (icon, ink) = file_icon(path);
+                    art::icon_resp(
+                        ui,
+                        row.left_center() + vec2(12., 0.),
+                        icon,
+                        14.,
+                        ink,
+                        &response,
+                    );
+                    centered_label(
+                        ui,
+                        row.left_center() + vec2(25., 0.),
+                        &name,
+                        FontId::proportional(13.),
+                        theme::fg(),
+                        (row.width() - 30.).max(0.),
+                    );
+                    response.on_hover_text(path.display().to_string())
+                } else {
+                    ui.selectable_label(active, name.as_ref())
+                };
+                if response.clicked() {
                     self.open(path.clone())?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+fn file_icon(path: &Path) -> (snapicon::Icon, Color32) {
+    use snapicon::Icon;
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("md" | "txt") => (Icon::FileText, theme::primary()),
+        Some("csv" | "tsv" | "toml" | "json") => (Icon::FileText, theme::green()),
+        Some("lock") => (Icon::ShieldCheck, theme::amber()),
+        Some("rs" | "js") => (Icon::Code, theme::amber()),
+        _ => (Icon::Code, theme::primary()),
     }
 }
 
@@ -351,19 +383,47 @@ impl App {
             .iter()
             .position(|m| *m == self.editor.mode)
             .unwrap_or(0);
-        if let Some(i) = segmented(
-            ui,
-            pane.min + vec2(10., 10.),
-            &labels,
-            active,
-            "explorer_tabs",
-        ) {
+        let selected = if theme::desktop() {
+            let mut selected = None;
+            let icons = [
+                snapicon::Icon::FileText,
+                snapicon::Icon::Search,
+                snapicon::Icon::GitBranch,
+            ];
+            for (index, icon) in icons.into_iter().enumerate() {
+                let row = rect(pane.min + vec2(8. + 29. * index as f32, 5.), 26., 26.);
+                let response = hit(ui, row, &labels[index]).on_hover_text(&labels[index]);
+                selection_fill(ui, row, &response, active == index);
+                art::icon_resp(ui, row.center(), icon, 15., theme::fg2(), &response);
+                if response.clicked() {
+                    selected = Some(index);
+                }
+            }
+            p.hline(
+                pane.x_range(),
+                pane.top() + 35.,
+                Stroke::new(1., theme::border_subtle()),
+            );
+            selected
+        } else {
+            segmented(
+                ui,
+                pane.min + vec2(10., 10.),
+                &labels,
+                active,
+                "explorer_tabs",
+            )
+        };
+        if let Some(i) = selected {
             self.editor.mode = modes[i];
             if self.editor.mode == SidebarMode::Git {
                 self.git.refresh(self.ctx.clone(), &self.folder);
             }
         }
-        let body = Rect::from_min_max(pane.min + vec2(8., 50.), pane.max - vec2(8., 8.));
+        let body = Rect::from_min_max(
+            pane.min + vec2(8., if theme::desktop() { 40. } else { 50. }),
+            pane.max - vec2(8., 8.),
+        );
         // The newly picked explorer tab fades in.
         let mode_index = modes
             .iter()
@@ -398,10 +458,10 @@ impl App {
         let name_r = centered_label(
             ui,
             body.min + vec2(4., 13.),
-            &name,
+            if theme::desktop() { "Explorer" } else { &name },
             semi(13.),
             theme::fg(),
-            body.width() - 70.,
+            body.width() - 95.,
         );
         ui.interact(
             name_r,
@@ -432,15 +492,47 @@ impl App {
         }
         art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, theme::fg2(), &exp_ref);
 
-        let filter_r = rect(body.min + vec2(0., 32.), body.width(), 28.);
-        search_field(ui, filter_r, &mut self.editor.file_filter, "Filter files");
+        let mut top = body.top() + 32.;
+        if theme::desktop() {
+            let button = rect(pos2(body.right() - 78., body.top() + 1.), 24., 24.);
+            let response = hit(ui, button, "filter_files").on_hover_text("Filter files");
+            art::icon_resp(
+                ui,
+                button.center(),
+                snapicon::Icon::Sliders,
+                14.,
+                theme::fg2(),
+                &response,
+            );
+            if response.clicked() {
+                self.editor.show_file_filter = !self.editor.show_file_filter;
+                self.editor.file_filter.clear();
+            }
+            centered_label(
+                ui,
+                pos2(body.left() + 8., top + 10.),
+                &name.to_uppercase(),
+                semi(11.),
+                theme::fg(),
+                body.width() - 12.,
+            );
+            top += 22.;
+        }
+        if !theme::desktop() || self.editor.show_file_filter {
+            let filter_r = rect(pos2(body.left(), top), body.width(), 28.);
+            search_field(ui, filter_r, &mut self.editor.file_filter, "Filter files");
+            top += 36.;
+        }
         let filter = self.editor.file_filter.to_lowercase();
         let mut tree = child(
             ui,
-            Rect::from_min_max(pos2(body.left(), filter_r.bottom() + 8.), body.max),
+            Rect::from_min_max(pos2(body.left(), top), body.max),
             "explorer_tree",
         );
-        ScrollArea::both()
+        if theme::desktop() {
+            tree.spacing_mut().item_spacing.y = 0.;
+        }
+        ScrollArea::vertical()
             .id_salt(&self.folder)
             .show(&mut tree, |ui| {
                 if let Err(e) = self.editor.files(ui, &self.folder, &filter) {
@@ -619,7 +711,12 @@ impl App {
 
     pub fn workspace(&mut self, ui: &mut Ui, mut area: Rect) {
         let split = self.view == View::Split && self.compact_chat(ui);
-        let paper = if split && theme::is_light() { theme::surface() } else { theme::bg() };
+        let desktop_editor = theme::desktop() && self.view == View::Editor;
+        let paper = if (split || desktop_editor) && theme::is_light() {
+            theme::surface()
+        } else {
+            theme::bg()
+        };
         ui.painter().rect_filled(area, 0, paper);
         let show_explorer = if split {
             self.editor.split_explorer || (self.editor.tabs.is_empty() && self.editor.diff_view.is_none())
@@ -635,11 +732,18 @@ impl App {
             self.explorer(&mut child(ui, explorer, "stacked_explorer"), explorer);
             area.min.y = explorer.bottom();
         } else if show_explorer {
-            self.explorer(ui, rect(area.min, 248., area.height()));
-            area.min.x += 248.;
+            let width = if desktop_editor && area.width() >= 540. {
+                260.
+            } else {
+                248.
+            };
+            self.explorer(ui, rect(area.min, width, area.height()));
+            area.min.x += width;
         }
         let p = ui.painter().clone();
-        let compact_tabs = split && self.editor.diff_view.is_none() && !self.editor.tabs.is_empty();
+        let compact_tabs = (split || desktop_editor)
+            && self.editor.diff_view.is_none()
+            && !self.editor.tabs.is_empty();
         let bar = rect(area.min, area.width(), if compact_tabs { 35. } else { 44. });
         let rule = Stroke::new(1., theme::tint(10));
         let (status, body_r) = if compact_tabs {
@@ -771,7 +875,13 @@ impl App {
             return;
         }
 
-        let save_r = rect(pos2(bar.right() - 122., bar.center().y - 14.), 112., 28.);
+        let show_shortcut = bar.width() >= 390.;
+        let save_width = if show_shortcut { 112. } else { 56. };
+        let save_r = rect(
+            pos2(bar.right() - save_width - 10., bar.center().y - 14.),
+            save_width,
+            28.,
+        );
         let tab_height = if compact_tabs { bar.height() } else { 30. };
         let tab_start = if compact_tabs { bar.min } else { bar.min + vec2(8., 7.) };
         let mut strip = child(
@@ -784,6 +894,17 @@ impl App {
         );
         let mut activate = None;
         let mut close = None;
+        let strip_id = strip.scope_id().with("visible_tab");
+        let current = (
+            self.editor.active,
+            self.editor.tabs.len(),
+            strip.available_width().round() as i32,
+        );
+        let reveal_active = strip.data_mut(|data| {
+            let previous = data.get_temp(strip_id);
+            data.insert_temp(strip_id, current);
+            previous != Some(current)
+        });
         ScrollArea::horizontal().show(&mut strip, |ui| {
             ui.horizontal(|ui| {
                 if compact_tabs {
@@ -801,6 +922,9 @@ impl App {
                     let w = text_width(ui, &name, FontId::proportional(13.)) + padding;
                     let (r, resp) = ui.allocate_exact_size(vec2(w, tab_height), Sense::click());
                     let active = i == self.editor.active;
+                    if active && reveal_active {
+                        resp.scroll_to_me(None);
+                    }
                     if compact_tabs {
                         let p = ui.painter();
                         if active {
@@ -810,17 +934,13 @@ impl App {
                             p.rect_filled(r, 0, theme::tint(10));
                         }
                         p.vline(r.right(), r.y_range(), rule);
-                        let icon = if name.ends_with(".md") {
-                            snapicon::Icon::FileText
-                        } else {
-                            snapicon::Icon::Code
-                        };
+                        let (icon, icon_color) = file_icon(&tab.path);
                         snapicon::paint(
                             p,
                             r.left_center() + vec2(19., 0.),
                             icon,
                             16.,
-                            theme::primary(),
+                            icon_color,
                             0.,
                         );
                         focus_outline(p, r, 0, &resp);
@@ -891,13 +1011,15 @@ impl App {
             FontId::proportional(13.),
             theme::fg(),
         );
-        p.text(
-            pos2(save_r.right() - 10., save_r.center().y),
-            Align2::RIGHT_CENTER,
-            format!("{}S", platform::SHORTCUT),
-            FontId::proportional(11.),
-            theme::sub(),
-        );
+        if show_shortcut {
+            p.text(
+                pos2(save_r.right() - 10., save_r.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{}S", platform::SHORTCUT),
+                FontId::proportional(11.),
+                theme::sub(),
+            );
+        }
         let save =
             save_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
 

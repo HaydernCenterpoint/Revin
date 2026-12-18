@@ -395,6 +395,14 @@ impl App {
         }
     }
 
+    pub(super) fn open_session_layout(&mut self, list: bool) {
+        if self.prefs.desktop.board.list != list {
+            self.prefs.desktop.board.list = list;
+            self.save_prefs();
+        }
+        self.goto_view(View::Board);
+    }
+
     pub(super) fn session_board(&mut self, ui: &mut Ui, area: Rect) {
         let previous = self.prefs.desktop.board.clone();
         self.draw_sessions(ui, area);

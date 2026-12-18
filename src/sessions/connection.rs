@@ -14,6 +14,14 @@ impl App {
         }
     }
 
+    pub fn set_send_target(&mut self, target: SendTarget) {
+        self.cloud_mode = target == SendTarget::Cloud;
+        self.aicore_mode = target == SendTarget::Aicore;
+        self.prefs.run_in_cloud = self.cloud_mode;
+        self.prefs.run_with_aicore = self.aicore_mode;
+        self.save_prefs();
+    }
+
     fn prepare_session(
         &self,
         backend: Backend,

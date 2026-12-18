@@ -236,7 +236,7 @@ impl App {
         self.chat.permissions.clear();
         self.chat.items.push(ChatItem::Notice(error));
         if self.view == View::Editor {
-            self.view = View::Sessions;
+            self.goto_view(View::Sessions);
         }
     }
 
@@ -388,8 +388,12 @@ impl App {
 
     pub(super) fn compact_chat(&self, ui: &Ui) -> bool {
         let width = ui.ctx().content_rect().width();
-        self.chatting && width >= 840. && self.agents_window(width)
-            && self.view != View::Board && theme::desktop()
+        let browser_chat = self.view == View::Browser && self.desktop.browser.split;
+        self.chatting
+            && width >= 840.
+            && (self.agents_window(width) || browser_chat)
+            && self.view != View::Board
+            && theme::desktop()
     }
 
     pub(super) fn chat_title(&self) -> String {

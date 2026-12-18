@@ -1,5 +1,6 @@
 //! Native browser child window. Page content is only added to a draft on request.
 use super::*;
+use snapicon::Icon;
 use std::sync::mpsc;
 use wry::{
     WebView, WebViewBuilder,
@@ -95,6 +96,14 @@ impl App {
     }
 }
 
+fn toolbar_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
+    let (r, response) = ui.allocate_exact_size(vec2(26., 28.), Sense::click());
+    selection_fill(ui, r, &response, active);
+    art::icon_resp(ui, r.center(), icon, 15., theme::fg2(), &response);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    response.on_hover_text(label)
+}
+
 impl Browser {
     pub fn visibility(&mut self, visible: bool) {
         if visible != self.visible
@@ -149,6 +158,7 @@ impl Browser {
         if theme::desktop() {
             panel.painter().rect_filled(area, 0, theme::bg());
             panel.spacing_mut().interact_size.y = 28.;
+            panel.spacing_mut().item_spacing.x = 3.;
         }
         let ui = &mut panel;
         if let Some(rx) = &self.location
@@ -168,23 +178,37 @@ impl Browser {
                 self.error = "Pick an element or select text on this page first.".into();
             }
         }
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             if let Some(view) = &self.view {
-                if ui.button("Back").clicked() {
-                    let _ = view.go_back();
+                for (label, direction) in [("Back", -1.), ("Forward", 1.)] {
+                    let (r, response) = ui.allocate_exact_size(vec2(24., 28.), Sense::click());
+                    selection_fill(ui, r, &response, false);
+                    art::chevron(ui.painter(), r.center(), vec2(direction, 0.), theme::fg2());
+                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+                    if response.on_hover_text(label).clicked() {
+                        let _ = if direction < 0. {
+                            view.go_back()
+                        } else {
+                            view.go_forward()
+                        };
+                    }
                 }
-                if ui.button("Forward").clicked() {
-                    let _ = view.go_forward();
-                }
-                if ui.button("Reload").clicked() {
+                if toolbar_button(ui, Icon::Refresh, "Reload", false).clicked() {
                     let _ = view.reload();
                 }
             }
-            let address = ui.add(
+            let (field, _) = ui.allocate_exact_size(
+                vec2((ui.available_width() - 42.).max(48.), 28.),
+                Sense::hover(),
+            );
+            ui.painter().rect_filled(field, 7, theme::desktop_card());
+            let address = ui.place(
+                field.shrink2(vec2(8., 0.)),
                 TextEdit::singleline(&mut self.address)
+                    .frame(Frame::NONE)
                     .align(Align2::LEFT_CENTER)
                     .font(FontId::proportional(13.))
-                    .desired_width((ui.available_width() - 52.).max(120.))
+                    .desired_width(f32::INFINITY)
                     .hint_text("https:// or http://localhost:port"),
             );
             self.navigate |= ui.button("Go").clicked()
@@ -194,29 +218,43 @@ impl Browser {
             ui.selectable_value(&mut self.device, Device::Fit, "Fit");
             ui.selectable_value(&mut self.device, Device::Phone, "Phone");
             ui.selectable_value(&mut self.device, Device::Tablet, "Tablet");
-            if self.device != Device::Fit {
-                ui.toggle_value(&mut self.landscape, "Landscape");
+            if self.device != Device::Fit && toolbar_button(ui, Icon::Repeat, "Landscape", self.landscape).clicked() {
+                self.landscape = !self.landscape;
             }
-            if chatting { ui.toggle_value(&mut self.split,"Side by side"); }
+            if chatting && toolbar_button(ui, Icon::PanelLeft, "Side by side", self.split).clicked() {
+                self.split = !self.split;
+            }
             if let Some(view) = &self.view {
-                if ui.button("Pick element").on_hover_text("Click an element on the page, then attach it. Esc cancels.").clicked() {
+                let pick = toolbar_button(ui, Icon::Search, "Pick element", false)
+                    .on_hover_text("Click an element on the page, then attach it. Esc cancels.");
+                if pick.clicked() {
                     self.error.clear();
-                    if let Err(e) = view.evaluate_script(PICK) { self.error = e.to_string(); }
+                    if let Err(e) = view.evaluate_script(PICK) {
+                        self.error = e.to_string();
+                    }
                 }
-                if ui.button("Attach to draft").clicked() {
-                    let (tx,rx) = mpsc::channel();
-                    self.selection = Some(rx);
+                if toolbar_button(ui, Icon::Paperclip, "Attach to draft", false).clicked() {
+                    let (tx, rx) = mpsc::channel();
                     let ctx = ui.ctx().clone();
-                    if let Err(e) = view.evaluate_script_with_callback(
+                    self.error.clear();
+                    match view.evaluate_script_with_callback(
                         "String(window.__devinPicked || window.getSelection().toString()).slice(0, 4000)",
-                        move |data| { let _ = tx.send(data); ctx.request_repaint(); }
-                    ) { self.error = e.to_string(); }
+                        move |data| {
+                            let _ = tx.send(data);
+                            ctx.request_repaint();
+                        },
+                    ) {
+                        Ok(()) => self.selection = Some(rx),
+                        Err(e) => self.error = e.to_string(),
+                    }
                 }
             }
-            if web_url(&self.address) {
-                ui.hyperlink_to("Open externally", &self.address);
+            if web_url(&self.address) && toolbar_button(ui, Icon::ExternalLink, "Open externally", false).clicked() {
+                platform::open_url(&self.address);
             }
-            if self.view.is_some() && ui.button("Close page").clicked() { *self = Self::default(); }
+            if self.view.is_some() && toolbar_button(ui, Icon::Close, "Close page", false).clicked() {
+                *self = Self::default();
+            }
         });
         if !self.error.is_empty() {
             ui.colored_label(theme::amber(), &self.error);

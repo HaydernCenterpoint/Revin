@@ -22,6 +22,93 @@ pub enum SettingsTab {
     About,
 }
 
+impl SettingsTab {
+    pub(super) fn title(self) -> &'static str {
+        settings_tabs(true)
+            .into_iter()
+            .find(|item| item.0 == self)
+            .unwrap()
+            .2
+    }
+}
+
+fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 12] {
+    [
+        (
+            SettingsTab::Account,
+            '\u{e77b}',
+            if desktop { "Preferences" } else { "Account" },
+            "Account, profile, plan usage, connected services, and sign-in",
+        ),
+        (
+            SettingsTab::Shortcuts,
+            '\u{e756}',
+            "Keyboard Shortcuts",
+            "Keyboard commands for sessions and the editor",
+        ),
+        (
+            SettingsTab::Notifications,
+            '\u{ea8f}',
+            "Notifications",
+            "Alerts when sessions finish, need approval, or error",
+        ),
+        (
+            SettingsTab::Connections,
+            '\u{e71b}',
+            "Connections",
+            "MCP servers and external tool connections",
+        ),
+        (
+            SettingsTab::Analytics,
+            '\u{e787}',
+            "My Analytics",
+            "Activity, usage, and billing",
+        ),
+        (
+            SettingsTab::Desktop,
+            '\u{e713}',
+            if desktop { "App Settings" } else { "Desktop" },
+            "Desktop, themes, wallpaper, interface scale, zoom, editor, wrapping, queue, reasoning and agent instructions",
+        ),
+        (
+            SettingsTab::Organization,
+            '\u{e902}',
+            "Organization",
+            "Active Devin organization and team settings",
+        ),
+        (
+            SettingsTab::Directory,
+            '\u{e774}',
+            "Cloud settings",
+            "Devin Cloud workspace defaults and links",
+        ),
+        (
+            SettingsTab::Bots,
+            '\u{e99a}',
+            "Local bots",
+            "Custom local agent personas and system prompts",
+        ),
+        (
+            SettingsTab::Automations,
+            '\u{e895}',
+            "Automations",
+            "Scheduled tasks and automated session runs",
+        ),
+        (
+            SettingsTab::Harness,
+            '\u{e943}',
+            "Harness",
+            "Built-in aicore model gateway and custom providers",
+        ),
+        (
+            SettingsTab::About,
+            '\u{e897}',
+            "About",
+            "Version details, runtime paths, and diagnostics",
+        ),
+    ]
+}
+
 enum AccountAction {
     ManageUsage,
     OrgSettings,
@@ -122,9 +209,23 @@ fn value_row(ui: &mut Ui, label: &str, value: &str) {
 
 /// Titled card used by every Settings tab.
 pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).font(semi(14.)).color(theme::fg()));
-    ui.add_space(6.);
-    card_frame().show(ui, |ui| {
+    let mut frame = card_frame();
+    if theme::desktop() {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+        ui.painter().text(
+            r.left_center(),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(14.),
+            theme::fg(),
+        );
+        ui.add_space(4.);
+        frame = frame.fill(theme::desktop_card()).corner_radius(10);
+    } else {
+        ui.label(RichText::new(title).font(semi(14.)).color(theme::fg()));
+        ui.add_space(6.);
+    }
+    frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
@@ -422,80 +523,7 @@ impl App {
         if !desktop {
             self.backdrop(ui, area);
         }
-        let tabs = [
-            (
-                SettingsTab::Account,
-                '\u{e77b}',
-                if desktop { "Preferences" } else { "Account" },
-                "Account, profile, plan usage, connected services, and sign-in",
-            ),
-            (
-                SettingsTab::Shortcuts,
-                '\u{e756}',
-                "Keyboard Shortcuts",
-                "Keyboard commands for sessions and the editor",
-            ),
-            (
-                SettingsTab::Notifications,
-                '\u{ea8f}',
-                "Notifications",
-                "Alerts when sessions finish, need approval, or error",
-            ),
-            (
-                SettingsTab::Connections,
-                '\u{e71b}',
-                "Connections",
-                "MCP servers and external tool connections",
-            ),
-            (
-                SettingsTab::Analytics,
-                '\u{e787}',
-                "My Analytics",
-                "Activity, usage, and billing",
-            ),
-            (
-                SettingsTab::Desktop,
-                '\u{e713}',
-                if desktop { "App Settings" } else { "Desktop" },
-                "Desktop, themes, wallpaper, interface scale, zoom, editor, wrapping, queue, reasoning and agent instructions",
-            ),
-            (
-                SettingsTab::Organization,
-                '\u{e902}',
-                "Organization",
-                "Active Devin organization and team settings",
-            ),
-            (
-                SettingsTab::Directory,
-                '\u{e774}',
-                "Cloud settings",
-                "Devin Cloud workspace defaults and links",
-            ),
-            (
-                SettingsTab::Bots,
-                '\u{e99a}',
-                "Local bots",
-                "Custom local agent personas and system prompts",
-            ),
-            (
-                SettingsTab::Automations,
-                '\u{e895}',
-                "Automations",
-                "Scheduled tasks and automated session runs",
-            ),
-            (
-                SettingsTab::Harness,
-                '\u{e943}',
-                "Harness",
-                "Built-in aicore model gateway and custom providers",
-            ),
-            (
-                SettingsTab::About,
-                '\u{e897}',
-                "About",
-                "Version details, runtime paths, and diagnostics",
-            ),
-        ];
+        let tabs = settings_tabs(desktop);
         let col_w = (area.width() - 48.).min(1040.);
         let shell = if desktop {
             area
@@ -505,7 +533,7 @@ impl App {
                 pos2(area.center().x + col_w / 2., area.bottom() - 18.),
             )
         };
-        let narrow = shell.width() < 700.;
+        let narrow = shell.width() < 700. || (desktop && self.prefs.desktop.compact_settings);
         let nav_w = if narrow {
             52.
         } else if desktop {
@@ -516,7 +544,14 @@ impl App {
         let nav_r = Rect::from_min_max(shell.min, pos2(shell.left() + nav_w, shell.max.y));
         let mut main_r = Rect::from_min_max(pos2(nav_r.right(), shell.top()), shell.max);
         if desktop {
-            main_r = main_r.shrink2(vec2(((main_r.width() - 700.) * 0.5).max(0.), 0.));
+            let max_width = if self.settings_tab == SettingsTab::Analytics {
+                1044.
+            } else if self.settings_tab == SettingsTab::Desktop {
+                700.
+            } else {
+                760.
+            };
+            main_r = main_r.shrink2(vec2(((main_r.width() - max_width) * 0.5).max(0.), 0.));
         }
 
         // Elevated frosted two-pane Settings window shell.
@@ -631,7 +666,14 @@ impl App {
             .show(&mut nav, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 let mut found = false;
+                let mut selected_tab = None;
                 for (tab, icon, label, description) in tabs {
+                    let organization = &self.cloud.snap.billing.org_name;
+                    let label = if tab == SettingsTab::Organization && !organization.is_empty() {
+                        organization.as_str()
+                    } else {
+                        label
+                    };
                     if !query.is_empty()
                         && !label.to_lowercase().contains(&query)
                         && !description.to_lowercase().contains(&query)
@@ -672,7 +714,7 @@ impl App {
                         resp
                     };
                     if resp.clicked() {
-                        self.settings_tab = tab;
+                        selected_tab = Some(tab);
                     }
                     let selected = self.settings_tab == tab;
                     if selected || resp.hovered() {
@@ -686,19 +728,29 @@ impl App {
                         r.left_center() + vec2(18., 0.)
                     };
                     if tab == SettingsTab::Analytics {
-                        art::icon_resp(ui, center, snapicon::Icon::Gauge, 13., theme::fg2(), &resp);
-                    } else {
-                        art::glyph_resp(ui, center, icon, 13., theme::fg2(), &resp);
+                        art::icon_resp(ui, center, snapicon::Icon::Gauge, 14., theme::fg2(), &resp);
+                    } else if narrow || tab != SettingsTab::Organization {
+                        art::glyph_resp(ui, center, icon, 14., theme::fg2(), &resp);
                     }
                     if !narrow {
-                        ui.painter().text(
-                            r.left_center() + vec2(34., 0.),
-                            Align2::LEFT_CENTER,
+                        let x = if tab == SettingsTab::Organization {
+                            10.
+                        } else {
+                            34.
+                        };
+                        centered_label(
+                            ui,
+                            r.left_center() + vec2(x, 0.),
                             label,
-                            FontId::proportional(13.),
+                            FontId::proportional(14.),
                             theme::fg(),
+                            r.width() - x - 6.,
                         );
                     }
+                }
+                if let Some(tab) = selected_tab {
+                    self.settings_tab = tab;
+                    self.goto_view(View::Settings);
                 }
                 if !found {
                     ui.label("No matching settings");
@@ -710,7 +762,24 @@ impl App {
             .copied()
             .unwrap_or(tabs[0]);
         let padding = if desktop { 30. } else { 24. };
-        let top = if desktop { 80. } else { 16. };
+        let subtitle = match self.settings_tab {
+            SettingsTab::Account => "Manage your personal preferences",
+            SettingsTab::Shortcuts => {
+                "Select a global shortcut to add or remove Shift. Changes apply on this device."
+            }
+            SettingsTab::Notifications => "Choose which notifications reach your inbox.",
+            SettingsTab::Connections => {
+                "Connect your personal accounts to use integrations and MCPs."
+            }
+            _ => "",
+        };
+        let top = if !desktop {
+            16.
+        } else if subtitle.is_empty() {
+            72.
+        } else {
+            94.
+        };
         let hdr_r = rect(main_r.min, main_r.width(), top + 48.);
         if desktop {
             let bar = rect(nav_r.right_top(), shell.right() - nav_r.right(), 40.);
@@ -739,6 +808,14 @@ impl App {
                 FontId::proportional(13.),
                 theme::fg(),
                 bar.width() - 110.,
+            );
+            centered_label(
+                ui,
+                hdr_r.min + vec2(padding, 116.),
+                subtitle,
+                FontId::proportional(13.),
+                theme::fg2(),
+                hdr_r.width() - 2. * padding,
             );
             p.text(
                 hdr_r.min + vec2(padding, 92.),
@@ -803,8 +880,42 @@ impl App {
                 ui.set_width(ui.available_width());
                 match self.settings_tab {
                     SettingsTab::Account => self.settings_account(ui),
-                    SettingsTab::Shortcuts => Self::keyboard_shortcuts(ui),
+                    SettingsTab::Shortcuts => self.keyboard_shortcuts(ui),
                     SettingsTab::Analytics => {
+                        let billing = &self.cloud.snap.billing;
+                        let mut metrics = Vec::new();
+                        if let Some((label, used)) = quota_used(billing) {
+                            metrics.push((
+                                format!("{label} used"),
+                                format!("{used}%"),
+                                resets_in(billing),
+                            ));
+                        }
+                        if let Some(used) = billing.cycle_used {
+                            let total = if billing.cycle_in_dollars {
+                                dollars(used)
+                            } else {
+                                format!("{used:.2} ACUs")
+                            };
+                            metrics.push((
+                                "Current cycle".to_owned(),
+                                total,
+                                billing.cycle_resets.clone(),
+                            ));
+                        }
+                        if !metrics.is_empty() {
+                            ui.columns(metrics.len(), |cols| {
+                                for (col, (title, number, reset)) in cols.iter_mut().zip(metrics) {
+                                    card_frame().fill(theme::desktop_card()).show(col, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(title).font(semi(15.)));
+                                        ui.label(RichText::new(number).size(19.));
+                                        ui.label(RichText::new(reset).color(theme::fg2()));
+                                    });
+                                }
+                            });
+                            ui.add_space(16.);
+                        }
                         let (activity, _) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 162.), Sense::hover());
                         self.activity_card(ui, activity);
@@ -846,28 +957,52 @@ impl App {
             format!("{} plan", b.plan_name)
         };
         section(ui, "Profile", |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(60., 60.), Sense::hover());
-                avatar(ui.painter(), r.center(), 27., &name);
-                ui.add_space(10.);
-                ui.vertical(|ui| {
-                    ui.add_space(2.);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&name).font(semi(17.)).color(theme::fg()));
-                        ui.add_space(4.);
-                        Frame::new()
-                            .fill(theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.24 }))
-                            .stroke(Stroke::new(1., theme::primary().gamma_multiply(0.35)))
-                            .corner_radius(99)
-                            .inner_margin(Margin::symmetric(9, 2))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(&plan).font(semi(11.5)).color(theme::primary()));
-                            });
-                    });
-                    ui.label(RichText::new(&email).color(theme::sub()));
-                });
-            });
+            let picture = desktop::settings_row(ui, "Picture", "Set your profile picture", 40.);
+            avatar(ui.painter(), picture.center(), 16., &name);
+            for (title, description, value) in [
+                ("Name", "Your display name", &name),
+                ("Email", "Your account email", &email),
+                ("Account ID", "Your account identifier", &b.account_id),
+            ] {
+                if value.is_empty() {
+                    continue;
+                }
+                let value_area =
+                    desktop::settings_row(ui, title, description, ui.available_width() * 0.52);
+                let response =
+                    hit(ui, value_area, title).on_hover_text(format!("{value} · Click to copy"));
+                let font = FontId::proportional(13.);
+                let width = text_width(ui, value, font.clone()).min(value_area.width());
+                centered_label(
+                    ui,
+                    value_area.right_center() - vec2(width, 0.),
+                    value,
+                    font,
+                    theme::fg(),
+                    width,
+                );
+                if response.clicked() {
+                    ui.ctx().copy_text(value.clone());
+                }
+            }
+            ui.hyperlink_to("Edit profile", format!("{DEVIN_WEB}/settings/preferences"));
         });
+        let mut theme_id = self.prefs.theme;
+        section(ui, "Appearance", |ui| {
+            let r = desktop::settings_row(ui, "Theme", "Select your preferred color theme", 180.);
+            let mut picker = child(ui, r, "appearance");
+            ComboBox::from_id_salt("theme")
+                .width(r.width())
+                .selected_text(theme_id.palette().name)
+                .show_ui(&mut picker, |ui| {
+                    for id in theme::ThemeId::ALL {
+                        ui.selectable_value(&mut theme_id, id, id.palette().name);
+                    }
+                });
+        });
+        if theme_id != self.prefs.theme {
+            self.set_theme(theme_id);
+        }
 
         let mut manage_usage = false;
         section(ui, "Plan and usage", |ui| {

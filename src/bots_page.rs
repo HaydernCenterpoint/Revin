@@ -156,7 +156,7 @@ pub struct BotsPageState {
     pub settings_name_buf: String,
     pub settings_budget_buf: String,
     pub selected_memory_path: String,
-    narrow_picker: bool,
+    pub(super) narrow_picker: bool,
     pub local_hands_open: bool,
     pub ensuring_session: Option<String>,
     pub pending_first_message: Option<(String, String, Vec<crate::attachments::Attachment>)>,
@@ -500,7 +500,14 @@ fn paint_monogram(ui: &Ui, center: Pos2, radius: f32, name: &str, color: Color32
     ui.painter().text(center, Align2::CENTER_CENTER, initial, semi(radius * 0.9), color);
 }
 
-fn paint_avatar(ui: &Ui, state: Option<&AvatarState>, center: Pos2, radius: f32, name: &str, accent: Color32) {
+pub(super) fn paint_avatar(
+    ui: &Ui,
+    state: Option<&AvatarState>,
+    center: Pos2,
+    radius: f32,
+    name: &str,
+    accent: Color32,
+) {
     let r = Rect::from_center_size(center, vec2(radius * 2., radius * 2.));
     if let Some(AvatarState::Ready(texture)) = state {
         // Render transparent bot avatars unclipped so custom silhouettes (e.g. diamonds) keep their shape.
@@ -830,7 +837,11 @@ impl App {
             return;
         }
         let side_w = if self.bots_page.sidebar_open && area.width() - drawer_w >= 520. {
-            236.
+            if theme::desktop() {
+                (area.width() - drawer_w - 320.).min(300.)
+            } else {
+                236.
+            }
         } else {
             0.
         };
@@ -861,11 +872,27 @@ impl App {
     }
 
     fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect, narrow: bool) {
-        ui.painter().rect_filled(r, 0, theme::chrome());
-        ui.painter().line_segment([r.right_top(), r.right_bottom()], Stroke::new(1., theme::border_subtle()));
+        let desktop = theme::desktop();
+        ui.painter().rect_filled(
+            r,
+            0,
+            if desktop {
+                theme::bg()
+            } else {
+                theme::chrome()
+            },
+        );
+        ui.painter().line_segment(
+            [r.right_top(), r.right_bottom()],
+            Stroke::new(1., theme::border_subtle()),
+        );
         let mut side = child(ui, r, "bots_sidebar");
         let ui = &mut side;
-        let header = rect(r.min + vec2(10., 8.), r.width() - 20., 36.);
+        let header = rect(
+            r.min + vec2(12., if desktop { 3. } else { 8. }),
+            r.width() - 24.,
+            36.,
+        );
         if narrow && self.bots_page.active.is_some() {
             let back = rect(header.min, 62., header.height());
             if ui.place(back, Button::new("Back")).clicked() {
@@ -914,7 +941,10 @@ impl App {
             self.open_settings(account::SettingsTab::Bots);
         }
 
-        let body_r = Rect::from_min_max(pos2(r.left() + 8., r.top() + 48.), pos2(r.right() - 8., r.bottom() - 8.));
+        let body_r = Rect::from_min_max(
+            pos2(r.left() + 8., r.top() + if desktop { 43. } else { 48. }),
+            pos2(r.right() - 8., r.bottom() - 8.),
+        );
         let mut body_ui = child(ui, body_r, "bots_sidebar_body");
         ScrollArea::vertical().auto_shrink([false, false]).show(&mut body_ui, |ui| {
             let mut open_session = None;
@@ -922,8 +952,9 @@ impl App {
             let mut select_local: Option<LocalBot> = None;
 
             let (dm_r, dm_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-            ui.painter().text(pos2(dm_r.left() + 2., dm_r.center().y), Align2::LEFT_CENTER, "Direct messages", FontId::proportional(12.), theme::sub());
-            art::chevron(ui.painter(), pos2(dm_r.left() + 105., dm_r.center().y), if self.bots_page.dm_expanded { vec2(0., 1.) } else { vec2(1., 0.) }, theme::sub());
+            let heading = if desktop { "Your bots" } else { "Direct messages" };
+            ui.painter().text(pos2(dm_r.left() + 8., dm_r.center().y), Align2::LEFT_CENTER, heading, FontId::proportional(12.), theme::sub());
+            art::chevron(ui.painter(), pos2(dm_r.left() + if desktop { 75. } else { 118. }, dm_r.center().y), if self.bots_page.dm_expanded { vec2(0., 1.) } else { vec2(1., 0.) }, theme::sub());
             if dm_resp.clicked() {
                 self.bots_page.dm_expanded = !self.bots_page.dm_expanded;
             }
@@ -936,21 +967,29 @@ impl App {
                     }
                     let active = matches!(&self.bots_page.active, Some(ActiveBot::Cloud(id)) if id == &bot.id);
                     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::click());
-                    let fill = if active { theme::surface_alt() } else { theme::surface() };
-                    ui.painter().rect_filled(row, 9, fill);
-                    ui.painter().rect_stroke(row, 9, Stroke::new(1., if active { theme::border() } else { theme::border_subtle() }), StrokeKind::Inside);
-                    ui.painter().rect_filled(row, 9, motion::hover_fill(ui.ctx(), &resp, 8));
+                    if desktop {
+                        selection_fill(ui, row, &resp, active);
+                    } else {
+                        let fill = if active { theme::surface_alt() } else { theme::surface() };
+                        ui.painter().rect_filled(row, 9, fill);
+                        ui.painter().rect_stroke(row, 9, Stroke::new(1., if active { theme::border() } else { theme::border_subtle() }), StrokeKind::Inside);
+                        ui.painter().rect_filled(row, 9, motion::hover_fill(ui.ctx(), &resp, 8));
+                    }
                     let accent = bot_accent(Some(bot));
                     let avatar_state = self.bots_page.avatars.get(&bot.avatar_url);
-                    paint_avatar(ui, avatar_state, pos2(row.left() + 24., row.center().y), 15., &bot.name, accent);
+                    let radius = if desktop { 18. } else { 15. };
+                    paint_avatar(ui, avatar_state, row.left_center() + vec2(radius + 10., 0.), radius, &bot.name, accent);
                     let name_w = row.width() - 92.;
-                    text_fit_font(ui, pos2(row.left() + 46., row.top() + 6.), &bot.name, semi(13.), theme::fg(), name_w);
+                    let offset = if desktop { 54. } else { 46. };
+                    text_fit_font(ui, pos2(row.left() + offset, row.top() + 9.), &bot.name, semi(13.), theme::fg(), name_w);
                     let preview = if bot.latest_message.is_empty() {
                         if bot.description.is_empty() { "Direct message".to_string() } else { bot.description.clone() }
                     } else {
                         strip_markdown_preview(&bot.latest_message)
                     };
-                    text_fit(ui, pos2(row.left() + 46., row.top() + 28.), &preview, 11.5, theme::sub(), row.width() - 58.);
+                    if !desktop || !bot.latest_message.is_empty() {
+                        text_fit(ui, pos2(row.left() + offset, row.top() + 28.), &preview, 11.5, theme::sub(), row.width() - offset - 12.);
+                    }
                     if bot.is_unread {
                         ui.painter().circle_filled(pos2(row.right() - 13., row.top() + 13.), 4., accent);
                     } else if bot.open_inbox_count > 0 {
@@ -961,7 +1000,7 @@ impl App {
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         select_cloud = Some(bot.id.clone());
                     }
-                    ui.add_space(5.);
+                    if !desktop { ui.add_space(5.); }
                 }
                 if !self.prefs.bots.is_empty() {
                     ui.add_space(4.);
@@ -1147,7 +1186,7 @@ impl App {
         self.cloud.snap.bots.iter().find(|b| !b.org_id.is_empty()).map(|b| b.org_id.clone())
     }
 
-    fn active_bot_display(&self) -> (String, String, Color32, bool) {
+    pub(super) fn active_bot_display(&self) -> (String, String, Color32, bool) {
         if let Some(bot) = self.active_cloud_bot() {
             let accent = bot_accent(Some(&bot));
             (bot.name.clone(), bot.avatar_url.clone(), accent, true)
@@ -1166,8 +1205,11 @@ impl App {
         }
 
         let top = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 40.));
-        let composer_w = (area.width() - 20.).min(700.);
-        let layout = Composer::new(composer_w, false);
+        let desktop = theme::desktop();
+        let column_width = if desktop { 712. } else { 700. };
+        let composer_w = (area.width() - 20.).min(column_width);
+        let layout = Composer::session(composer_w, desktop);
+        let bottom_inset = if desktop { 9. } else { 8. };
         let composer_h = layout
             .height(
                 ui,
@@ -1177,7 +1219,8 @@ impl App {
                 0.,
             )
             .min((area.height() - 160.).max(130.))
-            + 16.
+            + 8.
+            + bottom_inset
             + if self.call.is_some() || self.want_call {
                 40.
             } else {
@@ -1189,13 +1232,14 @@ impl App {
             let bar = rect(pos2(area.center().x - composer_w * 0.5, transcript_bottom), composer_w, 30.);
             self.queue_bar(&mut child(ui, bar, "bot_queue"));
         }
-        let compact_header = top.width() < 340.;
-        let header_bottom = area.top() + 86.;
+        let compact_header = top.width() < 480.;
+        let large_avatar = desktop && !compact_header && area.height() >= 500.;
+        let header_bottom = area.top() + if large_avatar { 126. } else { 90. };
         let transcript_r = Rect::from_min_max(
             pos2(area.left(), header_bottom),
             pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
         );
-        let col_w = transcript_r.width().min(700.);
+        let col_w = transcript_r.width().min(column_width);
         let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
         let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
         let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
@@ -1437,14 +1481,32 @@ impl App {
         } else {
             col_r.center().x
         };
-        let av_center = pos2(header_cx, area.top() + 34.);
-        paint_avatar(ui, avatar_state.as_ref(), av_center, 22., &bot_name, accent);
-        let name_w = (text_width(ui, &bot_name, semi(11.5)) + 16.).clamp(40., 180.);
-        let name_pill = Rect::from_center_size(pos2(header_cx, av_center.y + 24.), vec2(name_w, 20.));
-        ui.painter().rect_filled(name_pill, 10, theme::surface());
+        let radius = if large_avatar { 30. } else { 19. };
+        let av_center = pos2(header_cx, area.top() + radius + 9.);
+        paint_avatar(
+            ui,
+            avatar_state.as_ref(),
+            av_center,
+            radius,
+            &bot_name,
+            accent,
+        );
+        let font = if large_avatar {
+            FontId::proportional(14.)
+        } else {
+            semi(11.5)
+        };
+        let name_w = (text_width(ui, &bot_name, font.clone()) + 28.).clamp(40., 180.);
+        let height = if large_avatar { 32. } else { 20. };
+        let name_pill = Rect::from_center_size(
+            pos2(header_cx, av_center.y + radius + height * 0.5 + 6.),
+            vec2(name_w, height),
+        );
+        ui.painter()
+            .rect_filled(name_pill, height * 0.5, theme::desktop_card());
         ui.painter().rect_stroke(
             name_pill,
-            10,
+            height * 0.5,
             Stroke::new(1., theme::border_subtle()),
             StrokeKind::Inside,
         );
@@ -1452,7 +1514,7 @@ impl App {
             ui,
             name_pill.center(),
             &bot_name,
-            semi(11.5),
+            font,
             theme::fg(),
             name_w - 12.,
             Align2::CENTER_CENTER,
@@ -1518,6 +1580,10 @@ impl App {
             });
         }
 
+        if desktop {
+            let toolbar = rect(top.right_top() + vec2(-138., 2.), 130., 36.);
+            ui.painter().rect_filled(toolbar, 10, theme::desktop_card());
+        }
         let mut x = top.right() - 24.;
         let side_r = Rect::from_center_size(pos2(x, top.center().y), vec2(28., 28.));
         if icon_button(ui, side_r, Icon::PanelLeft, "Toggle bots sidebar", "bot_toggle_sidebar").clicked() {
@@ -1533,7 +1599,19 @@ impl App {
         x -= 32.;
         let members_r = Rect::from_center_size(pos2(x, top.center().y), vec2(28., 28.));
         let members_tip = self.active_cloud_bot().map(|b| format!("{} members", b.member_user_ids.len())).unwrap_or_else(|| "Members".to_string());
-        icon_button(ui, members_r, Icon::Users, &members_tip, "bot_members");
+        let members = icon_button(ui, members_r, Icon::Users, &members_tip, "bot_members");
+        motion::menu(&members, 220., |ui| {
+            if let Some(bot) = self.active_cloud_bot() {
+                ui.label(&members_tip);
+                ScrollArea::vertical().max_height(210.).show(ui, |ui| {
+                    for id in &bot.member_user_ids {
+                        ui.label(id);
+                    }
+                });
+            } else {
+                ui.label("Local bot on this device");
+            }
+        });
         x -= 32.;
         let gear_r = Rect::from_center_size(pos2(x, top.center().y), vec2(28., 28.));
         if icon_button(ui, gear_r, Icon::Settings, "Bot settings", "bot_settings_toggle").clicked() {
@@ -1627,10 +1705,10 @@ impl App {
         let comp = rect(
             pos2(area.center().x - composer_w * 0.5, y),
             composer_w,
-            area.bottom() - y - 8.,
+            area.bottom() - y - bottom_inset,
         );
         ui.painter()
-            .rect_filled(comp, layout.radius, theme::surface());
+            .rect_filled(comp, layout.radius, theme::desktop_card());
         ui.painter().rect_stroke(
             comp,
             layout.radius,
@@ -1638,7 +1716,7 @@ impl App {
             StrokeKind::Inside,
         );
         let padding = layout.inset + 4.;
-        let mut text_top = comp.top() + padding;
+        let mut text_top = comp.top() + padding + if desktop { 1. } else { 0. };
         if !self.attachments.is_empty() {
             let row = rect(
                 pos2(comp.left() + padding, text_top),
@@ -1659,6 +1737,18 @@ impl App {
         let enter_send = focused && input_ui.input_mut(|i| {
             i.consume_key(Modifiers::COMMAND, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Enter)
         });
+        let hint = if desktop {
+            let shift = self.prefs.desktop.shifted_shortcuts.contains(Key::N.name());
+            let shortcut = match (cfg!(target_os = "macos"), shift) {
+                (true, false) => "⌘ N",
+                (true, true) => "⇧ ⌘ N",
+                (false, false) => "Ctrl+N",
+                (false, true) => "Ctrl+Shift+N",
+            };
+            format!("Tip: Start a new session ({shortcut})")
+        } else {
+            format!("Ask {bot_name} to build features, fix bugs, or work on your code")
+        };
         ScrollArea::vertical().show(&mut input_ui, |ui| {
             ui.add(
                 TextEdit::multiline(&mut self.draft)
@@ -1668,17 +1758,18 @@ impl App {
                     .frame(Frame::NONE)
                     .font(FontId::proportional(14.))
                     .text_color(theme::fg())
-                    .hint_text(RichText::new(format!("Ask {} to build features, fix bugs, or work on your code", bot_name)).color(theme::sub())),
+                    .hint_text(RichText::new(hint).color(theme::sub())),
             );
         });
         let controls_y = layout.toolbar_top(comp) + 14.;
-        let attach_r = Rect::from_center_size(pos2(comp.left() + 24., controls_y), vec2(26., 26.));
+        let attach_x = comp.left() + if desktop { 27. } else { 24. };
+        let attach_r = Rect::from_center_size(pos2(attach_x, controls_y), vec2(26., 26.));
         let attach = hit(ui, attach_r, "bot_attach").on_hover_text("Add files");
         art::icon_resp(ui, attach_r.center(), Icon::Plus, 14., theme::fg2(), &attach);
         if attach.clicked() {
             self.attach_file();
         }
-        let slash_r = Rect::from_center_size(pos2(comp.left() + 52., controls_y), vec2(26., 26.));
+        let slash_r = Rect::from_center_size(pos2(attach_x + 28., controls_y), vec2(26., 26.));
         let slash = hit(ui, slash_r, "bot_slash").on_hover_text("Quick commands");
         art::icon_resp(ui, slash_r.center(), Icon::SlashBox, 13.5, theme::fg2(), &slash);
         let mut insert_prompt: Option<&str> = None;
@@ -1710,6 +1801,8 @@ impl App {
             theme::red().gamma_multiply(0.88)
         } else if can_send {
             theme::fg()
+        } else if desktop && !theme::is_light() {
+            Color32::from_gray(146)
         } else {
             theme::tint(34)
         };
@@ -1777,7 +1870,9 @@ impl App {
             .unwrap_or_default();
         let current_mode = &modes.default_devin_mode;
         let mode_label = cloud::format_devin_mode(current_mode);
-        let mw = (text_width(ui, &mode_label, FontId::proportional(12.)) + 18.).min((x - slash_r.right() - 6.).max(0.));
+        let mode_font = FontId::proportional(if desktop { 13. } else { 12. });
+        let mw = (text_width(ui, &mode_label, mode_font.clone()) + 18.)
+            .min((x - slash_r.right() - 6.).max(0.));
         let mode_r = Rect::from_center_size(pos2(x - mw * 0.5, controls_y), vec2(mw, 26.));
         let mode_resp = hit(ui, mode_r, "bot_mode");
         if mode_resp.hovered() {
@@ -1787,7 +1882,7 @@ impl App {
             ui,
             pos2(mode_r.left() + 8., mode_r.center().y),
             &mode_label,
-            FontId::proportional(12.),
+            mode_font,
             theme::fg2(),
             mw - 14.,
         );

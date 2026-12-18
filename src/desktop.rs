@@ -78,6 +78,10 @@ pub struct Preferences {
     pub word_wrap: bool,
     pub queue: bool,
     pub animated_bg: bool,
+    pub icon_color: Option<[u8; 3]>,
+    pub compact_settings: bool,
+    pub compact_tools: bool,
+    pub shifted_shortcuts: std::collections::BTreeSet<String>,
 }
 
 impl Default for Preferences {
@@ -97,6 +101,10 @@ impl Default for Preferences {
             word_wrap: false,
             queue: true,
             animated_bg: true,
+            icon_color: None,
+            compact_settings: false,
+            compact_tools: false,
+            shifted_shortcuts: Default::default(),
         }
     }
 }
@@ -120,13 +128,20 @@ impl Preferences {
 pub struct Desktop {
     pub workspaces: workspaces::Workspaces,
     pub browser: browser::Browser,
+    pub browser_sidebar: bool,
+    pub sidebar_overlay: bool,
     pub automations: automations::Automations,
     pub palette: bool,
     pub analysis: Option<analysis::Request>,
     pub query: String,
     cursor: usize,
+    category: Category,
     filter: String,
     pub settings_search: String,
+    agent_filter: String,
+    shortcut_filter: String,
+    editor_settings: bool,
+    modified_shortcuts: bool,
     pub cloud_platform: agent::CloudPlatform,
     server: Server,
     pub bot: bots::LocalBot,
@@ -134,6 +149,32 @@ pub struct Desktop {
     pub inbox: bool,
     pub unread_only: bool,
     pub alerts: Vec<sessions::Alert>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Category {
+    #[default]
+    All,
+    Sessions,
+    Bots,
+    Apps,
+    Actions,
+}
+
+impl Category {
+    const TABS: [(Self, &'static str); 5] = [
+        (Self::All, "All"),
+        (Self::Sessions, "Sessions"),
+        (Self::Bots, "Bots"),
+        (Self::Apps, "Apps"),
+        (Self::Actions, "Actions"),
+    ];
+
+    fn cycle(self, backwards: bool) -> Self {
+        let count = Self::TABS.len();
+        let index = Self::TABS.iter().position(|(tab, _)| *tab == self).unwrap();
+        Self::TABS[(index + if backwards { count - 1 } else { 1 }) % count].0
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +190,9 @@ enum Action {
     Panel(rail::SidePanel),
     Inbox,
     Session(usize),
+    SessionLayout { list: bool },
+    CloudBot(usize),
+    LocalBot(usize),
     Tab(usize),
     Child,
     Export,
@@ -157,9 +201,40 @@ enum Action {
     Theme(theme::ThemeId),
 }
 
+impl Action {
+    fn category(self) -> Category {
+        match self {
+            Self::Session(_)
+            | Self::SessionLayout { .. }
+            | Self::Tab(_)
+            | Self::View(View::Board)
+            | Self::New => Category::Sessions,
+            Self::CloudBot(_)
+            | Self::LocalBot(_)
+            | Self::View(View::Bots)
+            | Self::Settings(SettingsTab::Bots) => Category::Bots,
+            Self::Hosted(_) | Self::Tools(_) | Self::View(View::Browser) => Category::Apps,
+            _ => Category::Actions,
+        }
+    }
+
+    fn group(self) -> &'static str {
+        match self {
+            Self::New | Self::View(View::Board) => "",
+            Self::LocalBot(_) | Self::CloudBot(_) => "Bots",
+            Self::Session(_) | Self::Tab(_) => "Recent",
+            Self::Hosted(_) | Self::Tools(_) => "Apps",
+            _ => "Actions",
+        }
+    }
+}
+
 fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>) {
     match action {
-        Action::New => (snapicon::Icon::Plus, "Ctrl+N", None),
+        Action::New => (snapicon::Icon::Plus, "", None),
+        Action::CloudBot(_) | Action::LocalBot(_) => (snapicon::Icon::Bot, "", None),
+        Action::View(View::Board) => (snapicon::Icon::Search, "", None),
+        Action::SessionLayout { .. } => (snapicon::Icon::PanelLeft, "View", None),
         Action::View(View::Editor) => (snapicon::Icon::Code, "View", None),
         Action::View(View::Split) => (snapicon::Icon::PanelLeft, "View", None),
         Action::View(View::Bots) => (snapicon::Icon::Bot, "View", None),
@@ -191,41 +266,212 @@ fn paint_keycap_pill(ui: &Ui, r: Rect, label: &str) {
     ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.), theme::sub());
 }
 
+pub(super) fn settings_row(ui: &mut Ui, title: &str, description: &str, width: f32) -> Rect {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+    let start = row.left_center();
+    let available = row.width() - width - 12.;
+    centered_label(
+        ui,
+        start - vec2(0., 10.),
+        title,
+        FontId::proportional(14.),
+        theme::fg(),
+        available,
+    );
+    centered_label(
+        ui,
+        start + vec2(0., 10.),
+        description,
+        FontId::proportional(13.),
+        theme::fg2(),
+        available,
+    );
+    rect(row.right_center() - vec2(width, 14.), width, 28.)
+}
+
 impl App {
-    pub fn desktop_settings(&mut self, ui: &mut Ui) {
-        let p = &mut self.prefs.desktop;
-        let mut changed = false;
+    fn app_controls(&mut self, ui: &mut Ui) {
         section(ui, "General", |ui| {
-            if ui
-                .add(
-                    Slider::new(&mut p.zoom, 0.8..=1.65)
-                        .step_by(0.05)
-                        .text("Interface scale"),
-                )
-                .changed()
-            {
-                ui.ctx().set_zoom_factor(p.zoom);
-                changed = true;
-            }
-            ui.collapsing("Editor settings", |ui| {
-                changed |= ui
-                    .add(Slider::new(&mut p.editor_size, 10.0..=24.0).text("Editor font size"))
-                    .changed();
-                changed |= ui
-                    .checkbox(&mut p.word_wrap, "Wrap long lines in the editor")
-                    .changed();
+            let action = settings_row(
+                ui,
+                "Customize application icon",
+                "Choose a color for the window icon",
+                100.,
+            );
+            let anchor = ui.place(action, Button::new("Customize"));
+            motion::menu(&anchor, 164., |ui| {
+                for (label, color) in [
+                    ("Midnight", None),
+                    ("Blue", Some([34, 92, 202])),
+                    ("Violet", Some([108, 67, 185])),
+                    ("Forest", Some([21, 119, 86])),
+                ] {
+                    if ui
+                        .selectable_label(self.prefs.desktop.icon_color == color, label)
+                        .clicked()
+                    {
+                        self.prefs.desktop.icon_color = color;
+                        let icon = color
+                            .map(art::application_icon)
+                            .unwrap_or_else(art::window_icon);
+                        ui.ctx()
+                            .send_viewport_cmd(ViewportCommand::Icon(Some(icon.into())));
+                        self.save_prefs();
+                        ui.close();
+                    }
+                }
             });
-            if ui.button("Reset session filters and layout").clicked() {
-                p.board = Default::default();
-                p.split_fraction = None;
-                self.search.clear();
-                changed = true;
+            let open = settings_row(
+                ui,
+                "Open editor settings",
+                "Font size and line wrapping",
+                68.,
+            );
+            if ui.place(open, Button::new("Open")).clicked() {
+                self.desktop.editor_settings = true;
             }
-            changed |= ui
-                .checkbox(&mut p.animated_bg, "Animated theme background")
-                .changed();
+        });
+        section(ui, "Extensions", |ui| {
+            let action = settings_row(
+                ui,
+                "Extension marketplace",
+                "Browse extensions for Devin IDE",
+                86.,
+            );
+            if ui.place(action, Button::new("Browse")).clicked() {
+                self.open_editor_mode(ide::IdeEngine::RsCode);
+                self.ide.open_extensions();
+            }
+            let plugins = settings_row(ui, "Plugins", "Manage skills, rules and MCP servers", 86.);
+            if ui.place(plugins, Button::new("Manage")).clicked() {
+                self.open_tools(ToolsTab::Plugins);
+            }
         });
         section(ui, "Agents", |ui| {
+            use model_picker::SendTarget;
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+            search_field(ui, r, &mut self.desktop.agent_filter, "Search agents...");
+            let filter = self.desktop.agent_filter.trim().to_lowercase();
+            let mut found = false;
+            for (target, title, description, icon) in [
+                (
+                    SendTarget::Cloud,
+                    "Devin Cloud",
+                    "Sessions run on Devin’s machine in the cloud",
+                    snapicon::Icon::Cloud,
+                ),
+                (
+                    SendTarget::Local,
+                    "Devin Local",
+                    "Devin coding agent via Devin CLI",
+                    snapicon::Icon::Terminal,
+                ),
+                (
+                    SendTarget::Aicore,
+                    "aicore",
+                    "Use your own model",
+                    snapicon::Icon::Sparkles,
+                ),
+            ] {
+                if !title.to_lowercase().contains(&filter)
+                    && !description.to_lowercase().contains(&filter)
+                {
+                    continue;
+                }
+                found = true;
+                let (row, resp) = hover_row(ui, 60.);
+                let selected = self.send_target() == target;
+                art::icon_resp(
+                    ui,
+                    row.left_center() + vec2(29., 0.),
+                    icon,
+                    26.,
+                    theme::fg(),
+                    &resp,
+                );
+                let start = row.left_center() + vec2(61., 0.);
+                centered_label(
+                    ui,
+                    start - vec2(0., 10.),
+                    title,
+                    FontId::proportional(14.),
+                    theme::fg(),
+                    row.width() - 150.,
+                );
+                centered_label(
+                    ui,
+                    start + vec2(0., 10.),
+                    description,
+                    FontId::proportional(12.),
+                    theme::fg2(),
+                    row.width() - 150.,
+                );
+                if selected || resp.hovered() {
+                    ui.painter().text(
+                        row.right_center() - vec2(10., 0.),
+                        Align2::RIGHT_CENTER,
+                        if selected { "Default" } else { "Set default" },
+                        FontId::proportional(12.),
+                        if selected {
+                            theme::green()
+                        } else {
+                            theme::fg()
+                        },
+                    );
+                }
+                if resp
+                    .on_hover_text("Set the default for new sessions")
+                    .clicked()
+                {
+                    self.set_send_target(target);
+                }
+            }
+            if !found {
+                ui.label("No matching agents");
+            }
+        });
+    }
+
+    pub fn desktop_settings(&mut self, ui: &mut Ui) {
+        if theme::desktop() {
+            self.app_controls(ui);
+        }
+        let p = &mut self.prefs.desktop;
+        let mut changed = false;
+        section(
+            ui,
+            if theme::desktop() {
+                "Appearance"
+            } else {
+                "General"
+            },
+            |ui| {
+                if ui
+                    .add(
+                        Slider::new(&mut p.zoom, 0.8..=1.65)
+                            .step_by(0.05)
+                            .text("Interface scale"),
+                    )
+                    .changed()
+                {
+                    ui.ctx().set_zoom_factor(p.zoom);
+                    changed = true;
+                }
+                if !theme::desktop() && ui.button("Editor settings").clicked() {
+                    self.desktop.editor_settings = true;
+                }
+                if ui.button("Reset session filters and layout").clicked() {
+                    p.board = Default::default();
+                    p.split_fraction = None;
+                    self.search.clear();
+                    changed = true;
+                }
+                changed |= ui
+                    .checkbox(&mut p.animated_bg, "Animated theme background")
+                    .changed();
+            },
+        );
+        section(ui, "Chat", |ui| {
             changed |= ui
                 .checkbox(&mut p.hide_thoughts, "Hide reasoning in chat")
                 .changed();
@@ -343,43 +589,163 @@ impl App {
 
     }
 
-    pub(super) fn keyboard_shortcuts(ui: &mut Ui) {
-        section(ui, "Keyboard shortcuts", |ui| {
-            Grid::new("shortcuts").spacing([24., 8.]).show(ui, |ui| {
-                for (key, label) in [
-                    ("Ctrl+J or Ctrl+`", "Toggle terminal"),
-                    ("Ctrl+K", "Command palette"),
-                    ("Ctrl+L", "Quote chat or code selection"),
-                    ("Ctrl+I", "Request an edit to selected code"),
-                    ("Ctrl+N", "New session"),
-                    ("Ctrl+B", "Toggle sidebar"),
-                    ("Ctrl+E", "Switch Agents / IDE view"),
-                    ("Ctrl+,", "Desktop settings"),
-                    ("Ctrl+Enter", "Send or queue a message"),
-                    ("Ctrl+S", "Save file"),
-                    ("Ctrl+F", "Find in editor or settings"),
-                    ("Ctrl+H", "Replace in editor"),
-                ] {
-                    ui.monospace(key.replace("Ctrl+", platform::SHORTCUT));
-                    ui.label(label);
-                    ui.end_row();
-                }
-            });
+    pub(super) fn keyboard_shortcuts(&mut self, ui: &mut Ui) {
+        let mut changed = false;
+        let shifted = &mut self.prefs.desktop.shifted_shortcuts;
+        ui.horizontal_wrapped(|ui| {
+            let width = (ui.available_width() - 212.).max(160.);
+            let (r, _) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
+            search_field(ui, r, &mut self.desktop.shortcut_filter, "Search shortcuts");
+            ui.selectable_value(&mut self.desktop.modified_shortcuts, false, "All");
+            ui.selectable_value(&mut self.desktop.modified_shortcuts, true, "Modified");
+            if ui
+                .add_enabled(!shifted.is_empty(), Button::new("Reset all"))
+                .clicked()
+            {
+                shifted.clear();
+                changed = true;
+            }
         });
+        ui.add_space(26.);
+        let query = self.desktop.shortcut_filter.trim().to_lowercase();
+        section(ui, "General", |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            let mut found = false;
+            for (key, label) in [
+                (Key::N, "New session"),
+                (Key::K, "Command palette"),
+                (Key::B, "Toggle sidebar"),
+                (Key::E, "Switch Agents / IDE view"),
+                (Key::Comma, "App Settings"),
+                (Key::J, "Toggle terminal"),
+                (Key::Backtick, "Toggle terminal"),
+                (Key::L, "Quote chat or code selection"),
+                (Key::I, "Request an edit to selected code"),
+                (Key::Enter, "Send or queue a message"),
+                (Key::S, "Save file"),
+                (Key::F, "Find in editor or settings"),
+                (Key::H, "Replace in editor"),
+            ] {
+                let editable = matches!(
+                    key,
+                    Key::N | Key::K | Key::B | Key::E | Key::Comma | Key::J | Key::Backtick
+                );
+                let modified = editable && shifted.contains(key.name());
+                let symbol = match key {
+                    Key::Comma => ",",
+                    Key::Backtick => "`",
+                    _ => key.name(),
+                };
+                let base = platform::SHORTCUT;
+                let shortcut = if modified {
+                    format!("{base}Shift+{symbol}")
+                } else {
+                    format!("{base}{symbol}")
+                };
+                if (self.desktop.modified_shortcuts && !modified)
+                    || (!label.to_lowercase().contains(&query)
+                        && !shortcut.to_lowercase().contains(&query))
+                {
+                    continue;
+                }
+                found = true;
+                let (row, resp) = if editable {
+                    hover_row(ui, 38.)
+                } else {
+                    ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover())
+                };
+                let keys = shortcut.split('+').collect::<Vec<_>>();
+                let width = model_picker::paint_keycaps(
+                    ui,
+                    row.right() - 8.,
+                    row.center().y,
+                    &keys,
+                    theme::fg2(),
+                );
+                centered_label(
+                    ui,
+                    row.left_center() + vec2(6., 0.),
+                    label,
+                    FontId::proportional(14.),
+                    theme::fg(),
+                    row.width() - width - 25.,
+                );
+                if editable {
+                    let anchor = resp.on_hover_text("Change shortcut");
+                    motion::menu(&anchor, 168., |ui| {
+                        for (use_shift, name) in [
+                            (false, format!("{base}{symbol}")),
+                            (true, format!("{base}Shift+{symbol}")),
+                        ] {
+                            if ui.selectable_label(modified == use_shift, name).clicked() {
+                                changed |= if use_shift {
+                                    shifted.insert(key.name().into())
+                                } else {
+                                    shifted.remove(key.name())
+                                };
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            }
+            if !found {
+                ui.label("No matching shortcuts");
+            }
+        });
+        if changed {
+            self.save_prefs();
+        }
     }
 
     pub fn notifications(&mut self, ui: &mut Ui) {
         let p = &mut self.prefs.desktop;
         let mut changed = false;
         section(ui, "Session inbox on this device", |ui| {
-            changed |= ui
-                .checkbox(&mut p.show_finished, "Finished turns")
-                .changed();
-            changed |= ui
-                .checkbox(&mut p.show_permissions, "Permission requests")
-                .changed();
-            changed |= ui.checkbox(&mut p.show_errors, "Session errors").changed();
-            changed |= ui.checkbox(&mut p.flash_window, "Highlight the app when it’s in the background").changed();
+            for (label, detail, enabled) in [
+                (
+                    "My sessions",
+                    "Notify me when a turn finishes",
+                    &mut p.show_finished,
+                ),
+                (
+                    "Requests & approvals",
+                    "Requests waiting for your approval",
+                    &mut p.show_permissions,
+                ),
+                (
+                    "Session errors",
+                    "Failed commands and connection errors",
+                    &mut p.show_errors,
+                ),
+                (
+                    "Background alerts",
+                    "Highlight the app when it’s in the background",
+                    &mut p.flash_window,
+                ),
+            ] {
+                let slot = settings_row(ui, label, detail, 36.);
+                let response = hit(ui, slot, label).on_hover_text(label);
+                if response.clicked() {
+                    *enabled = !*enabled;
+                    changed = true;
+                }
+                let track = Rect::from_center_size(slot.center(), vec2(36., 18.));
+                ui.painter().rect_filled(
+                    track,
+                    9,
+                    if *enabled {
+                        theme::primary()
+                    } else {
+                        theme::tint(35)
+                    },
+                );
+                ui.painter().circle_filled(
+                    track.center() + vec2(if *enabled { 9. } else { -9. }, 0.),
+                    7.,
+                    Color32::WHITE,
+                );
+            }
             if ui.button("Open inbox").clicked() {
                 self.desktop.inbox = true;
             }
@@ -394,6 +760,21 @@ impl App {
     }
 
     pub fn connections(&mut self, ui: &mut Ui) {
+        section(ui, "Integrations", |ui| {
+            let slot = settings_row(
+                ui,
+                "MCPs are now in Customize",
+                "Connect your MCPs alongside skills, rules and plugins",
+                149.,
+            );
+            if ui.place(slot, Button::new("Go to Customize")).clicked() {
+                self.open_tools(ToolsTab::Mcp);
+            }
+            let slot = settings_row(ui, "Cloud connections", "Manage your linked accounts", 166.);
+            if ui.place(slot, Button::new("Manage in browser")).clicked() {
+                cloud::open_url(&format!("{DEVIN_WEB}/settings/connections"));
+            }
+        });
         section(ui, "Connected tools", |ui| {
             ui.label(if self.hub.ready {
                 "Devin CLI connected"
@@ -411,7 +792,7 @@ impl App {
                     self.open_tools(ToolsTab::Mcp);
                 }
                 if ui.button("Plugins and rules").clicked() {
-                    self.open_tools(ToolsTab::RulesSkills);
+                    self.open_tools(ToolsTab::Plugins);
                 }
                 if ui.button("Model providers").clicked() {
                     self.open_settings(SettingsTab::Harness);
@@ -499,13 +880,18 @@ impl App {
         self.desktop.palette = true;
         self.desktop.query.clear();
         self.desktop.cursor = 0;
+        self.desktop.category = Category::All;
     }
 
     pub fn desktop_shortcuts(&mut self, ctx: &Context) {
         if ctx.memory(|m| m.top_modal_layer().is_some()) || !self.chat.permissions.is_empty() {
             return;
         }
-        let key = |k| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
+        let key = |k: Key| {
+            let mut modifiers = Modifiers::COMMAND;
+            modifiers.shift = self.prefs.desktop.shifted_shortcuts.contains(k.name());
+            ctx.input_mut(|i| i.modifiers.shift == modifiers.shift && i.consume_key(modifiers, k))
+        };
         if key(Key::K) {
             self.open_command_palette();
         } else if key(Key::N) {
@@ -523,7 +909,25 @@ impl App {
     }
 
     pub fn desktop_dialogs(&mut self, ctx: &Context) {
-        if self.desktop.workspaces.open {
+        if self.desktop.editor_settings {
+            let dialog = Modal::new(Id::unique("editor_settings")).show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 70.).min(420.));
+                ui.heading("Editor settings");
+                let prefs = &mut self.prefs.desktop;
+                let size = ui
+                    .add(Slider::new(&mut prefs.editor_size, 10.0..=24.0).text("Editor font size"));
+                let wrap = ui.checkbox(&mut prefs.word_wrap, "Wrap long lines in the editor");
+                if size.changed() || wrap.changed() {
+                    self.save_prefs();
+                }
+                if ui.button("Done").clicked() {
+                    ui.close();
+                }
+            });
+            if dialog.should_close() {
+                self.desktop.editor_settings = false;
+            }
+        } else if self.desktop.workspaces.open {
             self.workspace_dialog(ctx);
         } else if self.desktop.inbox {
             self.session_inbox(ctx);
@@ -531,6 +935,23 @@ impl App {
             self.analysis_dialog(ctx);
         } else if self.desktop.palette {
             self.command_palette(ctx);
+        } else if self.desktop.sidebar_overlay {
+            if !self.needs_sidebar_overlay() {
+                self.desktop.sidebar_overlay = false;
+                return;
+            }
+            let id = Id::unique("sidebar_overlay");
+            let dialog = Modal::new(id)
+                .area(Modal::default_area(id).anchor(Align2::LEFT_TOP, vec2(rail::RAIL_W, 40.)))
+                .frame(Frame::NONE.fill(theme::bg()))
+                .show(ctx, |ui| {
+                    let size = vec2(SIDEBAR_W, ctx.content_rect().height() - 46.);
+                    let (panel, _) = ui.allocate_exact_size(size, Sense::hover());
+                    self.side_panel_ui(ui, panel);
+                });
+            if dialog.should_close() || self.desktop.inbox {
+                self.desktop.sidebar_overlay = false;
+            }
         }
     }
 
@@ -538,8 +959,10 @@ impl App {
         use rail::SidePanel;
         let entries = self.entries();
         let mut choices = vec![
-            ("New session", Action::New),
-            ("Sessions", Action::View(View::Board)),
+            ("Start session with a prompt...", Action::New),
+            ("Search sessions...", Action::View(View::Board)),
+            ("Board view", Action::SessionLayout { list: false }),
+            ("List view", Action::SessionLayout { list: true }),
             ("Agents", Action::View(View::Sessions)),
             ("Open folder", Action::Folder),
             (
@@ -569,25 +992,29 @@ impl App {
             ),
             ("Review pull requests", Action::Panel(SidePanel::Review)),
             ("Inbox", Action::Inbox),
-            (
-                "Desktop settings and shortcuts",
-                Action::Settings(SettingsTab::Desktop),
-            ),
+            ("App Settings", Action::Settings(SettingsTab::Desktop)),
             (
                 "Notifications",
                 Action::Settings(SettingsTab::Notifications),
             ),
+            (
+                "Keyboard Shortcuts",
+                Action::Settings(SettingsTab::Shortcuts),
+            ),
+            ("My Analytics", Action::Settings(SettingsTab::Analytics)),
             ("Connections", Action::Settings(SettingsTab::Connections)),
             ("Cloud settings", Action::Settings(SettingsTab::Directory)),
             ("Organization", Action::Settings(SettingsTab::Organization)),
-            ("Account", Action::Settings(SettingsTab::Account)),
+            (
+                "Preferences and account",
+                Action::Settings(SettingsTab::Account),
+            ),
             ("Harness", Action::Settings(SettingsTab::Harness)),
             ("Models", Action::Tools(ToolsTab::Models)),
             ("MCP servers", Action::Tools(ToolsTab::Mcp)),
-            (
-                "Rules, skills and plugins",
-                Action::Tools(ToolsTab::RulesSkills),
-            ),
+            ("Rules", Action::Tools(ToolsTab::Rules)),
+            ("Skills", Action::Tools(ToolsTab::Skills)),
+            ("Customize plugins", Action::Tools(ToolsTab::Plugins)),
             ("Usage and billing", Action::Tools(ToolsTab::Account)),
             ("Automations", Action::Settings(SettingsTab::Automations)),
             ("Browser and design picker", Action::Hosted("")),
@@ -607,6 +1034,9 @@ impl App {
             ("Theme: Bloom", Action::Theme(theme::ThemeId::Bloom)),
             ("Theme: Devin Dark", Action::Theme(theme::ThemeId::DevinDark)),
         ];
+        for &(_, name, path) in tools_view::HOSTED {
+            choices.push((name, Action::Hosted(path)));
+        }
         if self.chatting {
             choices.push(("Export transcript", Action::Export));
             if self.chat.id.is_some() {
@@ -619,209 +1049,282 @@ impl App {
         for (i, e) in entries.iter().enumerate() {
             choices.push((&e.title, Action::Session(i)));
         }
+        for (i, bot) in self.cloud.snap.bots.iter().enumerate() {
+            if !bot.archived && !bot.hidden {
+                choices.push((&bot.name, Action::CloudBot(i)));
+            }
+        }
+        for (i, bot) in self.prefs.bots.iter().enumerate() {
+            if !bot.archived {
+                choices.push((&bot.name, Action::LocalBot(i)));
+            }
+        }
+        choices.sort_by_key(|(_, action)| match action.group() {
+            "" => 0,
+            "Bots" => 1,
+            "Recent" => 2,
+            "Apps" => 3,
+            _ => 4,
+        });
         let mut picked = None;
         let d = &mut self.desktop;
-        let scrim = if theme::is_light() {
-            Color32::from_rgba_unmultiplied(13, 27, 42, 72)
-        } else {
-            Color32::from_black_alpha(150)
-        };
-        let frame = Frame::new()
-            .fill(theme::surface())
-            .stroke(Stroke::new(1., theme::border()))
-            .corner_radius(14)
-            .inner_margin(Margin::same(0))
-            .shadow(epaint::Shadow {
-                offset: [0, 12],
-                blur: 32,
-                spread: 0,
-                color: Color32::from_black_alpha(if theme::is_light() { 48 } else { 140 }),
-            });
-        let dialog = Modal::new(Id::unique("command_palette"))
-            .frame(frame)
-            .backdrop_color(scrim)
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 24.).min(670.);
+        let top = (screen.height() * 0.15).min((screen.height() - 310.).max(8.));
+        let id = Id::unique("command_palette");
+        let dialog = Modal::new(id)
+            .area(Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0., top)))
+            .frame(
+                Frame::popup(&ctx.global_style())
+                    .stroke(Stroke::new(1., theme::border()))
+                    .fill(theme::desktop_card())
+                    .corner_radius(12)
+                    .inner_margin(0),
+            )
+            .backdrop_color(Color32::from_black_alpha(100))
             .show(ctx, |ui| {
-            let w = 540.;
-            ui.set_width(w);
-            let (down, up, enter) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                    i.consume_key(Modifiers::NONE, Key::Enter),
-                )
-            });
-
-            // Top integrated search bar with leading icon and Esc keycap.
-            let (hdr_r, _) = ui.allocate_exact_size(vec2(w, 48.), Sense::hover());
-            snapicon::paint(
-                ui.painter(),
-                pos2(hdr_r.left() + 22., hdr_r.center().y),
-                snapicon::Icon::Search,
-                14.5,
-                theme::primary(),
-                0.,
-            );
-            let esc_r = rect(pos2(hdr_r.right() - 44., hdr_r.center().y - 10.), 30., 20.);
-            paint_keycap_pill(ui, esc_r, "Esc");
-            let field = ui.place(
-                Rect::from_min_max(
-                    pos2(hdr_r.left() + 40., hdr_r.top() + 11.),
-                    pos2(esc_r.left() - 10., hdr_r.bottom() - 11.),
-                ),
-                TextEdit::singleline(&mut d.query)
-                    .frame(Frame::NONE)
-                    .font(FontId::proportional(15.))
-                    .text_color(theme::fg())
-                    .hint_text(
-                        RichText::new("Search commands, themes, and sessions...")
-                            .color(theme::sub()),
-                    ),
-            );
-            field.request_focus();
-            if field.changed() {
-                d.cursor = 0;
-            }
-            ui.painter().line_segment(
-                [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
-                Stroke::new(1., theme::border_subtle()),
-            );
-
-            let q = d.query.trim().to_lowercase();
-            choices.retain(|(name, _)| name.to_lowercase().contains(&q));
-            let last = choices.len().saturating_sub(1);
-            d.cursor = d.cursor.min(last);
-            if down {
-                d.cursor = (d.cursor + 1).min(last);
-            }
-            if up {
-                d.cursor = d.cursor.saturating_sub(1);
-            }
-            if enter {
-                picked = choices.get(d.cursor).map(|c| c.1);
-            }
-
-            let total = choices.len();
-            Frame::new()
-                .inner_margin(Margin::symmetric(8, 8))
-                .show(ui, |ui| {
-                    ui.set_width(w - 16.);
-                    if choices.is_empty() {
-                        let (er, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.), Sense::hover());
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.;
+                let (down, up, enter, tab, back) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                        i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                        i.consume_key(Modifiers::NONE, Key::Enter),
+                        !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Tab),
+                        i.consume_key(Modifiers::SHIFT, Key::Tab),
+                    )
+                });
+                let (header, _) = ui.allocate_exact_size(vec2(width, 58.), Sense::hover());
+                snapicon::paint(
+                    ui.painter(),
+                    header.left_center() + vec2(27., 0.),
+                    snapicon::Icon::Search,
+                    18.,
+                    theme::fg2(),
+                    0.,
+                );
+                let field = ui.place(
+                    header.shrink2(vec2(45., 10.)),
+                    TextEdit::singleline(&mut d.query)
+                        .frame(Frame::NONE)
+                        .font(FontId::proportional(17.))
+                        .align(Align2::LEFT_CENTER)
+                        .min_size(vec2(0., 38.))
+                        .hint_text(RichText::new("Type a command or search...").size(17.)),
+                );
+                field.request_focus();
+                ui.painter().hline(
+                    header.x_range(),
+                    header.bottom(),
+                    Stroke::new(1., theme::border_subtle()),
+                );
+                let previous = d.category;
+                if tab || back {
+                    d.category = d.category.cycle(back);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.);
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    ui.set_min_height(44.);
+                    for (category, name) in Category::TABS {
+                        let size = vec2(text_width(ui, name, FontId::proportional(13.)) + 24., 28.);
+                        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+                        if resp.clicked() {
+                            d.category = category;
+                        }
+                        let active = category == d.category;
+                        selection_fill(ui, r, &resp, active);
                         ui.painter().text(
-                            er.center(),
+                            r.center(),
                             Align2::CENTER_CENTER,
-                            "No matching commands or sessions",
-                            FontId::proportional(13.5),
-                            theme::sub(),
+                            name,
+                            FontId::proportional(13.),
+                            if active { theme::fg() } else { theme::fg2() },
                         );
-                    } else {
-                        ScrollArea::vertical().max_height(340.).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 2.;
-                            for (i, (label, action)) in choices.iter().enumerate() {
-                                let selected = i == d.cursor;
-                                let (row_r, resp) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 34.),
-                                    Sense::click(),
-                                );
-                                let fill = if selected {
-                                    theme::primary().gamma_multiply(if theme::is_light() { 0.13 } else { 0.22 })
-                                } else {
-                                    motion::hover_fill(ui.ctx(), &resp, 11)
-                                };
-                                ui.painter().rect_filled(row_r, 8, fill);
-                                if selected {
-                                    ui.painter().rect_filled(
-                                        rect(
-                                            pos2(row_r.left() + 2., row_r.top() + 7.),
-                                            3.,
-                                            row_r.height() - 14.,
-                                        ),
-                                        2,
-                                        theme::primary(),
-                                    );
-                                }
-                                let (icon, tag, swatch) = action_meta(*action);
-                                let icon_col = if selected { theme::primary() } else { theme::sub() };
-                                if let Some(col) = swatch {
-                                    ui.painter().circle_filled(
-                                        pos2(row_r.left() + 19., row_r.center().y),
-                                        5.5,
-                                        col,
-                                    );
-                                    ui.painter().circle_stroke(
-                                        pos2(row_r.left() + 19., row_r.center().y),
-                                        5.5,
-                                        Stroke::new(1., theme::border()),
-                                    );
-                                } else {
-                                    snapicon::paint_resp(
-                                        ui,
-                                        pos2(row_r.left() + 19., row_r.center().y),
-                                        icon,
-                                        13.5,
-                                        icon_col,
-                                        &resp,
-                                    );
-                                }
-                                let tag_txt = tag.replace("Ctrl+", platform::SHORTCUT);
-                                let tag_w = text_width(ui, &tag_txt, FontId::proportional(11.)) + 14.;
-                                let tag_r = rect(
-                                    pos2(row_r.right() - tag_w - 8., row_r.center().y - 9.5),
-                                    tag_w,
-                                    19.,
-                                );
-                                paint_keycap_pill(ui, tag_r, &tag_txt);
-                                let text_col = if selected { theme::primary() } else { theme::fg() };
-                                let font = if selected { semi(13.5) } else { FontId::proportional(13.5) };
-                                text_fit_font(
-                                    ui,
-                                    pos2(row_r.left() + 36., row_r.center().y - 8.5),
-                                    label,
-                                    font,
-                                    text_col,
-                                    (tag_r.left() - row_r.left() - 44.).max(80.),
-                                );
-                                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                if resp.hovered() && !down && !up {
-                                    d.cursor = i;
-                                }
-                                if resp.clicked() {
-                                    picked = Some(*action);
-                                }
-                                if selected && (down || up || field.changed()) {
-                                    resp.scroll_to_me(None);
-                                }
-                            }
-                        });
                     }
                 });
-
-            // Subtle bottom keyboard hints bar.
-            let (foot_r, _) = ui.allocate_exact_size(vec2(w, 30.), Sense::hover());
-            ui.painter().rect_filled(
-                foot_r,
-                CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 },
-                theme::chrome(),
-            );
-            ui.painter().line_segment(
-                [pos2(foot_r.left(), foot_r.top()), pos2(foot_r.right(), foot_r.top())],
-                Stroke::new(1., theme::border_subtle()),
-            );
-            ui.painter().text(
-                pos2(foot_r.left() + 14., foot_r.center().y),
-                Align2::LEFT_CENTER,
-                "Up/Down Navigate   ·   Enter Select   ·   Esc Close",
-                FontId::proportional(11.),
-                theme::sub(),
-            );
-            ui.painter().text(
-                pos2(foot_r.right() - 14., foot_r.center().y),
-                Align2::RIGHT_CENTER,
-                format!("{total} results"),
-                FontId::proportional(11.),
-                theme::sub(),
-            );
-        });
+                let reset = previous != d.category || field.changed();
+                if reset {
+                    d.cursor = 0;
+                }
+                let query = d.query.trim().to_lowercase();
+                choices.retain(|(name, action)| {
+                    (d.category == Category::All || action.category() == d.category)
+                        && (name.to_lowercase().contains(&query)
+                            || (matches!(action, Action::New) && "new session".contains(&query)))
+                });
+                let last = choices.len().saturating_sub(1);
+                d.cursor = d.cursor.min(last);
+                if down {
+                    d.cursor = (d.cursor + 1).min(last);
+                }
+                if up {
+                    d.cursor = d.cursor.saturating_sub(1);
+                }
+                if enter {
+                    picked = choices.get(d.cursor).map(|c| c.1);
+                }
+                ui.add_space(5.);
+                let available =
+                    (screen.height() - top - ui.min_rect().height() - 52.).clamp(36., 357.);
+                let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+                let mut scroll = ScrollArea::vertical()
+                    .max_height(available)
+                    .auto_shrink([false, false]);
+                if reset {
+                    scroll = scroll.vertical_scroll_offset(0.);
+                }
+                scroll.show(ui, |ui| {
+                    if choices.is_empty() {
+                        ui.centered_and_justified(|ui| {
+                            ui.label("No results");
+                        });
+                    }
+                    let mut group = "";
+                    for (index, &(label, action)) in choices.iter().enumerate() {
+                        if group != action.group() {
+                            group = action.group();
+                            let (heading, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 36.),
+                                Sense::hover(),
+                            );
+                            ui.painter().text(
+                                heading.left_center() + vec2(16., 5.),
+                                Align2::LEFT_CENTER,
+                                group,
+                                FontId::proportional(12.),
+                                theme::fg2(),
+                            );
+                        }
+                        let (row, response) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+                        if response.clicked() {
+                            picked = Some(action);
+                        }
+                        if moved && response.hovered() {
+                            d.cursor = index;
+                        }
+                        if d.cursor == index {
+                            ui.painter()
+                                .rect_filled(row.shrink2(vec2(8., 0.)), 6, theme::tint(13));
+                            if down || up {
+                                response.scroll_to_me(None);
+                            }
+                        }
+                        if !ui.is_rect_visible(row) {
+                            continue;
+                        }
+                        let (icon, tag, swatch) = action_meta(action);
+                        let center = row.left_center() + vec2(27., 0.);
+                        if let Action::CloudBot(index) = action {
+                            let bot = &self.cloud.snap.bots[index];
+                            if !bot.avatar_url.is_empty() {
+                                self.bots_page.request_avatar(ctx, &bot.avatar_url);
+                            }
+                            bots_page::paint_avatar(
+                                ui,
+                                self.bots_page.avatars.get(&bot.avatar_url),
+                                center,
+                                8.,
+                                label,
+                                theme::primary(),
+                            );
+                        } else if let Action::Session(i) = action {
+                            let color = match entries[i].status {
+                                board::Status::Running => theme::primary(),
+                                board::Status::Review => theme::green(),
+                                _ => theme::sub(),
+                            };
+                            ui.painter().circle_filled(center, 4., color);
+                        } else if matches!(action, Action::New) {
+                            art::devin_logo_sized(ui.painter(), center, 16., theme::fg());
+                        } else if let Some(color) = swatch {
+                            ui.painter().circle_filled(center, 6., color);
+                        } else {
+                            snapicon::paint_resp(ui, center, icon, 15., theme::fg2(), &response);
+                        }
+                        let tag = match action {
+                            Action::Session(i) => {
+                                let entry = &entries[i];
+                                if entry.status == board::Status::Running && width >= 420. {
+                                    format!("Working · {}", entry.when)
+                                } else {
+                                    entry.when.clone()
+                                }
+                            }
+                            _ => {
+                                let mut text = tag.replace("Ctrl+", platform::SHORTCUT);
+                                if let Some(key) = tag.strip_prefix("Ctrl+") {
+                                    let key = if key == "," { Key::Comma.name() } else { key };
+                                    if self.prefs.desktop.shifted_shortcuts.contains(key) {
+                                        text = text.replace('+', "+Shift+");
+                                    }
+                                }
+                                text
+                            }
+                        };
+                        let mut end = row.right() - 20.;
+                        if !tag.is_empty() {
+                            if matches!(action, Action::Session(_)) {
+                                let font = FontId::proportional(12.);
+                                let limit = (width * 0.4).min(180.);
+                                end -= text_width(ui, &tag, font.clone()).min(limit);
+                                centered_label(
+                                    ui,
+                                    pos2(end, center.y),
+                                    &tag,
+                                    font,
+                                    theme::sub(),
+                                    limit,
+                                );
+                            } else {
+                                let tag_width =
+                                    text_width(ui, &tag, FontId::proportional(11.)) + 14.;
+                                end -= tag_width;
+                                paint_keycap_pill(
+                                    ui,
+                                    rect(pos2(end, center.y - 9.), tag_width, 18.),
+                                    &tag,
+                                );
+                            }
+                        }
+                        centered_label(
+                            ui,
+                            center + vec2(19., 0.),
+                            label,
+                            FontId::proportional(14.),
+                            theme::fg(),
+                            (end - center.x - 26.).max(0.),
+                        );
+                    }
+                });
+                let (footer, _) = ui.allocate_exact_size(vec2(width, 40.), Sense::hover());
+                let y = footer.center().y;
+                let hint = |right: f32, keys: &[&str], label: &str| {
+                    model_picker::paint_keycaps(ui, right, y, keys, theme::fg2());
+                    ui.painter().text(
+                        pos2(right + 8., y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        FontId::proportional(12.),
+                        theme::fg2(),
+                    );
+                };
+                if width >= 412. {
+                    hint(footer.left() + 56., &["↑", "↓"], "Navigate");
+                    hint(footer.left() + 162., &["tab"], "Category");
+                    hint(footer.left() + 272., &["esc"], "Close");
+                } else {
+                    model_picker::paint_keycaps(
+                        ui,
+                        footer.left() + 122.,
+                        y,
+                        &["↑", "↓", "tab", "esc"],
+                        theme::fg2(),
+                    );
+                }
+                hint(footer.right() - 60., &["↵"], "Select");
+            });
         if dialog.should_close() || picked.is_some() {
             d.palette = false;
         }
@@ -829,6 +1332,17 @@ impl App {
             Some(Action::New) => {
                 self.open_new();
                 self.goto_view(View::Sessions);
+            }
+            Some(Action::CloudBot(i)) => {
+                self.open_cloud_bot_page(&self.cloud.snap.bots[i].id.clone())
+            }
+            Some(Action::LocalBot(i)) => {
+                self.goto_view(View::Bots);
+                self.select_local_bot(self.prefs.bots[i].clone());
+            }
+            Some(Action::View(View::Board)) => {
+                self.goto_view(View::Board);
+                self.focus_search = true;
             }
             Some(Action::Folder) => self.pick_folder(),
             Some(Action::Workspaces) => self.desktop.workspaces.open = true,
@@ -842,6 +1356,7 @@ impl App {
             Some(Action::Panel(p)) => self.show_panel(p),
             Some(Action::Inbox) => self.desktop.inbox = true,
             Some(Action::Session(i)) => self.open_entry(entries[i].clone()),
+            Some(Action::SessionLayout { list }) => self.open_session_layout(list),
             Some(Action::Tab(i)) => self.activate_tab(i),
             Some(Action::Child) => self.start_child(),
             Some(Action::Export) => self.export_chat(),

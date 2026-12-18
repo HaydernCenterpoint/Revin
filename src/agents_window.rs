@@ -4,14 +4,175 @@ use account::SettingsTab;
 use snapicon::Icon;
 
 impl App {
+    pub(super) fn desktop_shell(&self) -> bool {
+        theme::desktop()
+            && match self.view {
+                View::Sessions => self.chatting,
+                View::Editor => false,
+                _ => true,
+            }
+    }
+
+    pub(super) fn desktop_title(&mut self, ui: &mut Ui, bar: Rect, caption: f32) {
+        let right = bar.right() - caption;
+        ui.painter().rect_filled(
+            rect(bar.min, right - bar.left(), bar.height()),
+            0,
+            theme::window_bar(),
+        );
+        let y = bar.center().y;
+        let x = bar.left() + if cfg!(target_os = "macos") { 96. } else { 22. };
+        let panel = rect(pos2(x - 12., y - 12.), 24., 24.);
+        let toggle = hit(ui, panel, "desktop_panel").on_hover_text("Toggle sidebar");
+        art::icon_resp(
+            ui,
+            panel.center(),
+            Icon::PanelLeft,
+            15.,
+            theme::fg2(),
+            &toggle,
+        );
+        if toggle.clicked() {
+            self.toggle_sidebar();
+        }
+        self.history_buttons(ui, pos2(x + 43., y), "desktop_history");
+        self.agents_switcher(ui, rect(pos2(x + 80., y - 13.), 71., 26.));
+
+        let (icon, heading) = match self.view {
+            View::Bots => (Icon::Bot, self.active_bot_display().0),
+            View::Browser => (Icon::Globe, "Browser".into()),
+            View::Settings => (Icon::Settings, self.settings_tab.title().into()),
+            View::Tools => (Icon::Sliders, "Customize".into()),
+            View::Board => (Icon::Search, "Sessions".into()),
+            _ => (
+                if self.chat.is_cloud() {
+                    Icon::Cloud
+                } else {
+                    Icon::MessageCircle
+                },
+                self.chat_title(),
+            ),
+        };
+        let mut end = right - 6.;
+        if self.compact_chat(ui) {
+            for (icon, label) in [
+                (Icon::More, "Session actions"),
+                (Icon::Share, "Share session"),
+                (Icon::PanelLeft, "Toggle split"),
+                (Icon::Folder, "Toggle file explorer"),
+            ] {
+                if icon == Icon::Folder && self.view != View::Split {
+                    continue;
+                }
+                end -= 29.;
+                let button =
+                    hit(ui, rect(pos2(end, y - 13.), 26., 26.), label).on_hover_text(label);
+                art::icon_resp(ui, button.rect.center(), icon, 15., theme::fg2(), &button);
+                if icon == Icon::More {
+                    self.chat_actions(ui, bar, Some(&button));
+                } else if button.clicked() {
+                    match icon {
+                        Icon::Folder => self.editor.split_explorer = !self.editor.split_explorer,
+                        Icon::Share => self.share_session(),
+                        _ if self.view == View::Browser => self.desktop.browser.split = false,
+                        _ => self.goto_view(if self.view == View::Split {
+                            View::Sessions
+                        } else {
+                            View::Split
+                        }),
+                    }
+                }
+            }
+        }
+        let start = x + 162.;
+        let width = (end - start - 34.).min(160.);
+        if width >= 56. {
+            let tab = rect(pos2(start, y - 14.), width, 28.);
+            ui.painter().rect_filled(tab, 6, theme::tint(15));
+            let resp = hit(ui, tab, "desktop_tab").on_hover_text("Search");
+            let center = tab.left_center() + vec2(14., 0.);
+            if self.view == View::Bots && self.bots_page.active.is_some() {
+                let (_, url, accent, _) = self.active_bot_display();
+                bots_page::paint_avatar(
+                    ui,
+                    self.bots_page.avatars.get(&url),
+                    center,
+                    8.,
+                    &heading,
+                    accent,
+                );
+            } else {
+                art::icon_resp(ui, center, icon, 14., theme::fg2(), &resp);
+            }
+            centered_label(
+                ui,
+                tab.left_center() + vec2(27., 0.),
+                &heading,
+                FontId::proportional(13.),
+                theme::fg(),
+                width - 32.,
+            );
+            if resp.clicked() {
+                self.open_command_palette();
+            }
+        }
+        let plus_x = if width >= 56. {
+            start + width + 18.
+        } else {
+            start + 12.
+        };
+        if plus_x + 12. <= end {
+            let plus = hit(
+                ui,
+                rect(pos2(plus_x - 12., y - 12.), 24., 24.),
+                "desktop_new",
+            )
+            .on_hover_text("New session");
+            art::icon_resp(ui, plus.rect.center(), Icon::Plus, 14., theme::fg2(), &plus);
+            if plus.clicked() {
+                self.open_new();
+                self.goto_view(View::Sessions);
+            }
+        }
+    }
+
     pub(super) fn agents_window(&self, width: f32) -> bool {
         matches!(self.view, View::Board | View::Sessions)
             || (self.view == View::Split && self.chatting && theme::desktop() && width >= 1040.)
     }
 
+    pub(super) fn needs_sidebar_overlay(&self) -> bool {
+        let width = self.ctx.content_rect().width();
+        self.desktop_shell()
+            && match self.view {
+                View::Browser => width < 860.,
+                View::Split => !self.agents_window(width),
+                View::Board | View::Sessions => width < 760.,
+                _ => false,
+            }
+    }
+
     pub(super) fn toggle_sidebar(&mut self) {
-        if self.view == View::Bots {
-            self.bots_page.sidebar_open = !self.bots_page.sidebar_open;
+        if self.needs_sidebar_overlay() {
+            self.desktop.sidebar_overlay = !self.desktop.sidebar_overlay;
+            self.side_panel = rail::SidePanel::Sessions;
+            return;
+        }
+        if theme::desktop() && self.view == View::Browser {
+            self.desktop.browser_sidebar = !self.desktop.browser_sidebar;
+            self.side_panel = rail::SidePanel::Sessions;
+        } else if self.view == View::Bots {
+            if self.ctx.content_rect().width() - rail::RAIL_W - 6. < 520. {
+                self.bots_page.narrow_picker = !self.bots_page.narrow_picker;
+            } else {
+                self.bots_page.sidebar_open = !self.bots_page.sidebar_open;
+            }
+        } else if theme::desktop() && self.view == View::Settings {
+            self.prefs.desktop.compact_settings = !self.prefs.desktop.compact_settings;
+            self.save_prefs();
+        } else if theme::desktop() && self.view == View::Tools {
+            self.prefs.desktop.compact_tools = !self.prefs.desktop.compact_tools;
+            self.save_prefs();
         } else if self.sidebar {
             self.sidebar = false;
         } else {
@@ -62,8 +223,13 @@ impl App {
             let previous = self.nav_history[..self.nav_pos]
                 .iter()
                 .rev()
-                .copied()
-                .find(|v| matches!(v, View::Board | View::Sessions | View::Split))
+                .map(|page| page.view())
+                .find(|v| {
+                    matches!(
+                        v,
+                        View::Board | View::Sessions | View::Split | View::Browser | View::Bots
+                    )
+                })
                 .unwrap_or(View::Sessions);
             self.goto_view(previous);
         } else {
@@ -80,7 +246,8 @@ impl App {
 
     pub(super) fn agents_switcher(&mut self, ui: &mut Ui, menu: Rect) {
         let anchor = hit(ui, menu, "agents_views");
-        let popup = Popup::menu(&anchor).gap(4.).width(140.).frame(
+        let width = if self.desktop_shell() { 172. } else { 140. };
+        let popup = Popup::menu(&anchor).gap(4.).width(width).frame(
             Frame::popup(ui.style())
                 .inner_margin(4)
                 .corner_radius(8)
@@ -111,9 +278,14 @@ impl App {
             theme::fg2(),
         );
         popup.show(|ui| {
-            ui.set_width(140.);
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 1.;
-            for (label, selected) in [("Agents", true), ("Editor", false)] {
+            let labels = if self.desktop_shell() {
+                ["Agents view", "IDE view"]
+            } else {
+                ["Agents", "Editor"]
+            };
+            for (label, selected) in [(labels[0], true), (labels[1], false)] {
                 let (r, row) = hover_row(ui, 28.);
                 ui.painter().text(
                     r.left_center() + vec2(8., 0.),
@@ -344,6 +516,32 @@ impl App {
         if folder_btn.clicked() {
             self.pick_folder();
         }
+        if self.view == View::Editor {
+            if let Some(details) = self.editor.file_status() {
+                let font = FontId::proportional(12.);
+                let width =
+                    text_width(ui, &details, font.clone()).min(r.right() - workspace.right() - 44.);
+                centered_label(
+                    ui,
+                    r.right_center() - vec2(width + 34., 0.),
+                    &details,
+                    font,
+                    theme::fg2(),
+                    width,
+                );
+            }
+            let bell = hit(
+                ui,
+                rect(r.right_top() - vec2(28., 0.), 24., 24.),
+                "editor_inbox",
+            )
+            .on_hover_text("Inbox");
+            art::icon_resp(ui, bell.rect.center(), Icon::Bell, 14., theme::fg2(), &bell);
+            if bell.clicked() {
+                self.desktop.inbox = true;
+            }
+            return;
+        }
         let status = if self.cloud.snap.connected {
             "Devin Cloud"
         } else if self.hub.ready {
@@ -431,7 +629,11 @@ impl App {
         );
         for (index, (icon, label)) in [
             (Icon::Search, "Search sessions"),
-            (Icon::Plus, "Start a new session"),
+            if self.desktop_shell() {
+                (Icon::Inbox, "Inbox")
+            } else {
+                (Icon::Plus, "Start a new session")
+            },
             (Icon::Sliders, "Filter sessions"),
             (Icon::More, "More"),
         ]
@@ -445,7 +647,9 @@ impl App {
             if matches!(icon, Icon::More) {
                 self.app_menu(&button);
             } else if button.clicked() {
-                if matches!(icon, Icon::Plus) {
+                if icon == Icon::Inbox {
+                    self.desktop.inbox = true;
+                } else if matches!(icon, Icon::Plus) {
                     self.open_new();
                     self.goto_view(View::Sessions);
                 } else {

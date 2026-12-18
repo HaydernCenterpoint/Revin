@@ -565,10 +565,13 @@ pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
 
 /// Rasterizes the exact Devin mark on a rounded dark squircle for the native window icon.
 pub fn window_icon() -> IconData {
+    application_icon([15, 23, 42])
+}
+
+pub fn application_icon(badge: [u8; 3]) -> IconData {
     const SIZE: usize = 64;
     const SS: usize = 4;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let badge = [15u8, 23, 42];
     let logo = [248u8, 250, 252];
     let tris = DEVIN_LOGO_TRIS
         .chunks_exact(3)

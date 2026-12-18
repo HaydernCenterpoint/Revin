@@ -342,16 +342,7 @@ impl App {
                 self.open_settings(account::SettingsTab::Directory);
             }
             Some(model_picker::HomeSendAction::Target(next)) => {
-                let (cloud, aicore) = match next {
-                    model_picker::SendTarget::Local => (false, false),
-                    model_picker::SendTarget::Cloud => (true, false),
-                    model_picker::SendTarget::Aicore => (false, true),
-                };
-                self.cloud_mode = cloud;
-                self.aicore_mode = aicore;
-                self.prefs.run_in_cloud = cloud;
-                self.prefs.run_with_aicore = aicore;
-                self.save_prefs();
+                self.set_send_target(next);
             }
             None => {
                 if bg_shortcut {
