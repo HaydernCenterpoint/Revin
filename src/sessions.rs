@@ -12,7 +12,21 @@ pub struct FollowUp {
     pub files: Vec<crate::attachments::Attachment>,
 }
 
+/// Enough information to reopen a tab without retaining the live agent or terminal.
+pub(super) struct ClosedTab {
+    page: Page,
+    nav_history: Vec<Page>,
+    nav_pos: usize,
+    bot: Option<bots_page::ActiveBot>,
+    selected: Option<Selection>,
+    folder: PathBuf,
+}
+
 pub struct Tab {
+    page: Page,
+    nav_history: Vec<Page>,
+    nav_pos: usize,
+    bot: Option<bots_page::ActiveBot>,
     terminal: editor::TerminalPane,
     chatting: bool,
     pub chat: Chat,
@@ -24,6 +38,22 @@ pub struct Tab {
 }
 
 impl Tab {
+    pub(super) fn title(&self) -> &str {
+        match self.page {
+            Page::Settings(tab) => tab.title(),
+            Page::Tools(_) => "Customize",
+            Page::View(View::Board) => "Sessions",
+            Page::View(View::Editor) => "Editor",
+            Page::View(View::Browser) => "Browser",
+            Page::View(View::Sessions)
+                if !self.chatting && self.draft.is_empty() && self.attachments.is_empty() =>
+            {
+                "New session"
+            }
+            _ => &self.chat.title,
+        }
+    }
+
     pub fn has_unsent(&self) -> bool {
         self.chat.has_unsent(&self.draft, &self.attachments)
     }
@@ -239,6 +269,10 @@ impl App {
         let mut chat = Chat::draft(short(&draft, 40));
         chat.draft_bot = Some(bot_id);
         self.background.push(Tab {
+            page: Page::View(View::Sessions),
+            nav_history: Vec::new(),
+            nav_pos: 0,
+            bot: None,
             chatting: false,
             chat,
             draft,
@@ -399,7 +433,13 @@ impl App {
             .background
             .iter_mut()
             .map(|t| &mut t.selected)
-            .chain(std::iter::once(&mut self.selected));
+            .chain(std::iter::once(&mut self.selected))
+            .chain(
+                self.desktop
+                    .closed_tab
+                    .iter_mut()
+                    .map(|tab| &mut tab.selected),
+            );
         for sel in selections {
             if let Some(Selection::Draft(i)) = sel {
                 match removed {
@@ -416,6 +456,15 @@ impl App {
             self.clear_chat();
         }
         self.background.retain(|t| t.selected.as_ref() != Some(sel));
+        if self
+            .desktop
+            .closed_tab
+            .as_ref()
+            .and_then(|tab| tab.selected.as_ref())
+            == Some(sel)
+        {
+            self.desktop.closed_tab = None;
+        }
     }
 
     pub fn clear_chat(&mut self) {
@@ -432,7 +481,13 @@ impl App {
     }
 
     pub fn park_chat(&mut self) {
-        if self.chatting
+        self.park_tab(None);
+    }
+
+    // Explicit window tabs also retain empty composers and the current settings/tools page.
+    fn park_tab(&mut self, page: Option<Page>) {
+        if page.is_some()
+            || self.chatting
             || !self.draft.is_empty()
             || !self.attachments.is_empty()
             || self.terminal.active()
@@ -449,6 +504,18 @@ impl App {
                 self.chat = chat;
             }
             self.background.push(Tab {
+                page: page.unwrap_or(Page::View(View::Sessions)),
+                nav_history: if page.is_some() {
+                    std::mem::take(&mut self.nav_history)
+                } else {
+                    Vec::new()
+                },
+                nav_pos: if page.is_some() {
+                    std::mem::take(&mut self.nav_pos)
+                } else {
+                    0
+                },
+                bot: self.bots_page.active.clone(),
                 terminal: std::mem::take(&mut self.terminal),
                 chatting: self.chatting,
                 chat: std::mem::take(&mut self.chat),
@@ -503,6 +570,13 @@ impl App {
     pub fn activate_tab_in(&mut self, index: usize, keep_view: bool) {
         let tab = self.background.remove(index);
         self.park_chat();
+        self.restore_tab(tab);
+        if !keep_view {
+            self.goto_view(View::Sessions);
+        }
+    }
+
+    fn restore_tab(&mut self, tab: Tab) {
         if self.folder != tab.folder {
             self.set_folder(tab.folder);
         }
@@ -514,10 +588,104 @@ impl App {
         self.attachments = tab.attachments;
         self.chatting = tab.chatting;
         self.focus_prompt = true;
-        if !keep_view {
+        self.mark_read();
+    }
+
+    fn show_tab_page(&mut self, page: Page) {
+        match page {
+            Page::Settings(tab) => self.open_settings(tab),
+            Page::Tools(tab) => self.open_tools(tab),
+            Page::View(View::Bots) => self.open_bots_page(),
+            Page::View(view) => self.goto_view(view),
+        }
+    }
+
+    pub(super) fn new_window_tab(&mut self) {
+        self.park_tab(Some(self.page(self.view)));
+        self.goto_view(View::Sessions);
+        self.focus_prompt = true;
+    }
+
+    fn restore_window_tab(&mut self, mut tab: Tab) {
+        self.nav_history = std::mem::take(&mut tab.nav_history);
+        self.nav_pos = tab.nav_pos;
+        let page = tab.page;
+        self.bots_page.active = tab.bot.take();
+        self.restore_tab(tab);
+        self.show_tab_page(page);
+    }
+
+    pub(super) fn select_window_tab(&mut self, index: usize) {
+        if index >= self.background.len() {
+            return;
+        }
+        // The active tab precedes the first background tab in the circular order.
+        self.park_tab(Some(self.page(self.view)));
+        self.background.rotate_left(index);
+        let tab = self.background.remove(0);
+        self.restore_window_tab(tab);
+    }
+
+    pub(super) fn close_window_tab(&mut self) {
+        if self.chat.waiting
+            || self.chat.has_unsent(&self.draft, &self.attachments)
+            || self.terminal.active()
+            || !self.terminal.input.is_empty()
+            || self.call.is_some()
+            || self.want_call
+            || self
+                .background
+                .iter()
+                .any(|tab| tab.chat.parent == Some(self.chat.tab_id))
+        {
+            self.notice = "This tab still has active work or unsent content.".into();
+            return;
+        }
+        if self.chatting && self.selected.is_none() {
+            self.notice = "This session cannot be reopened yet.".into();
+            return;
+        }
+        self.desktop.closed_tab = Some(ClosedTab {
+            page: self.page(self.view),
+            nav_history: std::mem::take(&mut self.nav_history),
+            nav_pos: std::mem::take(&mut self.nav_pos),
+            bot: self.bots_page.active.clone(),
+            selected: self.selected.take(),
+            folder: self.folder.clone(),
+        });
+        self.clear_chat();
+        if let Some(tab) = self.background.pop() {
+            self.restore_window_tab(tab);
+        } else {
             self.goto_view(View::Sessions);
         }
-        self.mark_read();
+    }
+
+    pub(super) fn reopen_window_tab(&mut self) {
+        let Some(tab) = self.desktop.closed_tab.take() else {
+            return;
+        };
+        let entry = if let Some(sel) = &tab.selected {
+            let Some(entry) = self.entries().into_iter().find(|e| &e.sel == sel) else {
+                self.notice = "The closed session is unavailable.".into();
+                self.desktop.closed_tab = Some(tab);
+                return;
+            };
+            Some(entry)
+        } else {
+            None
+        };
+        self.new_window_tab();
+        if tab.folder != self.folder && tab.folder.is_dir() {
+            self.set_folder(tab.folder);
+        }
+        self.bots_page.active = tab.bot;
+        if let Some(entry) = entry {
+            self.open_entry(entry);
+        }
+        self.nav_history = tab.nav_history;
+        self.nav_pos = tab.nav_pos;
+        self.show_tab_page(tab.page);
     }
 
     pub fn mark_read(&mut self) {
@@ -552,13 +720,15 @@ impl App {
         for (i, tab) in self.background.iter().enumerate() {
             let chat = &tab.chat;
             if !query.is_empty()
-                && !chat.title.to_lowercase().contains(&query)
+                && !tab.title().to_lowercase().contains(&query)
                 && !chat.matches_text(&query)
                 && !tab.draft.to_lowercase().contains(&query)
             {
                 continue;
             }
-            let status = if !tab.chatting {
+            let status = if !tab.chatting && !tab.has_unsent() {
+                "Open"
+            } else if !tab.chatting {
                 "Unsent draft"
             } else if !chat.permissions.is_empty() {
                 "Needs permission"
@@ -573,12 +743,15 @@ impl App {
             };
             ui.push_id(chat.tab_id, |ui| {
                 ui.horizontal(|ui| {
-                    let name = short(&chat.title, 18);
-                    if ui.button(name).on_hover_text(&chat.title).clicked() {
+                    let name = short(tab.title(), 18);
+                    if ui.button(name).on_hover_text(tab.title()).clicked() {
                         activate = Some(i);
                     }
                     if !chat.waiting
                         && !tab.has_unsent()
+                        && !tab.terminal.active()
+                        && tab.terminal.input.is_empty()
+                        && (!tab.chatting || tab.selected.is_some())
                         && !self
                             .background
                             .iter()
@@ -609,9 +782,17 @@ impl App {
                 .push(("session-reply.md".into(), body.into()));
             self.activate_tab(i);
         } else if let Some(i) = activate {
-            self.activate_tab(i);
+            self.select_window_tab(i);
         } else if let Some(i) = close {
-            self.background.remove(i);
+            let tab = self.background.remove(i);
+            self.desktop.closed_tab = Some(ClosedTab {
+                page: tab.page,
+                nav_history: tab.nav_history,
+                nav_pos: tab.nav_pos,
+                bot: tab.bot,
+                selected: tab.selected,
+                folder: tab.folder,
+            });
         }
         ui.separator();
     }

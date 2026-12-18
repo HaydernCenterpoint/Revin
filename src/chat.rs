@@ -912,7 +912,7 @@ impl Chat {
                                     }
                                 });
                             }
-                            ui.add_space(if theme::desktop() { 2. } else { 12. });
+                            ui.add_space(if theme::desktop() { 6. } else { 12. });
                         }
                         ChatItem::Thought { text, expanded } => {
                             let (row_r, resp) = hover_row(ui, 28.);
@@ -1588,7 +1588,13 @@ impl App {
         } else {
             self.backdrop(ui, area);
         }
-        let max_width = if theme::desktop() { 672. } else { 780. };
+        let max_width = if self.prefs.desktop.wide_chat {
+            area.width().max(300.)
+        } else if theme::desktop() {
+            672.
+        } else {
+            780.
+        };
         let margin = if self.view == View::Split && theme::desktop() { 16. } else { 28. };
         let col_w = (area.width() - 2. * margin)
             .clamp(300., max_width)

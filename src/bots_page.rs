@@ -947,6 +947,23 @@ impl App {
         );
         let mut body_ui = child(ui, body_r, "bots_sidebar_body");
         ScrollArea::vertical().auto_shrink([false, false]).show(&mut body_ui, |ui| {
+            if desktop && self.cloud.loading && self.cloud.snap.bots.is_empty() && self.prefs.bots.is_empty() {
+                let fill = theme::desktop_card();
+                for _ in 0..3 {
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+                    ui.painter().circle_filled(row.left_center() + vec2(28., 0.), 18., fill);
+                    let width = (row.width() - 68.).clamp(0., 164.);
+                    for (dy, fraction) in [(-14., 0.66), (4., 1.)] {
+                        ui.painter().rect_filled(rect(row.left_center() + vec2(58., dy), width * fraction, 12.), 4, fill);
+                    }
+                }
+                if self.cloud.snap.sessions.is_empty() {
+                    ui.separator();
+                    ui.label("Sessions");
+                    ui.spinner();
+                    return;
+                }
+            }
             let mut open_session = None;
             let mut select_cloud: Option<String> = None;
             let mut select_local: Option<LocalBot> = None;

@@ -475,7 +475,7 @@ fn paint_mini_cost(p: &Painter, r: Rect, pos: f32) {
 }
 
 /// Smooth iOS-style pill toggle switch matching the Devin model detail card.
-fn toggle_switch(ui: &mut Ui, id_salt: &str, on: bool) -> Response {
+pub(super) fn toggle_switch(ui: &mut Ui, id_salt: &str, on: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(38., 21.), Sense::click());
     let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(id_salt), on, 0.15);
     let track = theme::tint(30).lerp_to_gamma(theme::primary(), t);
@@ -1042,31 +1042,46 @@ pub fn send_split_button(
 }
 
 pub(super) fn paint_keycaps(ui: &Ui, right_x: f32, center_y: f32, keys: &[&str], fg: Color32) -> f32 {
-    if keys.is_empty() {
-        return 0.;
-    }
+    draw_keycaps(ui, right_x, center_y, keys, fg, false)
+}
+
+pub(super) fn paint_shortcut_caps(ui: &Ui, right_x: f32, center_y: f32, keys: &[&str]) -> f32 {
+    draw_keycaps(ui, right_x, center_y, keys, theme::fg2(), theme::desktop())
+}
+
+fn draw_keycaps(
+    ui: &Ui,
+    right_x: f32,
+    center_y: f32,
+    keys: &[&str],
+    fg: Color32,
+    compact: bool,
+) -> f32 {
+    let (padding, size, gap) = if compact {
+        (6., 16., 2.)
+    } else {
+        (10., 18., 3.)
+    };
     let font = FontId::proportional(11.);
     let mut cursor = right_x;
     let mut total = 0.;
     for key in keys.iter().rev() {
         let galley = ui.painter().layout_no_wrap((*key).to_owned(), font.clone(), fg);
-        let w = (galley.size().x + 10.).max(18.);
-        let cap = rect(pos2(cursor - w, center_y - 9.), w, 18.);
+        let w = (galley.size().x + padding).max(size);
+        let cap = rect(pos2(cursor - w, center_y - size * 0.5), w, size);
         ui.painter()
             .rect_filled(cap, 4, theme::tint(12));
-        ui.painter().rect_stroke(
-            cap,
-            4,
-            Stroke::new(1., theme::tint(22)),
-            StrokeKind::Inside,
-        );
+        if !compact {
+            ui.painter()
+                .rect_stroke(cap, 4, Stroke::new(1., theme::tint(22)), StrokeKind::Inside);
+        }
         ui.painter().galley(
             pos2(cap.center().x - galley.size().x * 0.5, cap.center().y - galley.size().y * 0.5),
             galley,
             fg,
         );
-        cursor -= w + 3.;
-        total += w + 3.;
+        cursor -= w + gap;
+        total += w + gap;
     }
     total
 }

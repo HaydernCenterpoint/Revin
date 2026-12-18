@@ -92,6 +92,7 @@ pub struct CloudBilling {
     pub total_client_models: usize,
     pub user_name: String,
     pub user_email: String,
+    pub user_id: String,
     /// Spend this billing cycle from /personal-analytics/usage-limit, in dollars or ACUs.
     pub cycle_used: Option<f64>,
     pub cycle_limit: Option<f64>,
@@ -564,6 +565,7 @@ pub fn format_relative_time(iso: &str) -> String {
 pub fn parse_user_status(v: &Value, billing: &mut CloudBilling) {
     let us = &v["userStatus"];
     billing.user_name = us["name"].as_str().unwrap_or_default().to_string();
+    billing.user_id = us["userId"].as_str().unwrap_or_default().to_owned();
     billing.user_email = us["email"].as_str().unwrap_or_default().to_string();
     let ps = &us["planStatus"];
     let pi = &ps["planInfo"];
@@ -1452,7 +1454,15 @@ pub enum CloudEvent {
 }
 
 #[derive(Default)]
+pub struct BillingSample {
+    pub quota_used: Option<i64>,
+    pub cycle_used: Option<f64>,
+}
+
+#[derive(Default)]
 pub struct CloudState {
+    /// Last observation per day in this process. Omitted dates have no measurements.
+    pub daily_usage: std::collections::BTreeMap<NaiveDate, BillingSample>,
     pub snap: CloudSnapshot,
     pub loading: bool,
     /// Organization picked in Settings; empty means the primary one.
@@ -1463,6 +1473,33 @@ pub struct CloudState {
 }
 
 impl CloudState {
+    fn record_usage(&mut self, billing: &CloudBilling, today: NaiveDate) {
+        let previous = &self.snap.billing;
+        if billing.org_id != previous.org_id
+            || billing.user_id != previous.user_id
+            || billing.account_id != previous.account_id
+            || billing.cycle_window != previous.cycle_window
+            || billing.cycle_in_dollars != previous.cycle_in_dollars
+            || billing.weekly_quota_pct.is_some() != previous.weekly_quota_pct.is_some()
+        {
+            self.daily_usage.clear();
+        }
+        if let Some((first, end)) = billing.cycle_window
+            && (first..end).contains(&today)
+        {
+            self.daily_usage.insert(
+                today,
+                BillingSample {
+                    quota_used: billing
+                        .weekly_quota_pct
+                        .or(billing.daily_quota_pct)
+                        .map(|pct| 100 - pct),
+                    cycle_used: billing.cycle_used,
+                },
+            );
+        }
+    }
+
     fn send_bg<F>(ctx: Context, f: F) -> Receiver<CloudEvent>
     where
         F: FnOnce() -> CloudEvent + Send + 'static,
@@ -1551,6 +1588,7 @@ impl CloudState {
         match &ev {
             CloudEvent::Snapshot(s) => {
                 self.rx = None;
+                self.record_usage(&s.billing, Local::now().date_naive());
                 self.snap = s.clone();
                 self.loading = false;
             }
@@ -1658,6 +1696,28 @@ mod tests {
         assert!(snap.connected, "Cloud snapshot failed: {}", snap.error);
         assert!(!snap.billing.org_id.is_empty());
         assert!(!snap.billing.plan_name.is_empty());
+    }
+
+    #[test]
+    fn billing_samples_replace_same_day_and_reset_on_account_changes() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let mut state = CloudState::default();
+        let mut billing = CloudBilling {
+            user_id: "first".into(),
+            cycle_window: Some((today, today + chrono::Days::new(30))),
+            weekly_quota_pct: Some(80),
+            ..Default::default()
+        };
+        state.record_usage(&billing, today);
+        state.snap.billing = billing.clone();
+        billing.weekly_quota_pct = Some(60);
+        state.record_usage(&billing, today);
+        assert_eq!(state.daily_usage[&today].quota_used, Some(40));
+        state.record_usage(&billing, today + chrono::Days::new(1));
+        assert_eq!(state.daily_usage.len(), 2);
+        billing.user_id = "second".into();
+        state.record_usage(&billing, today + chrono::Days::new(1));
+        assert!(!state.daily_usage.contains_key(&today));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! RSCode workbench color synchronization.
 use eframe::egui::*;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -337,6 +337,16 @@ pub fn desktop() -> bool {
     matches!(current_id(), ThemeId::DesktopLight | ThemeId::DesktopDark)
 }
 
+static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+
+pub fn set_high_contrast(enabled: bool) {
+    HIGH_CONTRAST.store(enabled, Ordering::Relaxed);
+}
+
+fn high_contrast() -> bool {
+    HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
 static ACTIVE_IDX: AtomicU8 = AtomicU8::new(0);
 
 pub fn set(id: ThemeId) {
@@ -394,13 +404,28 @@ pub fn on_primary() -> Color32 {
     current().on_primary
 }
 pub fn fg() -> Color32 {
+    if high_contrast() {
+        return if is_light() {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+    }
     current().fg
 }
 pub fn fg2() -> Color32 {
-    current().fg2
+    if high_contrast() {
+        current().fg
+    } else {
+        current().fg2
+    }
 }
 pub fn sub() -> Color32 {
-    current().sub
+    if high_contrast() {
+        current().fg
+    } else {
+        current().sub
+    }
 }
 pub fn green() -> Color32 {
     current().green
@@ -423,6 +448,9 @@ pub fn tint(alpha: u8) -> Color32 {
 }
 
 pub fn border() -> Color32 {
+    if high_contrast() {
+        return tint(150);
+    }
     if desktop() && is_light() {
         return Color32::from_black_alpha(20);
     }
@@ -430,6 +458,9 @@ pub fn border() -> Color32 {
 }
 
 pub fn border_subtle() -> Color32 {
+    if high_contrast() {
+        return tint(110);
+    }
     if desktop() {
         return if is_light() { Color32::from_black_alpha(15) } else { Color32::from_white_alpha(10) };
     }
@@ -486,10 +517,10 @@ pub fn apply_visuals(ctx: &Context, id: ThemeId) {
     visuals.hyperlink_color = p.primary;
     visuals.selection.bg_fill = p.primary.gamma_multiply(if p.light { 0.22 } else { 0.34 });
     visuals.selection.stroke = Stroke::new(1., p.primary);
-    visuals.override_text_color = Some(p.fg);
+    visuals.override_text_color = Some(fg());
     if desktop() {
         // egui resolves placeholder colors from the active style, even for RichText.
-        visuals.weak_text_color = Some(tint(102));
+        visuals.weak_text_color = Some(tint(if high_contrast() { 210 } else { 102 }));
     }
 
     let inactive = p.surface_alt;
