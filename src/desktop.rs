@@ -355,7 +355,8 @@ impl App {
             let anchor = ui.place(action, Button::new(RichText::new("Customize").size(13.)));
             motion::menu(&anchor, 164., |ui| {
                 for (label, color) in [
-                    ("Midnight", None),
+                    ("White", None),
+                    ("Midnight", Some([15, 23, 42])),
                     ("Blue", Some([34, 92, 202])),
                     ("Violet", Some([108, 67, 185])),
                     ("Forest", Some([21, 119, 86])),

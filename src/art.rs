@@ -563,16 +563,18 @@ pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
     devin_logo_sized(p, c, 17.5, color);
 }
 
-/// Rasterizes the exact Devin mark on a rounded dark squircle for the native window icon.
+/// Rasterizes the exact Devin mark on a white rounded squircle for the native window icon.
 pub fn window_icon() -> IconData {
-    application_icon([15, 23, 42])
+    application_icon([255, 255, 255])
 }
 
 pub fn application_icon(badge: [u8; 3]) -> IconData {
     const SIZE: usize = 64;
     const SS: usize = 4;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let logo = [248u8, 250, 252];
+    let is_light =
+        badge[0] as u32 * 299 + badge[1] as u32 * 587 + badge[2] as u32 * 114 > 186_000;
+    let logo = if is_light { [31u8, 91, 216] } else { [248u8, 250, 252] };
     let tris = DEVIN_LOGO_TRIS
         .chunks_exact(3)
         .map(|tri| {
@@ -666,9 +668,15 @@ mod tests {
         assert_eq!(icon.width, 64);
         assert_eq!(icon.height, 64);
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
-        let has_dark_badge = icon.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] < 30 && px[1] < 40 && px[2] < 60);
-        let has_white_logo = icon.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] > 240 && px[1] > 240 && px[2] > 240);
-        assert!(has_dark_badge);
-        assert!(has_white_logo);
+        let has_white_badge = icon.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] > 240 && px[1] > 240 && px[2] > 240);
+        let has_blue_logo = icon.rgba.chunks_exact(4).any(|px| {
+            px[3] > 240 && px[0] < 50 && px[1] > 70 && px[1] < 115 && px[2] > 200
+        });
+        assert!(has_white_badge);
+        assert!(has_blue_logo);
+
+        let dark = application_icon([15, 23, 42]);
+        assert!(dark.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] < 30 && px[1] < 40 && px[2] < 60));
+        assert!(dark.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] > 240 && px[1] > 240 && px[2] > 240));
     }
 }
