@@ -388,22 +388,22 @@ impl App {
 
             let prev_query = self.slash.query.clone();
             Frame::new()
-                .fill(Color32::from_white_alpha(8))
-                .stroke(Stroke::new(1., Color32::from_white_alpha(18)))
+                .fill(theme::tint(8))
+                .stroke(Stroke::new(1., theme::tint(18)))
                 .corner_radius(6)
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let (icon_r, _) = ui.allocate_exact_size(vec2(14., 16.), Sense::hover());
-                        art::glyph(ui.painter(), icon_r.center(), '\u{e721}', 12., SUB);
+                        art::glyph(ui.painter(), icon_r.center(), '\u{e721}', 12., theme::sub());
                         let resp = ui.add(
                             TextEdit::singleline(&mut self.slash.query)
                                 .desired_width(f32::INFINITY)
                                 .frame(Frame::NONE)
                                 .font(FontId::proportional(13.))
-                                .text_color(FG)
+                                .text_color(theme::fg())
                                 .hint_text(
-                                    RichText::new("Search commands and skills").color(SUB),
+                                    RichText::new("Search commands and skills").color(theme::sub()),
                                 ),
                         );
                         if just_opened {
@@ -461,7 +461,7 @@ impl App {
                             "No matches found"
                         };
                         ui.add_space(6.);
-                        ui.label(RichText::new(empty).color(SUB).size(13.));
+                        ui.label(RichText::new(empty).color(theme::sub()).size(13.));
                         return;
                     }
                     let mut idx = 0usize;
@@ -505,7 +505,7 @@ impl App {
                                 RichText::new(format!(
                                     "Type to search all {total_skills} skills"
                                 ))
-                                .color(SUB)
+                                .color(theme::sub())
                                 .size(11.5),
                             );
                         }
@@ -549,7 +549,7 @@ impl App {
                 .show(ui.ctx(), |ui| {
                     Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(24, 25, 29, 245))
-                        .stroke(Stroke::new(1., Color32::from_white_alpha(24)))
+                        .stroke(Stroke::new(1., theme::tint(24)))
                         .corner_radius(10)
                         .inner_margin(Margin::symmetric(8, 5))
                         .show(ui, |ui| {
@@ -594,7 +594,7 @@ fn section_heading(ui: &mut Ui, title: &str) {
         Align2::LEFT_CENTER,
         title,
         semi(11.5),
-        SUB,
+        theme::sub(),
     );
 }
 
@@ -630,12 +630,12 @@ fn slash_row(
         resp.scroll_to_me(Some(Align::Center));
     }
     let fill = if selected {
-        Color32::from_white_alpha(18)
+        theme::tint(18)
     } else {
         motion::hover_fill(ui.ctx(), &resp, 13)
     };
     ui.painter().rect_filled(r, 6, fill);
-    let icon_color = if selected || resp.hovered() { FG } else { FG2 };
+    let icon_color = if selected || resp.hovered() { theme::fg() } else { theme::fg2() };
     paint_entry_icon(ui, pos2(r.left() + 16., r.center().y), entry, icon_color, &resp);
 
     let title = format!("/{}", entry.title);
@@ -646,7 +646,7 @@ fn slash_row(
         r.center().y,
         &title,
         13.5,
-        FG,
+        theme::fg(),
         max_title,
     );
     let detail_x = title_r.right() + 8.;
@@ -658,7 +658,7 @@ fn slash_row(
             r.center().y + 0.5,
             &entry.detail,
             12.,
-            SUB,
+            theme::sub(),
             detail_w,
         );
     }
@@ -676,10 +676,10 @@ fn slash_row(
                 entry.hint.clone()
             };
             if !desc.is_empty() {
-                ui.label(RichText::new(desc).size(12.5).color(FG));
+                ui.label(RichText::new(desc).size(12.5).color(theme::fg()));
             }
             if !entry.source_path.is_empty() {
-                ui.label(RichText::new(&entry.source_path).size(11.).color(SUB));
+                ui.label(RichText::new(&entry.source_path).size(11.).color(theme::sub()));
             }
         })
     } else {

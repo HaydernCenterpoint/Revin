@@ -59,13 +59,13 @@ impl App {
         top_ui.multiply_opacity(t);
         let p = top_ui.painter().clone();
         let logo_y = composer.top() - 20.;
-        art::devin_logo(&p, pos2(composer.left() + 10., logo_y), FG);
+        art::devin_logo(&p, pos2(composer.left() + 10., logo_y), theme::fg());
         p.text(
             pos2(composer.left() + 25., logo_y),
             Align2::LEFT_CENTER,
             "Devin",
             semi(21.),
-            FG,
+            theme::fg(),
         );
         self.composer(&mut top_ui, composer);
         if self.cloud_mode && !self.aicore_mode && self.cloud.snap.orgs.len() > 1 {
@@ -137,11 +137,11 @@ impl App {
     pub(crate) fn composer_box(&mut self, ui: &mut Ui, c: Rect, flat: bool) {
         if flat {
             ui.painter()
-                .rect_filled(c, 10, Color32::from_rgb(28, 28, 30));
+                .rect_filled(c, 10, theme::surface());
             ui.painter().rect_stroke(
                 c,
                 10,
-                Stroke::new(1., Color32::from_white_alpha(20)),
+                Stroke::new(1., theme::border()),
                 StrokeKind::Inside,
             );
         } else {
@@ -192,12 +192,12 @@ impl App {
                     .desired_rows(2)
                     .frame(Frame::NONE)
                     .font(FontId::proportional(14.5))
-                    .text_color(FG)
+                    .text_color(theme::fg())
                     .hint_text(
                         RichText::new(
                             "Ask Devin to build features, fix bugs, or work on your code",
                         )
-                        .color(Color32::from_gray(200)),
+                        .color(theme::sub()),
                     ),
             );
             if self.focus_prompt {
@@ -210,11 +210,11 @@ impl App {
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
         let add = hit(ui, add_r, "composer_add").on_hover_text("Add context");
         self.add_menu(&add);
-        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., FG2, &add);
+        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., theme::fg2(), &add);
 
         let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
         let slash = hit(ui, slash_r, "composer_slash").on_hover_text("Commands and skills");
-        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., FG2, &slash);
+        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., theme::fg2(), &slash);
         self.slash_menu(&slash);
         self.slash_suggestions(ui, c, true);
 
@@ -328,9 +328,9 @@ impl App {
         let model = model_picker::button(ui, model_r, "composer_model", &model_value, &model_name);
         let indicator = pos2(model_r.left() - 12., model_r.center().y);
         if self.aicore_mode {
-            art::glyph(&p, indicator, '\u{e99a}', 12.5, PURPLE);
+            art::glyph(&p, indicator, '\u{e99a}', 12.5, theme::accent());
         } else if self.cloud_mode {
-            art::glyph(&p, indicator, '\u{e774}', 12.5, BLUE);
+            art::glyph(&p, indicator, '\u{e774}', 12.5, theme::primary());
         }
 
         let folder_action = if flat {
@@ -404,7 +404,7 @@ impl App {
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(13.),
-            FG2,
+            theme::fg2(),
         );
         pos2(r.left() + 20., r.top() + 19.)
     }
@@ -415,7 +415,7 @@ impl App {
             Align2::LEFT_CENTER,
             s,
             FontId::proportional(11.5),
-            SUB,
+            theme::sub(),
         );
     }
 
@@ -443,7 +443,7 @@ impl App {
     /// colored the way the Devin Activity widget does.
     fn activity_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Activity");
-        art::glyph(ui.painter(), icon, '\u{e787}', 12.5, FG2);
+        art::glyph(ui.painter(), icon, '\u{e787}', 12.5, theme::fg2());
         let parse = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
         let cloud_activity = self.cloud.snap.activity.as_ref();
         let cloud_range = cloud_activity.and_then(|a| Some((parse(&a.start)?, parse(&a.end)?)));
@@ -460,7 +460,7 @@ impl App {
                 Align2::LEFT_CENTER,
                 message,
                 FontId::proportional(13.),
-                SUB,
+                theme::sub(),
             );
             return;
         }
@@ -509,11 +509,11 @@ impl App {
         let x0 = r.left() + (r.width() - grid_w) / 2.;
         let y0 = r.top() + 38.;
         let levels = [
-            Color32::from_white_alpha(14),
-            Color32::from_rgb(33, 52, 87),
-            Color32::from_rgb(44, 77, 138),
-            Color32::from_rgb(59, 106, 196),
-            Color32::from_rgb(91, 142, 255),
+            theme::tint(if theme::is_light() { 22 } else { 14 }),
+            theme::accent().lerp_to_gamma(theme::surface(), 0.55),
+            theme::accent(),
+            theme::accent().lerp_to_gamma(theme::primary(), 0.55),
+            theme::primary(),
         ];
         let mut totals = cloud::ActivityDay::default();
         for i in 0..day_count {
@@ -586,13 +586,13 @@ impl App {
             Align2::RIGHT_CENTER,
             range,
             FontId::proportional(11.5),
-            SUB,
+            theme::sub(),
         );
     }
 
     fn recent_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Recent sessions");
-        art::glyph(ui.painter(), icon, '\u{e81c}', 12.5, FG2);
+        art::glyph(ui.painter(), icon, '\u{e81c}', 12.5, theme::fg2());
         let entries = self.entries();
         let fits = ((r.height() - 34. - 22.) / 42.).floor().max(1.) as usize;
         let shown = fits.min(3);
@@ -618,7 +618,7 @@ impl App {
                 } else {
                     "No sessions yet"
                 })
-                .color(SUB),
+                .color(theme::sub()),
             );
         }
         if entries.len() > shown {
@@ -644,7 +644,7 @@ impl App {
     /// This billing cycle's spend from /personal-analytics/usage-limit, like the Devin Usage widget.
     fn usage_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Usage");
-        art::gauge_icon(ui.painter(), icon, FG2);
+        art::gauge_icon(ui.painter(), icon, theme::fg2());
         let b = &self.cloud.snap.billing;
         // The number counts up as the card appears.
         let t = self.reveal(ui, 0.3);
@@ -680,22 +680,22 @@ impl App {
             pos2(r.left() + 16., center_y - 15.),
             &value,
             FontId::proportional(21.),
-            FG,
+            theme::fg(),
             r.width() - 28.,
         );
         if let (Some(used), Some(limit)) = (b.cycle_used, b.cycle_limit.filter(|l| *l > 0.)) {
             let track = rect(pos2(r.left() + 16., center_y + 14.), r.width() - 32., 4.);
             ui.painter()
-                .rect_filled(track, 2, Color32::from_white_alpha(18));
+                .rect_filled(track, 2, theme::tint(18));
             let fill = track.width() * (used / limit).clamp(0., 1.) as f32 * t;
-            ui.painter().rect_filled(rect(track.min, fill, 4.), 2, BLUE);
+            ui.painter().rect_filled(rect(track.min, fill, 4.), 2, theme::primary());
         }
         text_fit(
             ui,
             pos2(r.left() + 16., center_y + 24.),
             &sub,
             12.,
-            SUB,
+            theme::sub(),
             r.width() - 28.,
         );
         let detail = format!(
@@ -722,10 +722,10 @@ impl App {
 
     fn pr_lines(&self) -> Vec<PrLine> {
         let state_color = |state: &str| match state {
-            "MERGED" => PURPLE,
-            "CLOSED" => RED,
+            "MERGED" => theme::accent(),
+            "CLOSED" => theme::red(),
             "DRAFT" => Color32::from_gray(140),
-            _ => GREEN,
+            _ => theme::green(),
         };
         // Devin Cloud PRs and GitHub PRs (yours plus your local repos'), newest activity first.
         let mut seen = std::collections::HashSet::new();
@@ -776,8 +776,8 @@ impl App {
                 hover: format!("Show diff for {}", f.path),
                 color: match f.status.as_str() {
                     "M" => Color32::from_rgb(230, 180, 70),
-                    "D" => RED,
-                    _ => GREEN,
+                    "D" => theme::red(),
+                    _ => theme::green(),
                 },
                 status: Some(f.status.clone()),
                 url: None,
@@ -788,7 +788,7 @@ impl App {
 
     fn prs_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Pull requests");
-        art::pr_icon(ui.painter(), icon, FG2);
+        art::pr_icon(ui.painter(), icon, theme::fg2());
         let lines = self.pr_lines();
         let fits = ((r.height() - 34. - 22.) / 42.).floor().max(1.) as usize;
         let shown = fits.min(3);
@@ -824,7 +824,7 @@ impl App {
                 line_r.min + vec2(30., 3.),
                 &line.title,
                 13.5,
-                FG,
+                theme::fg(),
                 line_r.width() - 40.,
             );
             text_fit(
@@ -832,7 +832,7 @@ impl App {
                 line_r.min + vec2(30., 22.),
                 &line.sub,
                 12.,
-                SUB,
+                theme::sub(),
                 line_r.width() - 40.,
             );
             if resp.clicked() {
@@ -853,7 +853,7 @@ impl App {
                 pos2(r.left() + 16., r.top() + 40.),
                 message,
                 13.,
-                SUB,
+                theme::sub(),
                 r.width() - 28.,
             );
         }
@@ -873,7 +873,7 @@ impl App {
     /// /personal-analytics/pr-stats plus local sessions, with the change from the previous cycle.
     fn month_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "This month");
-        art::glyph(ui.painter(), icon, '\u{e8bd}', 12.5, FG2);
+        art::glyph(ui.painter(), icon, '\u{e8bd}', 12.5, theme::fg2());
         // Local sessions use Devin's billing cycle, or the calendar month when it is unknown.
         let (start, end) = self.cloud.snap.billing.cycle_window.unwrap_or_else(|| {
             let today = Local::now().date_naive();
@@ -912,7 +912,7 @@ impl App {
                 pos2(r.left() + 16., r.top() + 40.),
                 message,
                 13.,
-                SUB,
+                theme::sub(),
                 r.width() - 28.,
             );
             return;
@@ -922,8 +922,8 @@ impl App {
         let merged = current.map_or(0, |c| c.merged) + github_now;
         let merged_before = previous.map_or(0, |p| p.merged) + github_before;
         let blocks = [
-            ("Sessions", sessions, Some(sessions - sessions_before), BLUE),
-            ("PRs merged", merged, Some(merged - merged_before), PURPLE),
+            ("Sessions", sessions, Some(sessions - sessions_before), theme::primary()),
+            ("PRs merged", merged, Some(merged - merged_before), theme::accent()),
         ];
         let t = self.reveal(ui, 0.35);
         let step = (r.height() - 38.) / 2.;
@@ -934,7 +934,7 @@ impl App {
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(12.),
-                SUB,
+                theme::sub(),
             );
             let value_text = ((value as f32 * t).round() as i64).to_string();
             let value_pos = pos2(r.left() + 16., top + 28.);
@@ -956,7 +956,7 @@ impl App {
                         delta.to_string()
                     },
                     FontId::monospace(11.),
-                    (if delta > 0 { GREEN } else { RED }).gamma_multiply(t),
+                    (if delta > 0 { theme::green() } else { theme::red() }).gamma_multiply(t),
                 );
             }
         }

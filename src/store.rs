@@ -19,6 +19,8 @@ pub struct Session {
 #[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
     #[serde(default)]
+    pub theme: crate::theme::ThemeId,
+    #[serde(default)]
     pub desktop: crate::desktop::Preferences,
     #[serde(default)]
     pub bots: Vec<crate::bots::LocalBot>,

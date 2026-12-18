@@ -19,6 +19,10 @@ if [[ ! -d "$SOURCE_DIR/upstream/.git" ]]; then
   git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode "$SOURCE_DIR/upstream"
 fi
 (cd "$SOURCE_DIR/upstream" && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [[ -f "$SCRIPT_DIR/../assets/rscode-devin-ai/letterpress.svg" ]]; then
+  cp -f "$SCRIPT_DIR/../assets/rscode-devin-ai/letterpress.svg" "$SOURCE_DIR/native/crates/app/src/workbench/letterpress.svg"
+fi
 (cd "$SOURCE_DIR" && bun port/tools/build/build-exthost)
 (cd "$SOURCE_DIR/native" && cargo gc build --release -p app)
 

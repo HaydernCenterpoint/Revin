@@ -47,22 +47,22 @@ fn markdown_job(text: &str) -> text::LayoutJob {
     let body = FontId::proportional(14.);
     for (i, raw) in text.lines().enumerate() {
         if i > 0 {
-            job.append("\n", 0., TextFormat::simple(body.clone(), FG));
+            job.append("\n", 0., TextFormat::simple(body.clone(), theme::fg()));
         }
         let trimmed = raw.trim_start();
         let indent = (raw.len() - trimmed.len()) as f32 * 4.;
         let heading = trimmed.starts_with('#');
         let mut line = trimmed.trim_start_matches('#').trim_start();
         if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            job.append("\u{2022}  ", indent, TextFormat::simple(body.clone(), FG2));
+            job.append("\u{2022}  ", indent, TextFormat::simple(body.clone(), theme::fg2()));
             line = item;
         }
         for (ci, part) in line.split('`').enumerate() {
             if ci % 2 == 1 {
                 let code = TextFormat {
                     font_id: FontId::monospace(12.5),
-                    color: FG,
-                    background: Color32::from_white_alpha(14),
+                    color: theme::fg(),
+                    background: theme::tint(14),
                     ..Default::default()
                 };
                 job.append(part, 0., code);
@@ -76,7 +76,7 @@ fn markdown_job(text: &str) -> text::LayoutJob {
                 } else {
                     body.clone()
                 };
-                job.append(piece, 0., TextFormat::simple(font, FG));
+                job.append(piece, 0., TextFormat::simple(font, theme::fg()));
             }
         }
     }
@@ -103,7 +103,7 @@ fn render_assistant_body(ui: &mut Ui, body: &str) {
         if !code.is_empty() {
             Frame::new()
                 .fill(Color32::from_black_alpha(110))
-                .stroke(Stroke::new(1., Color32::from_white_alpha(12)))
+                .stroke(Stroke::new(1., theme::tint(12)))
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
@@ -115,7 +115,7 @@ fn render_assistant_body(ui: &mut Ui, body: &str) {
                             } else {
                                 lang.as_str()
                             })
-                            .color(SUB)
+                            .color(theme::sub())
                             .size(11.5),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -126,7 +126,7 @@ fn render_assistant_body(ui: &mut Ui, body: &str) {
                     });
                     ui.add_space(2.);
                     ui.add(
-                        Label::new(RichText::new(&code).monospace().size(12.5).color(FG))
+                        Label::new(RichText::new(&code).monospace().size(12.5).color(theme::fg()))
                             .wrap()
                             .selectable(true),
                     );
@@ -177,7 +177,7 @@ fn diff_color(line: &str) -> Color32 {
     } else if line.starts_with('-') && !line.starts_with("---") {
         Color32::from_rgb(240, 120, 115)
     } else {
-        FG2
+        theme::fg2()
     }
 }
 
@@ -491,7 +491,7 @@ impl App {
         };
         let mut title_x = x;
         if self.chat.is_cloud {
-            art::glyph(&p, pos2(x + 7., title_y), '\u{e774}', 13., BLUE);
+            art::glyph(&p, pos2(x + 7., title_y), '\u{e774}', 13., theme::primary());
             title_x += 20.;
         }
 
@@ -573,7 +573,7 @@ impl App {
             if btn.clicked() {
                 clicked = Some(*action);
             }
-            art::glyph_resp(ui, r.center(), *icon, 12.5, FG2, &btn);
+            art::glyph_resp(ui, r.center(), *icon, 12.5, theme::fg2(), &btn);
         }
         match clicked {
             Some(5) => self.start_child(),
@@ -649,7 +649,7 @@ impl App {
                 pos2(title_x, title_y - 11.),
                 &title_text,
                 semi(15.),
-                FG,
+                theme::fg(),
                 title_max,
             );
             ui.interact(title_r, ui.scope_id().with("chat_title"), Sense::hover())
@@ -658,9 +658,9 @@ impl App {
 
         let (status, color) = if self.chat.is_cloud {
             match (&self.chat.reconnecting, self.chat.connected) {
-                (Some(rc), _) => (rc.clone(), AMBER),
-                (None, true) => ("Devin Cloud · live".to_string(), GREEN),
-                (None, false) => ("Devin Cloud · connecting...".to_string(), BLUE),
+                (Some(rc), _) => (rc.clone(), theme::amber()),
+                (None, true) => ("Devin Cloud · live".to_string(), theme::green()),
+                (None, false) => ("Devin Cloud · connecting...".to_string(), theme::primary()),
             }
         } else {
             let place = if let Some(remote) = &self.chat.remote {
@@ -676,11 +676,11 @@ impl App {
                 self.folder.display().to_string()
             };
             let color = if self.transport.is_none() {
-                SUB
+                theme::sub()
             } else if self.chat.connected {
-                GREEN
+                theme::green()
             } else {
-                BLUE
+                theme::primary()
             };
             (place, color)
         };
@@ -691,25 +691,25 @@ impl App {
             pos2(x + 13., status_y - 8.),
             &status,
             12.,
-            SUB,
+            theme::sub(),
             title_max + title_x - x,
         );
 
         let rule_y = area.top() + 58.;
         p.line_segment(
             [pos2(area.left(), rule_y), pos2(area.right(), rule_y)],
-            Stroke::new(1., Color32::from_white_alpha(10)),
+            Stroke::new(1., theme::tint(10)),
         );
         rule_y
     }
 
     fn plan_card(&self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 10, Color32::from_white_alpha(7));
+        p.rect_filled(r, 10, theme::tint(7));
         p.rect_stroke(
             r,
             10,
-            Stroke::new(1., Color32::from_white_alpha(16)),
+            Stroke::new(1., theme::tint(16)),
             StrokeKind::Inside,
         );
         let done = self
@@ -723,14 +723,14 @@ impl App {
             Align2::LEFT_CENTER,
             "Plan",
             semi(12.5),
-            FG2,
+            theme::fg2(),
         );
         p.text(
             pos2(r.right() - 14., r.top() + 16.),
             Align2::RIGHT_CENTER,
             format!("{done}/{}", self.chat.plan.len()),
             FontId::proportional(12.),
-            SUB,
+            theme::sub(),
         );
         let mut steps = child(
             ui,
@@ -747,12 +747,12 @@ impl App {
                     ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover());
                 let c = pos2(row_r.left() + 8., row_r.center().y);
                 match step.status.as_str() {
-                    "completed" => art::glyph(ui.painter(), c, '\u{e73e}', 10.5, GREEN),
+                    "completed" => art::glyph(ui.painter(), c, '\u{e73e}', 10.5, theme::green()),
                     "in_progress" => {
-                        ui.painter().circle_filled(c, 3.5, BLUE);
+                        ui.painter().circle_filled(c, 3.5, theme::primary());
                     }
                     _ => {
-                        ui.painter().circle_stroke(c, 3.5, Stroke::new(1.2, SUB));
+                        ui.painter().circle_stroke(c, 3.5, Stroke::new(1.2, theme::sub()));
                     }
                 }
                 text_fit(
@@ -760,7 +760,7 @@ impl App {
                     pos2(row_r.left() + 22., row_r.top() + 2.),
                     &step.content,
                     13.,
-                    if step.status == "completed" { SUB } else { FG },
+                    if step.status == "completed" { theme::sub() } else { theme::fg() },
                     row_r.width() - 26.,
                 );
             }
@@ -833,14 +833,15 @@ impl Chat {
                         ChatItem::User(body) => {
                             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                                 Frame::new()
-                                    .fill(Color32::from_gray(44))
+                                    .fill(theme::surface_alt())
+                                    .stroke(Stroke::new(1., theme::border_subtle()))
                                     .corner_radius(14)
                                     .inner_margin(Margin::symmetric(14, 10))
                                     .show(ui, |ui| {
                                         ui.set_max_width(bubble_w);
                                         ui.add(
                                             Label::new(
-                                                RichText::new(body.as_str()).size(14.).color(FG),
+                                                RichText::new(body.as_str()).size(14.).color(theme::fg()),
                                             )
                                             .wrap()
                                             .selectable(true),
@@ -857,14 +858,14 @@ impl Chat {
                             art::devin_logo(
                                 ui.painter(),
                                 pos2(head.left() + 7., head.center().y),
-                                FG,
+                                theme::fg(),
                             );
                             ui.painter().text(
                                 pos2(head.left() + 22., head.center().y),
                                 Align2::LEFT_CENTER,
                                 speaker_name,
                                 semi(13.),
-                                FG,
+                                theme::fg(),
                             );
                             ui.add_space(2.);
                             render_assistant_body(ui, body);
@@ -877,14 +878,14 @@ impl Chat {
                                 ui.painter(),
                                 pos2(row_r.left() + 10., row_r.center().y),
                                 dir,
-                                SUB,
+                                theme::sub(),
                             );
                             ui.painter().text(
                                 pos2(row_r.left() + 22., row_r.center().y),
                                 Align2::LEFT_CENTER,
                                 "Thought",
                                 FontId::proportional(12.5),
-                                FG2,
+                                theme::fg2(),
                             );
                             if !*expanded {
                                 text_fit(
@@ -892,7 +893,7 @@ impl Chat {
                                     pos2(row_r.left() + 78., row_r.top() + 6.),
                                     text.trim(),
                                     12.5,
-                                    SUB,
+                                    theme::sub(),
                                     row_r.width() - 88.,
                                 );
                             }
@@ -906,14 +907,14 @@ impl Chat {
                                     motion::OPEN,
                                 ));
                                 Frame::new()
-                                    .fill(Color32::from_white_alpha(5))
+                                    .fill(theme::tint(5))
                                     .corner_radius(8)
                                     .inner_margin(Margin::symmetric(12, 10))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.add(
                                             Label::new(
-                                                RichText::new(text.as_str()).size(13.).color(SUB),
+                                                RichText::new(text.as_str()).size(13.).color(theme::sub()),
                                             )
                                             .wrap()
                                             .selectable(true),
@@ -925,9 +926,9 @@ impl Chat {
                         ChatItem::Tool(tc) => {
                             let (row_r, resp) = hover_row(ui, 30.);
                             let dot = match tc.status.as_str() {
-                                "completed" => GREEN,
-                                "failed" => RED,
-                                _ => AMBER,
+                                "completed" => theme::green(),
+                                "failed" => theme::red(),
+                                _ => theme::amber(),
                             };
                             ui.painter().circle_filled(
                                 pos2(row_r.left() + 10., row_r.center().y),
@@ -941,7 +942,7 @@ impl Chat {
                                 pos2(row_r.left() + 22., row_r.top() + 7.),
                                 &tc.title,
                                 13.,
-                                FG,
+                                theme::fg(),
                                 row_r.width() - kind_w - 56.,
                             );
                             ui.painter().text(
@@ -949,14 +950,14 @@ impl Chat {
                                 Align2::RIGHT_CENTER,
                                 &kind,
                                 FontId::proportional(11.5),
-                                SUB,
+                                theme::sub(),
                             );
                             let dir = chevron_dir(ui, &resp, tc.expanded);
                             art::chevron(
                                 ui.painter(),
                                 pos2(row_r.right() - 12., row_r.center().y),
                                 dir,
-                                SUB,
+                                theme::sub(),
                             );
                             if resp.clicked() {
                                 tc.expanded = !tc.expanded;
@@ -969,19 +970,19 @@ impl Chat {
                                 ));
                                 Frame::new()
                                     .fill(Color32::from_black_alpha(110))
-                                    .stroke(Stroke::new(1., Color32::from_white_alpha(12)))
+                                    .stroke(Stroke::new(1., theme::tint(12)))
                                     .corner_radius(8)
                                     .inner_margin(Margin::symmetric(12, 10))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         if !tc.input.is_empty() {
-                                            ui.label(RichText::new("Input").size(11.5).color(SUB));
+                                            ui.label(RichText::new("Input").size(11.5).color(theme::sub()));
                                             ui.add(
                                                 Label::new(
                                                     RichText::new(&tc.input)
                                                         .monospace()
                                                         .size(12.)
-                                                        .color(FG),
+                                                        .color(theme::fg()),
                                                 )
                                                 .wrap()
                                                 .selectable(true),
@@ -989,7 +990,7 @@ impl Chat {
                                         }
                                         if !tc.output.is_empty() {
                                             ui.add_space(4.);
-                                            ui.label(RichText::new("Output").size(11.5).color(SUB));
+                                            ui.label(RichText::new("Output").size(11.5).color(theme::sub()));
                                             for line in tc.output.lines().take(120) {
                                                 ui.label(
                                                     RichText::new(line)
@@ -1047,7 +1048,7 @@ impl Chat {
                             } else {
                                 format!("{speaker_name} is working...")
                             })
-                            .color(SUB),
+                            .color(theme::sub()),
                         );
                     });
                 }
@@ -1060,11 +1061,11 @@ impl App {
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
         if self.view == View::Editor {
             ui.painter()
-                .rect_filled(c, 10, Color32::from_rgb(28, 28, 30));
+                .rect_filled(c, 10, theme::surface());
             ui.painter().rect_stroke(
                 c,
                 10,
-                Stroke::new(1., Color32::from_white_alpha(20)),
+                Stroke::new(1., theme::border()),
                 StrokeKind::Inside,
             );
         } else {
@@ -1077,7 +1078,7 @@ impl App {
                 Align2::CENTER_CENTER,
                 "This session is disconnected",
                 FontId::proportional(13.5),
-                SUB,
+                theme::sub(),
             );
             let back_r =
                 Rect::from_center_size(pos2(c.center().x - 62., c.top() + 70.), vec2(112., 30.));
@@ -1140,9 +1141,9 @@ impl App {
                     .desired_rows(2)
                     .frame(Frame::NONE)
                     .font(FontId::proportional(14.5))
-                    .text_color(FG)
+                    .text_color(theme::fg())
                     .hint_text(
-                        RichText::new("Ask Devin a follow-up").color(Color32::from_gray(200)),
+                        RichText::new("Ask Devin a follow-up").color(theme::sub()),
                     ),
             );
             if self.focus_prompt {
@@ -1157,11 +1158,11 @@ impl App {
         let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
         let add = hit(ui, add_r, "chat_add").on_hover_text("Add context");
         self.add_menu(&add);
-        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., FG2, &add);
+        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., theme::fg2(), &add);
 
         let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
         let slash = hit(ui, slash_r, "chat_slash").on_hover_text("Commands and skills");
-        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., FG2, &slash);
+        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., theme::fg2(), &slash);
         self.slash_menu(&slash);
 
         let modes = if self.chat.is_aicore && self.chat.config_modes.is_empty() {
@@ -1460,7 +1461,7 @@ impl App {
                     Align2::LEFT_CENTER,
                     &label,
                     FontId::proportional(11.5),
-                    SUB,
+                    theme::sub(),
                 );
                 ui.interact(usage_r, ui.scope_id().with("chat_usage"), Sense::hover())
                     .on_hover_text(format!(
@@ -1487,7 +1488,7 @@ impl App {
             ui.label(
                 RichText::new(format!("{} needs permission", self.chat.agent_name()))
                     .font(semi(16.))
-                    .color(FG),
+                    .color(theme::fg()),
             );
             ui.label(
                 RichText::new(if self.chat.is_cloud {
@@ -1496,13 +1497,13 @@ impl App {
                     self.folder.display().to_string()
                 })
                 .size(12.)
-                .color(SUB),
+                .color(theme::sub()),
             );
             ui.add_space(8.);
             ui.label(
                 RichText::new(tool["title"].as_str().unwrap_or("Tool request"))
                     .size(13.5)
-                    .color(FG),
+                    .color(theme::fg()),
             );
             if !tool["rawInput"].is_null() {
                 ui.add_space(6.);
@@ -1517,7 +1518,7 @@ impl App {
                                 RichText::new(format!("{:#}", tool["rawInput"]))
                                     .monospace()
                                     .size(12.)
-                                    .color(FG2),
+                                    .color(theme::fg2()),
                             );
                         });
                     });
@@ -1532,8 +1533,8 @@ impl App {
                             continue;
                         };
                         let button = if i == 0 {
-                            Button::new(RichText::new(name).color(Color32::from_gray(25)))
-                                .fill(Color32::from_gray(214))
+                            Button::new(RichText::new(name).color(theme::on_primary()))
+                                .fill(theme::primary())
                         } else {
                             Button::new(name)
                         };
@@ -1654,7 +1655,7 @@ impl App {
                 Align2::LEFT_CENTER,
                 "Connecting the session for your call...",
                 FontId::proportional(13.),
-                FG2,
+                theme::fg2(),
             );
             return;
         };
@@ -1678,14 +1679,14 @@ impl App {
             call.set_muted(!muted);
         }
         if muted {
-            p.circle_filled(mute_r.center(), 14., Color32::from_white_alpha(16));
+            p.circle_filled(mute_r.center(), 14., theme::tint(16));
         }
         art::glyph_resp(
             ui,
             mute_r.center(),
             if muted { '\u{ec54}' } else { '\u{e720}' },
             13.,
-            if muted { RED } else { FG },
+            if muted { theme::red() } else { theme::fg() },
             &mute_btn,
         );
 
@@ -1701,14 +1702,14 @@ impl App {
             voice::Call::toggle(&call.deafened);
         }
         if deafened {
-            p.circle_filled(deaf_r.center(), 14., Color32::from_white_alpha(16));
+            p.circle_filled(deaf_r.center(), 14., theme::tint(16));
         }
         art::glyph_resp(
             ui,
             deaf_r.center(),
             if deafened { '\u{e74f}' } else { '\u{e767}' },
             13.,
-            if deafened { RED } else { FG },
+            if deafened { theme::red() } else { theme::fg() },
             &deaf_btn,
         );
 
@@ -1729,14 +1730,14 @@ impl App {
         p.circle_filled(
             pos2(status_x + 3., y - 7.),
             3.,
-            if listening { BLUE } else { SUB },
+            if listening { theme::primary() } else { theme::sub() },
         );
         p.text(
             pos2(status_x + 12., y - 7.),
             Align2::LEFT_CENTER,
             &label,
             semi(12.5),
-            FG,
+            theme::fg(),
         );
         let where_ = if call.kind == voice::CallKind::Cloud {
             "Devin Cloud"
@@ -1753,7 +1754,7 @@ impl App {
             Align2::LEFT_CENTER,
             sub,
             FontId::proportional(11.5),
-            SUB,
+            theme::sub(),
         );
 
         // Live waveform from the mic level history, or a ringing pulse while connecting.
@@ -1770,7 +1771,7 @@ impl App {
                 bar,
                 1.5,
                 if listening {
-                    BLUE
+                    theme::primary()
                 } else {
                     Color32::from_gray(110)
                 },
@@ -1785,7 +1786,7 @@ impl App {
                 pos2(caption_x, y - 8.),
                 &call.caption,
                 12.5,
-                FG2,
+                theme::fg2(),
                 caption_w,
             );
         }

@@ -22,6 +22,10 @@ npx -y pnpm@12.26.0 run compile
 Pop-Location
 
 Push-Location $SourceDir
+$watermark = Join-Path $PSScriptRoot '..\assets\rscode-devin-ai\letterpress.svg'
+if (Test-Path $watermark) {
+    Copy-Item -Force $watermark (Join-Path $SourceDir 'native\crates\app\src\workbench\letterpress.svg')
+}
 bun port/tools/build/build-exthost
 Push-Location native
 cargo gc build --release -p app

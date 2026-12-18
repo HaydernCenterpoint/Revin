@@ -18,7 +18,7 @@ const TABS: [ToolsTab; 4] = [
 
 fn section_label(ui: &mut Ui, label: &str) {
     ui.add_space(4.);
-    ui.label(RichText::new(label).font(semi(12.5)).color(FG2));
+    ui.label(RichText::new(label).font(semi(12.5)).color(theme::fg2()));
     ui.add_space(2.);
 }
 
@@ -31,8 +31,8 @@ fn key_values(ui: &mut Ui, salt: &str, rows: &[(&str, String)]) {
                 if value.trim().is_empty() {
                     continue;
                 }
-                ui.label(RichText::new(*key).size(12.5).color(SUB));
-                ui.add(Label::new(RichText::new(value).size(13.).color(FG)).wrap());
+                ui.label(RichText::new(*key).size(12.5).color(theme::sub()));
+                ui.add(Label::new(RichText::new(value).size(13.).color(theme::fg())).wrap());
                 ui.end_row();
             }
         });
@@ -49,7 +49,7 @@ impl App {
             Align2::LEFT_CENTER,
             "Tools",
             semi(20.),
-            FG,
+            theme::fg(),
         );
 
         let labels: Vec<String> = TABS
@@ -83,7 +83,7 @@ impl App {
             self.cloud.refresh(self.ctx.clone());
             self.auth = agent::Auth::check(self.ctx.clone(), false);
         }
-        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12.5, FG2, &refresh);
+        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12.5, theme::fg2(), &refresh);
 
         // Switching tabs fades the new tab's content up into place.
         let tab_index = TABS.iter().position(|t| *t == self.tools_tab).unwrap_or(0);
@@ -101,7 +101,7 @@ impl App {
 
     fn tools_mcp(&mut self, ui: &mut Ui) {
         if !self.hub.ready && !self.hub.last_error.is_empty() {
-            ui.label(RichText::new(&self.hub.last_error).color(RED));
+            ui.label(RichText::new(&self.hub.last_error).color(theme::red()));
         }
         if self.hub.mcp_servers.is_empty() {
             ui.label(
@@ -110,7 +110,7 @@ impl App {
                 } else {
                     "No MCP servers configured"
                 })
-                .color(SUB),
+                .color(theme::sub()),
             );
             return;
         }
@@ -125,15 +125,15 @@ impl App {
                             Color32::from_gray(110)
                         } else {
                             match s.status.as_str() {
-                                "connected" => GREEN,
-                                "connecting" => AMBER,
-                                "error" => RED,
-                                _ => SUB,
+                                "connected" => theme::green(),
+                                "connecting" => theme::amber(),
+                                "error" => theme::red(),
+                                _ => theme::sub(),
                             }
                         };
                         let (dot, _) = ui.allocate_exact_size(vec2(10., 18.), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 4., color);
-                        ui.label(RichText::new(&s.id).font(semi(14.)).color(FG));
+                        ui.label(RichText::new(&s.id).font(semi(14.)).color(theme::fg()));
                         ui.label(
                             RichText::new(format!(
                                 "{} · {}",
@@ -141,7 +141,7 @@ impl App {
                                 if s.disabled { "disabled" } else { s.status.as_str() }
                             ))
                             .size(12.)
-                            .color(SUB),
+                            .color(theme::sub()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button(if s.disabled { "Enable" } else { "Disable" }).clicked() {
@@ -153,7 +153,7 @@ impl App {
                         });
                     });
                     if !s.source_path.is_empty() {
-                        ui.label(RichText::new(&s.source_path).size(12.).color(SUB));
+                        ui.label(RichText::new(&s.source_path).size(12.).color(theme::sub()));
                     }
                     if !s.error.is_empty() {
                         ui.add(
@@ -197,7 +197,7 @@ impl App {
             ));
         }
         ui.add_space(4.);
-        ui.label(RichText::new(info).size(12.).color(SUB));
+        ui.label(RichText::new(info).size(12.).color(theme::sub()));
         ui.add_space(6.);
 
         let q = self.model_filter.to_lowercase();
@@ -247,17 +247,17 @@ impl App {
                 }
                 let (r, resp) = hover_row(ui, 38.);
                 if self.prefs.model == m.id {
-                    art::glyph(ui.painter(), pos2(r.left() + 12., r.center().y), '\u{e73e}', 11., BLUE);
+                    art::glyph(ui.painter(), pos2(r.left() + 12., r.center().y), '\u{e73e}', 11., theme::primary());
                 }
                 let pricing_w = (r.width() * 0.45).min(320.);
-                text_fit(ui, pos2(r.left() + 28., r.top() + 3.), &m.name, 13.5, FG, r.width() - pricing_w - 40.);
-                text_fit(ui, pos2(r.left() + 28., r.top() + 21.), &m.family, 11.5, SUB, r.width() - pricing_w - 40.);
+                text_fit(ui, pos2(r.left() + 28., r.top() + 3.), &m.name, 13.5, theme::fg(), r.width() - pricing_w - 40.);
+                text_fit(ui, pos2(r.left() + 28., r.top() + 21.), &m.family, 11.5, theme::sub(), r.width() - pricing_w - 40.);
                 text_fit(
                     ui,
                     pos2(r.right() - pricing_w - 8., r.top() + 12.),
                     &m.pricing,
                     11.5,
-                    SUB,
+                    theme::sub(),
                     pricing_w,
                 );
                 if resp.on_hover_text(&m.id).clicked() {
@@ -265,7 +265,7 @@ impl App {
                 }
                 shown += 1;
                 if shown >= 200 {
-                    ui.label(RichText::new("Showing the first 200 matches. Search to narrow the list.").color(SUB));
+                    ui.label(RichText::new("Showing the first 200 matches. Search to narrow the list.").color(theme::sub()));
                     break;
                 }
             }
@@ -303,13 +303,13 @@ impl App {
                         continue;
                     }
                     let (row_r, resp) = hover_row(ui, 38.);
-                    text_fit(ui, row_r.min + vec2(10., 3.), &r.name, 13.5, FG, row_r.width() - 20.);
+                    text_fit(ui, row_r.min + vec2(10., 3.), &r.name, 13.5, theme::fg(), row_r.width() - 20.);
                     text_fit(
                         ui,
                         row_r.min + vec2(10., 21.),
                         &format!("{} · {} · {}", r.provider, r.scope, r.trigger),
                         11.5,
-                        SUB,
+                        theme::sub(),
                         row_r.width() - 20.,
                     );
                     if resp.on_hover_text(&r.path).clicked() && !r.path.is_empty() {
@@ -327,10 +327,10 @@ impl App {
                         ui.painter().circle_filled(
                             dot.center(),
                             3.5,
-                            if p.active { GREEN } else { Color32::from_gray(110) },
+                            if p.active { theme::green() } else { Color32::from_gray(110) },
                         );
-                        ui.label(RichText::new(&p.name).size(13.5).color(FG));
-                        ui.label(RichText::new(format!("v{} · {}", p.version, p.state)).size(12.).color(SUB));
+                        ui.label(RichText::new(&p.name).size(13.5).color(theme::fg()));
+                        ui.label(RichText::new(format!("v{} · {}", p.version, p.state)).size(12.).color(theme::sub()));
                     });
                 }
             });
@@ -352,7 +352,7 @@ impl App {
                         row_r.min + vec2(10., 3.),
                         &format!("/{}", s.name),
                         13.5,
-                        BLUE,
+                        theme::primary(),
                         row_r.width() - 80.,
                     );
                     ui.painter().text(
@@ -360,15 +360,15 @@ impl App {
                         Align2::RIGHT_CENTER,
                         &s.scope,
                         FontId::proportional(11.),
-                        SUB,
+                        theme::sub(),
                     );
-                    text_fit(ui, row_r.min + vec2(10., 21.), &s.description, 11.5, SUB, row_r.width() - 20.);
+                    text_fit(ui, row_r.min + vec2(10., 21.), &s.description, 11.5, theme::sub(), row_r.width() - 20.);
                     if resp.on_hover_text(&s.description).clicked() && !s.path.is_empty() {
                         open_path = Some(PathBuf::from(&s.path));
                     }
                     shown += 1;
                     if shown >= 150 {
-                        ui.label(RichText::new("Showing the first 150 skills. Search to narrow the list.").color(SUB));
+                        ui.label(RichText::new("Showing the first 150 skills. Search to narrow the list.").color(theme::sub()));
                         break;
                     }
                 }
@@ -387,10 +387,10 @@ impl App {
                 if self.cloud.loading && !self.cloud.snap.connected {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Syncing with Devin Cloud...").color(SUB));
+                        ui.label(RichText::new("Syncing with Devin Cloud...").color(theme::sub()));
                     });
                 } else if !self.cloud.snap.connected && !self.cloud.snap.error.is_empty() {
-                    ui.label(RichText::new(&self.cloud.snap.error).color(RED));
+                    ui.label(RichText::new(&self.cloud.snap.error).color(theme::red()));
                 } else {
                     let b = &self.cloud.snap.billing;
                     let percent = |v: Option<i64>| v.map(|v| format!("{v}% left")).unwrap_or_default();
@@ -463,17 +463,17 @@ impl App {
                     agent::Auth::Checking(_) => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(RichText::new("Checking your Devin sign-in...").color(SUB));
+                            ui.label(RichText::new("Checking your Devin sign-in...").color(theme::sub()));
                         });
                     }
                     agent::Auth::Offline => {
-                        ui.label(RichText::new("You're not signed in to Devin.").color(SUB));
+                        ui.label(RichText::new("You're not signed in to Devin.").color(theme::sub()));
                         if ui.button("Sign in with Devin").clicked() {
                             self.login();
                         }
                     }
                     agent::Auth::Failed(err) => {
-                        ui.label(RichText::new(err).color(RED));
+                        ui.label(RichText::new(err).color(theme::red()));
                         if ui.button("Retry sign-in").clicked() {
                             self.login();
                         }

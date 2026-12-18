@@ -103,17 +103,17 @@ fn head(text: &str) -> String {
 
 fn menu_item(ui: &mut Ui, icon: char, label: &str, has_sub: bool) -> Response {
     let (r, resp) = hover_row(ui, 30.);
-    let color = if resp.hovered() { FG } else { FG2 };
+    let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
     art::glyph_resp(ui, pos2(r.left() + 16., r.center().y), icon, 13., color, &resp);
     ui.painter().text(
         pos2(r.left() + 34., r.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.5),
-        FG,
+        theme::fg(),
     );
     if has_sub {
-        art::chevron(ui.painter(), pos2(r.right() - 12., r.center().y), vec2(1., 0.), SUB);
+        art::chevron(ui.painter(), pos2(r.right() - 12., r.center().y), vec2(1., 0.), theme::sub());
     }
     resp
 }
@@ -164,7 +164,7 @@ impl App {
             let git_btn = menu_item(ui, '\u{f8f0}', "Git", true);
             SubMenu::new().show(ui, &git_btn, |ui| {
                 if !self.git.info.is_repo {
-                    ui.label(RichText::new("Not a Git repository").color(SUB));
+                    ui.label(RichText::new("Not a Git repository").color(theme::sub()));
                     return;
                 }
                 if ui.button("Working changes").clicked() {
@@ -189,7 +189,7 @@ impl App {
             let mcp_btn = menu_item(ui, '\u{e90f}', "MCP servers", true);
             SubMenu::new().show(ui, &mcp_btn, |ui| {
                 if self.hub.mcp_servers.is_empty() {
-                    ui.label(RichText::new("No MCP servers").color(SUB));
+                    ui.label(RichText::new("No MCP servers").color(theme::sub()));
                 }
                 for server in &self.hub.mcp_servers {
                     if ui.button(&server.id).on_hover_text(&server.status).clicked() {
@@ -204,7 +204,7 @@ impl App {
             let skills_btn = menu_item(ui, '\u{e8b7}', "Skills", true);
             SubMenu::new().show(ui, &skills_btn, |ui| {
                 if self.hub.skills.is_empty() {
-                    ui.label(RichText::new("No skills found").color(SUB));
+                    ui.label(RichText::new("No skills found").color(theme::sub()));
                 }
                 ScrollArea::vertical().max_height(320.).show(ui, |ui| {
                     for skill in &self.hub.skills {
@@ -227,7 +227,7 @@ impl App {
                     .take(20)
                     .collect();
                 if earlier.is_empty() {
-                    ui.label(RichText::new("No conversations yet").color(SUB));
+                    ui.label(RichText::new("No conversations yet").color(theme::sub()));
                 }
                 ScrollArea::vertical().max_height(320.).show(ui, |ui| {
                     for entry in earlier {
@@ -264,7 +264,7 @@ impl App {
         .request_focus();
         let matches = self.context.matching(list);
         if matches.is_empty() {
-            ui.label(RichText::new("No matches").color(SUB));
+            ui.label(RichText::new("No matches").color(theme::sub()));
         }
         let mut picked = None;
         ScrollArea::vertical()

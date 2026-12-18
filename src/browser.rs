@@ -181,7 +181,7 @@ impl Browser {
             if self.view.is_some() && ui.button("Close page").clicked() { *self = Self::default(); }
         });
         if !self.error.is_empty() {
-            ui.colored_label(AMBER, &self.error);
+            ui.colored_label(theme::amber(), &self.error);
         }
         let r = ui.available_rect_before_wrap();
         let scale = ui.ctx().pixels_per_point();

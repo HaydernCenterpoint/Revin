@@ -209,7 +209,7 @@ impl App {
                     ui.small("Created beside the remote project directory.");
                 }
             }
-            if !state.error.is_empty() { ui.colored_label(AMBER,&state.error); }
+            if !state.error.is_empty() { ui.colored_label(theme::amber(),&state.error); }
             ui.horizontal(|ui| {
                 if ui.button(if create { "Create and open" } else { "Connect" }).clicked() {
                     state.error.clear();

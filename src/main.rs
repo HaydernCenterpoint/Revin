@@ -31,6 +31,7 @@ mod slash_menu;
 mod snapicon;
 mod snapicons_data;
 mod store;
+mod theme;
 mod tools_view;
 mod voice;
 mod workspaces;
@@ -41,15 +42,6 @@ use eframe::egui::*;
 use std::{env, fs, path::PathBuf};
 use store::{Prefs, Session};
 
-const FG: Color32 = Color32::from_gray(236);
-const FG2: Color32 = Color32::from_gray(205);
-const SUB: Color32 = Color32::from_gray(148);
-const BLUE: Color32 = Color32::from_rgb(88, 150, 255);
-const PURPLE: Color32 = Color32::from_rgb(166, 120, 245);
-const GREEN: Color32 = Color32::from_rgb(63, 185, 80);
-const RED: Color32 = Color32::from_rgb(240, 90, 80);
-const AMBER: Color32 = Color32::from_rgb(230, 180, 70);
-const CHROME: Color32 = Color32::from_gray(25);
 const TOP_BAR: f32 = 44.;
 const SIDEBAR_W: f32 = 214.;
 
@@ -108,7 +100,7 @@ fn text_fit_font(ui: &Ui, pos: Pos2, s: &str, font: FontId, color: Color32, max_
     painted
 }
 fn text_width(ui: &Ui, s: &str, font: FontId) -> f32 {
-    ui.painter().layout_no_wrap(s.to_owned(), font, FG).size().x
+    ui.painter().layout_no_wrap(s.to_owned(), font, theme::fg()).size().x
 }
 /// Invisible click target with the fading hover highlight used by every icon button.
 fn hit(ui: &mut Ui, r: Rect, salt: &str) -> Response {
@@ -118,11 +110,11 @@ fn hit(ui: &mut Ui, r: Rect, salt: &str) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 fn pill(ui: &Ui, r: Rect) {
-    ui.painter().rect_filled(r, 8, Color32::from_gray(36));
+    ui.painter().rect_filled(r, 8, theme::surface());
     ui.painter().rect_stroke(
         r,
         8,
-        Stroke::new(1., Color32::from_white_alpha(10)),
+        Stroke::new(1., theme::border_subtle()),
         StrokeKind::Inside,
     );
 }
@@ -136,8 +128,8 @@ fn hover_row(ui: &mut Ui, height: f32) -> (Rect, Response) {
 /// Translucent card with a hairline border, used on the chat and tools screens.
 fn card_frame() -> Frame {
     Frame::new()
-        .fill(Color32::from_white_alpha(7))
-        .stroke(Stroke::new(1., Color32::from_white_alpha(16)))
+        .fill(theme::tint(7))
+        .stroke(Stroke::new(1., theme::tint(16)))
         .corner_radius(10)
         .inner_margin(Margin::symmetric(14, 12))
 }
@@ -149,7 +141,7 @@ fn search_field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Respons
         pos2(r.left() + 15., r.center().y),
         '\u{e721}',
         11.5,
-        SUB,
+        theme::sub(),
     );
     ui.place(
         Rect::from_min_max(
@@ -159,7 +151,7 @@ fn search_field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Respons
         TextEdit::singleline(value)
             .frame(Frame::NONE)
             .font(FontId::proportional(13.))
-            .hint_text(RichText::new(hint).color(SUB)),
+            .hint_text(RichText::new(hint).color(theme::sub())),
     )
 }
 /// Pill-shaped segmented control whose highlight slides to the active tab; returns the index that was clicked.
@@ -207,7 +199,7 @@ fn segmented(
             Align2::CENTER_CENTER,
             label,
             font.clone(),
-            if i == active { FG } else { FG2 },
+            if i == active { theme::fg() } else { theme::fg2() },
         );
         if resp.clicked() {
             clicked = Some(i);
@@ -225,7 +217,7 @@ fn label_button(ui: &mut Ui, r: Rect, label: &str, salt: &str) -> Response {
     let resp = hit(ui, r, salt);
     let t = motion::appear(ui.ctx(), ui.scope_id().with((salt, label)), motion::OPEN);
     let pos = pos2(r.left() + 7., r.center().y - 9. + (1. - t) * 5.);
-    text_fit(ui, pos, label, 13.5, FG2.gamma_multiply(t), r.width() - 12.);
+    text_fit(ui, pos, label, 13.5, theme::fg2().gamma_multiply(t), r.width() - 12.);
     resp
 }
 /// "1,204".
@@ -270,14 +262,14 @@ fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
         .animate_bool_with_time(res.id.with("active"), active, 0.15);
     let alpha = (selected * 18.).max(motion::hover(ui.ctx(), &res) * 11.);
     ui.painter()
-        .rect_filled(r, 7, Color32::from_white_alpha(alpha as u8));
+        .rect_filled(r, 7, theme::tint(alpha as u8));
     ui.painter().circle_filled(
         r.min + vec2(14., pad + 9.5),
         2.,
-        if active { FG } else { Color32::from_gray(100) },
+        if active { theme::fg() } else { Color32::from_gray(100) },
     );
     let max_w = r.width() - 34.;
-    text_fit(ui, r.min + vec2(26., pad), &e.title, 13.5, FG, max_w);
+    text_fit(ui, r.min + vec2(26., pad), &e.title, 13.5, theme::fg(), max_w);
     let sub = if e.cloud {
         format!("{} ·", e.when)
     } else {
@@ -288,7 +280,7 @@ fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
         r.min + vec2(26., pad + 19.),
         &sub,
         12.,
-        SUB,
+        theme::sub(),
         max_w - 18.,
     );
     if e.cloud {
@@ -297,7 +289,7 @@ fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
             pos2(sub_r.right() + 9., sub_r.center().y + 0.5),
             '\u{e774}',
             11.,
-            SUB,
+            theme::sub(),
         );
     }
     res.on_hover_text(format!("{}\n{}", e.title, e.hint))
@@ -379,6 +371,14 @@ impl App {
         }
     }
 
+    pub fn set_theme(&mut self, id: theme::ThemeId) {
+        self.prefs.theme = id;
+        self.save_prefs();
+        theme::apply_visuals(&self.ctx, id);
+        self.art.sync_theme(&self.ctx, id);
+        self.ide.sync_theme(id);
+    }
+
     pub fn open_tools(&mut self, tab: tools_view::ToolsTab) {
         self.tools_tab = tab;
         self.goto_view(View::Tools);
@@ -404,7 +404,7 @@ impl App {
                 self.notice = hint.into();
             }
         }
-        art::glyph_resp(ui, mic_r.center(), '\u{e720}', 13., FG2, &mic);
+        art::glyph_resp(ui, mic_r.center(), '\u{e720}', 13., theme::fg2(), &mic);
         let in_call = self.call.is_some() || self.want_call;
         if in_call {
             p.rect_filled(wave_r, 6, Color32::from_rgb(38, 60, 104));
@@ -427,7 +427,7 @@ impl App {
             wave_r.center(),
             snapicon::Icon::Waveform,
             13.5,
-            if in_call { BLUE } else { FG2 },
+            if in_call { theme::primary() } else { theme::fg2() },
             &wave,
         );
         mic_r.left()
@@ -948,12 +948,12 @@ impl App {
             let (fill, ink) = if i == 2 {
                 (
                     Color32::from_rgb(196, 43, 28).gamma_multiply(t),
-                    FG2.lerp_to_gamma(Color32::WHITE, t),
+                    theme::fg2().lerp_to_gamma(Color32::WHITE, t),
                 )
             } else {
                 (
-                    Color32::from_white_alpha((t * 18.) as u8),
-                    FG2.lerp_to_gamma(FG, t),
+                    theme::tint((t * 18.) as u8),
+                    theme::fg2().lerp_to_gamma(theme::fg(), t),
                 )
             };
             p.rect_filled(r, 0, fill);
@@ -970,10 +970,10 @@ impl App {
         // Sidebar toggle with the views menu chevron.
         let in_ide = self.view == View::Editor;
         if in_ide {
-            p.rect_filled(bar, 0, Color32::from_rgb(20, 20, 20));
+            p.rect_filled(bar, 0, theme::chrome());
             p.line_segment(
                 [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
-                Stroke::new(1., Color32::from_white_alpha(12)),
+                Stroke::new(1., theme::border_subtle()),
             );
         }
         let sb = rect(
@@ -999,13 +999,13 @@ impl App {
             panel_r.center() + vec2(if in_ide { 0. } else { 2. }, 0.),
             snapicon::Icon::PanelLeft,
             13.5,
-            FG2,
+            theme::fg2(),
             &panel,
         );
         if !in_ide {
             let views_r = rect(sb.min + vec2(30., 0.), 24., 28.);
             let views = hit(ui, views_r, "tb_views").on_hover_text("Views");
-            art::chevron(&p, views_r.center() + vec2(-2., 0.), vec2(0., 1.), FG2);
+            art::chevron(&p, views_r.center() + vec2(-2., 0.), vec2(0., 1.), theme::fg2());
             self.app_menu(&views);
         }
 
@@ -1025,7 +1025,7 @@ impl App {
             &p,
             back_r.center(),
             vec2(-1., 0.),
-            if back_ok { FG2 } else { SUB },
+            if back_ok { theme::fg2() } else { theme::sub() },
         );
         let fwd_r = rect(nav.min + vec2(26., 0.), 26., 28.);
         if hit(ui, fwd_r, "tb_fwd").clicked() && fwd_ok {
@@ -1036,7 +1036,7 @@ impl App {
             &p,
             fwd_r.center(),
             vec2(1., 0.),
-            if fwd_ok { FG2 } else { Color32::from_gray(90) },
+            if fwd_ok { theme::fg2() } else { theme::sub().gamma_multiply(0.55) },
         );
 
         // Mode switcher matching Devin Desktop: Agents <-> IDE (RSCode + Devin AI).
@@ -1055,13 +1055,13 @@ impl App {
             Align2::LEFT_CENTER,
             mode_label,
             semi(13.),
-            if in_ide || mode_btn.hovered() { FG } else { FG2 },
+            if in_ide || mode_btn.hovered() { theme::fg() } else { theme::fg2() },
         );
         art::chevron(
             &p,
             pos2(mode_r.right() - 12., y),
             vec2(0., 1.),
-            if in_ide || mode_btn.hovered() { FG } else { SUB },
+            if in_ide || mode_btn.hovered() { theme::fg() } else { theme::sub() },
         );
         let mut mode_pick = None;
         motion::menu(&mode_btn, 226., |ui| {
@@ -1071,14 +1071,14 @@ impl App {
             ] {
                 let (r, resp) = hover_row(ui, 32.);
                 if active {
-                    ui.painter().rect_filled(r, 7, Color32::from_white_alpha(14));
+                    ui.painter().rect_filled(r, 7, theme::tint(14));
                 }
                 snapicon::paint_resp(
                     ui,
                     pos2(r.left() + 16., r.center().y),
                     icon,
                     13.5,
-                    if active || resp.hovered() { FG } else { FG2 },
+                    if active || resp.hovered() { theme::fg() } else { theme::fg2() },
                     &resp,
                 );
                 ui.painter().text(
@@ -1086,10 +1086,10 @@ impl App {
                     Align2::LEFT_CENTER,
                     label,
                     if active { semi(13.5) } else { FontId::proportional(13.5) },
-                    FG,
+                    theme::fg(),
                 );
                 if active {
-                    art::glyph(ui.painter(), pos2(r.right() - 14., r.center().y), '', 12., FG);
+                    art::glyph(ui.painter(), pos2(r.right() - 14., r.center().y), '', 12., theme::fg());
                 }
                 if resp.clicked() {
                     mode_pick = Some(idx);
@@ -1110,7 +1110,7 @@ impl App {
                     pos2(r.left() + 16., r.center().y),
                     icon,
                     13.,
-                    if resp.hovered() { FG } else { FG2 },
+                    if resp.hovered() { theme::fg() } else { theme::fg2() },
                     &resp,
                 );
                 ui.painter().text(
@@ -1118,7 +1118,7 @@ impl App {
                     Align2::LEFT_CENTER,
                     label,
                     FontId::proportional(13.),
-                    FG2,
+                    theme::fg2(),
                 );
                 if resp.clicked() {
                     mode_pick = Some(idx);
@@ -1155,7 +1155,7 @@ impl App {
                 .clamp(search_min_left + search_w * 0.5, search_max_right - search_w * 0.5);
             let search = Rect::from_center_size(pos2(search_cx, y), vec2(search_w, 28.));
             pill(ui, search);
-            art::glyph(&p, pos2(search.left() + 16., y), '\u{e721}', 12., SUB);
+            art::glyph(&p, pos2(search.left() + 16., y), '\u{e721}', 12., theme::sub());
             let search_resp = ui.place(
                 Rect::from_min_max(
                     pos2(search.left() + 30., y - 10.),
@@ -1164,7 +1164,7 @@ impl App {
                 TextEdit::singleline(&mut self.search)
                     .frame(Frame::NONE)
                     .font(FontId::proportional(13.))
-                    .hint_text(RichText::new("Search sessions").color(SUB)),
+                    .hint_text(RichText::new("Search sessions").color(theme::sub())),
             );
             if std::mem::take(&mut self.focus_search) {
                 search_resp.request_focus();
@@ -1189,7 +1189,7 @@ impl App {
                 self.git.refresh(self.ctx.clone(), &self.folder);
                 self.refresh_github();
             }
-            art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12., FG2, &refresh);
+            art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 12., theme::fg2(), &refresh);
 
             // Share, new session, split editor.
             let actions = rect(pos2(bar.right() - caption_w - 100., y - 14.), 92., 28.);
@@ -1199,14 +1199,14 @@ impl App {
             if share.clicked() {
                 self.share_session();
             }
-            art::glyph_resp(ui, share_r.center(), '\u{e72d}', 12.5, FG2, &share);
+            art::glyph_resp(ui, share_r.center(), '\u{e72d}', 12.5, theme::fg2(), &share);
             let new_r = Rect::from_center_size(pos2(actions.left() + 46., y), vec2(26., 24.));
             let new_btn = hit(ui, new_r, "tb_new").on_hover_text("New session");
             if new_btn.clicked() {
                 self.open_new();
                 self.goto_view(View::Sessions);
             }
-            art::glyph_resp(ui, new_r.center(), '\u{e710}', 12., FG2, &new_btn);
+            art::glyph_resp(ui, new_r.center(), '\u{e710}', 12., theme::fg2(), &new_btn);
             let split_r = Rect::from_center_size(pos2(actions.left() + 76., y), vec2(26., 24.));
             let split = hit(ui, split_r, "tb_split").on_hover_text("Split editor");
             if split.clicked() {
@@ -1217,27 +1217,27 @@ impl App {
                 };
                 self.goto_view(next);
             }
-            art::glyph_resp(ui, split_r.center(), '\u{e8c8}', 12.5, FG2, &split);
+            art::glyph_resp(ui, split_r.center(), '\u{e8c8}', 12.5, theme::fg2(), &split);
         }
     }
 
     fn navigation(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 0, CHROME);
+        p.rect_filled(r, 0, theme::chrome());
         let head_y = r.top() + 20.;
         p.text(
             pos2(r.left() + 16., head_y),
             Align2::LEFT_CENTER,
             "Sessions",
             semi(15.),
-            FG,
+            theme::fg(),
         );
 
         let more_r = Rect::from_center_size(pos2(r.right() - 66., head_y), vec2(24., 22.));
         let more = hit(ui, more_r, "nav_more").on_hover_text("More");
-        art::glyph_resp(ui, more_r.center(), '\u{e712}', 12., FG2, &more);
+        art::glyph_resp(ui, more_r.center(), '\u{e712}', 12., theme::fg2(), &more);
         if self.cloud.snap.connected {
-            p.circle_filled(more_r.center() + vec2(7., -7.), 3., BLUE);
+            p.circle_filled(more_r.center() + vec2(7., -7.), 3., theme::primary());
         }
         self.app_menu(&more);
 
@@ -1246,14 +1246,14 @@ impl App {
         if inbox.clicked() {
             self.open_tools(tools_view::ToolsTab::Mcp);
         }
-        art::icon_resp(ui, inbox_r.center(), snapicon::Icon::Inbox, 13.5, FG2, &inbox);
+        art::icon_resp(ui, inbox_r.center(), snapicon::Icon::Inbox, 13.5, theme::fg2(), &inbox);
         if self
             .hub
             .mcp_servers
             .iter()
             .any(|m| !m.disabled && m.status == "error")
         {
-            p.circle_filled(inbox_r.center() + vec2(7., -7.), 3., RED);
+            p.circle_filled(inbox_r.center() + vec2(7., -7.), 3., theme::red());
         }
 
         let hide_r = Rect::from_center_size(pos2(r.right() - 16., head_y), vec2(24., 22.));
@@ -1261,10 +1261,11 @@ impl App {
         if hide.clicked() {
             self.sidebar = false;
         }
-        art::icon_resp(ui, hide_r.center(), snapicon::Icon::PanelLeft, 13.5, FG2, &hide);
+        art::icon_resp(ui, hide_r.center(), snapicon::Icon::PanelLeft, 13.5, theme::fg2(), &hide);
 
         let new = rect(pos2(r.left() + 10., r.top() + 40.), r.width() - 20., 30.);
-        p.rect_filled(new, 7, Color32::from_gray(38));
+        p.rect_filled(new, 7, theme::surface());
+        p.rect_stroke(new, 7, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
         let new_resp = ui
             .interact(new, ui.scope_id().with("nav_new"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1274,7 +1275,7 @@ impl App {
             pos2(new.left() + 16., new.center().y),
             '\u{e710}',
             11.5,
-            FG,
+            theme::fg(),
             &new_resp,
         );
         p.text(
@@ -1282,7 +1283,7 @@ impl App {
             Align2::LEFT_CENTER,
             "New session",
             FontId::proportional(13.5),
-            FG,
+            theme::fg(),
         );
         if new_resp.clicked() {
             self.open_new();
@@ -1319,14 +1320,14 @@ impl App {
                     pos2(head.left() + 14., head.center().y),
                     icon,
                     12.,
-                    SUB,
+                    theme::sub(),
                 );
                 ui.painter().text(
                     pos2(head.left() + 30., head.center().y),
                     Align2::LEFT_CENTER,
                     label,
                     FontId::proportional(13.),
-                    SUB,
+                    theme::sub(),
                 );
                 for (n, e) in entries.iter().filter(|e| e.done == done).enumerate() {
                     let active = self.selected.as_ref() == Some(&e.sel);
@@ -1361,7 +1362,7 @@ impl App {
             if online {
                 Color32::from_rgb(80, 225, 95)
             } else {
-                SUB
+                theme::sub()
             },
         );
         let status = if self.cloud.snap.connected && !self.cloud.snap.billing.org_name.is_empty() {
@@ -1425,7 +1426,7 @@ impl eframe::App for App {
         self.poll_background();
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
-        ui.painter().rect_filled(screen, 0, CHROME);
+        ui.painter().rect_filled(screen, 0, theme::chrome());
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
         self.title_bar(ui, screen);
 
@@ -1531,7 +1532,7 @@ impl eframe::App for App {
                     let right_r = Rect::from_min_max(pos2(mid + 1., area.min.y), area.max);
                     ui.painter().line_segment(
                         [pos2(mid, area.min.y), pos2(mid, area.max.y)],
-                        Stroke::new(1., Color32::from_gray(45)),
+                        Stroke::new(1., theme::border()),
                     );
                     if self.chatting {
                         self.conversation(ui, left_r);
@@ -1554,12 +1555,12 @@ impl eframe::App for App {
                 ui.painter().circle_filled(
                     c,
                     16.,
-                    Color32::from_gray(32)
-                        .lerp_to_gamma(Color32::from_gray(48), motion::hover(ui.ctx(), &resp)),
+                    theme::surface()
+                        .lerp_to_gamma(theme::surface_alt(), motion::hover(ui.ctx(), &resp)),
                 );
                 ui.painter()
-                    .circle_stroke(c, 16., Stroke::new(1., Color32::from_white_alpha(16)));
-                art::glyph_resp(ui, c, '\u{ebe8}', 13., FG2, &resp);
+                    .circle_stroke(c, 16., Stroke::new(1., theme::border()));
+                art::glyph_resp(ui, c, '\u{ebe8}', 13., theme::fg2(), &resp);
                 if resp.clicked() {
                     self.open_tools(tools_view::ToolsTab::Mcp);
                 }
@@ -1602,21 +1603,21 @@ impl eframe::App for App {
                 pos2(area.center().x, area.bottom() - 34. + (1. - t) * 18.),
                 vec2(w, 32.),
             );
-            ui.painter().rect_filled(bar, 9, Color32::from_gray(34));
+            ui.painter().rect_filled(bar, 9, theme::surface());
             ui.painter().rect_stroke(
                 bar,
                 9,
-                Stroke::new(1., Color32::from_white_alpha(16)),
+                Stroke::new(1., theme::border()),
                 StrokeKind::Inside,
             );
-            text_fit(ui, bar.min + vec2(14., 8.), &message, 13., FG, w - 48.);
+            text_fit(ui, bar.min + vec2(14., 8.), &message, 13., theme::fg(), w - 48.);
             let close =
                 Rect::from_center_size(pos2(bar.right() - 18., bar.center().y), vec2(22., 22.));
             let close_resp = hit(ui, close, "notice_close");
             if close_resp.clicked() {
                 self.notice.clear();
             }
-            art::glyph_resp(ui, close.center(), '\u{e711}', 9., SUB, &close_resp);
+            art::glyph_resp(ui, close.center(), '\u{e711}', 9., theme::sub(), &close_resp);
         }
         self.resize_edges(ui, screen);
     }
@@ -1693,37 +1694,7 @@ fn main() -> eframe::Result {
                 .insert(FontFamily::Name("semi".into()), semi_family);
             ctx.set_fonts(fonts);
 
-            let mut visuals = Visuals::dark();
-            visuals.window_fill = Color32::from_gray(30);
-            visuals.panel_fill = CHROME;
-            visuals.extreme_bg_color = Color32::from_gray(18);
-            visuals.faint_bg_color = Color32::from_gray(28);
-            visuals.window_stroke = Stroke::new(1., Color32::from_white_alpha(18));
-            visuals.window_corner_radius = CornerRadius::same(12);
-            visuals.menu_corner_radius = CornerRadius::same(10);
-            visuals.selection.bg_fill = Color32::from_rgb(44, 66, 104);
-            visuals.selection.stroke = Stroke::new(1., FG);
-            visuals.hyperlink_color = BLUE;
-            for (widget, gray) in [
-                (&mut visuals.widgets.inactive, 38),
-                (&mut visuals.widgets.hovered, 48),
-                (&mut visuals.widgets.active, 58),
-                (&mut visuals.widgets.open, 44),
-            ] {
-                widget.bg_fill = Color32::from_gray(gray);
-                widget.weak_bg_fill = Color32::from_gray(gray);
-                widget.bg_stroke = Stroke::NONE;
-                widget.corner_radius = CornerRadius::same(7);
-                widget.expansion = 0.;
-            }
-            visuals.widgets.inactive.fg_stroke = Stroke::new(1., FG2);
-            visuals.widgets.hovered.fg_stroke = Stroke::new(1., FG);
-            visuals.widgets.active.fg_stroke = Stroke::new(1., FG);
-            visuals.widgets.noninteractive.fg_stroke = Stroke::new(1., FG2);
-            visuals.widgets.noninteractive.bg_stroke =
-                Stroke::new(1., Color32::from_white_alpha(14));
             ctx.all_styles_mut(|style| {
-                style.visuals = visuals.clone();
                 style.animation_time = 0.2;
                 style.spacing.button_padding = vec2(10., 5.);
                 style.spacing.item_spacing = vec2(8., 6.);
@@ -1748,6 +1719,7 @@ fn main() -> eframe::Result {
             let prefs_path = dir.join("prefs.json");
             let history = store::load_for_startup(&path);
             let prefs = store::load_prefs(&prefs_path);
+            theme::apply_visuals(ctx, prefs.theme);
             ctx.set_zoom_factor(prefs.desktop.zoom);
             let folder = env::current_dir()?;
 

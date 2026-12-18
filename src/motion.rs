@@ -39,9 +39,9 @@ pub fn hover(ctx: &Context, resp: &Response) -> f32 {
     ctx.animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12)
 }
 
-/// White overlay whose alpha follows the hover animation.
+/// Theme-adaptive overlay whose alpha follows the hover animation.
 pub fn hover_fill(ctx: &Context, resp: &Response, alpha: u8) -> Color32 {
-    Color32::from_white_alpha((hover(ctx, resp) * alpha as f32) as u8)
+    crate::theme::tint((hover(ctx, resp) * alpha as f32) as u8)
 }
 
 /// Dropdown menu that fades, drops and grows into place each time it opens.

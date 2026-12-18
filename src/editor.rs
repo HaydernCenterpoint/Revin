@@ -442,10 +442,10 @@ impl App {
 
     fn explorer(&mut self, ui: &mut Ui, pane: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(pane, 0, CHROME);
+        p.rect_filled(pane, 0, theme::chrome());
         p.line_segment(
             [pane.right_top(), pane.right_bottom()],
-            Stroke::new(1., Color32::from_white_alpha(10)),
+            Stroke::new(1., theme::tint(10)),
         );
         let changed = self.git.info.changed.len();
         let labels = [
@@ -511,7 +511,7 @@ impl App {
             body.min + vec2(4., 4.),
             &name,
             semi(13.),
-            FG,
+            theme::fg(),
             body.width() - 70.,
         );
         ui.interact(
@@ -533,7 +533,7 @@ impl App {
                 Err(e) => self.notice = e.to_string(),
             }
         }
-        art::glyph_resp(ui, new_r.center(), '\u{e710}', 11.5, FG2, &new_btn);
+        art::glyph_resp(ui, new_r.center(), '\u{e710}', 11.5, theme::fg2(), &new_btn);
         let refresh_r =
             Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
         let exp_ref = hit(ui, refresh_r, "explorer_refresh").on_hover_text("Refresh");
@@ -541,7 +541,7 @@ impl App {
             self.editor.tree.clear();
             self.git.refresh(self.ctx.clone(), &self.folder);
         }
-        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, FG2, &exp_ref);
+        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, theme::fg2(), &exp_ref);
 
         let filter_r = rect(body.min + vec2(0., 32.), body.width(), 28.);
         search_field(ui, filter_r, &mut self.editor.file_filter, "Filter files");
@@ -587,7 +587,7 @@ impl App {
                 self.editor.search_hits.len()
             ),
             FontId::proportional(11.5),
-            SUB,
+            theme::sub(),
         );
         let mut list = child(
             ui,
@@ -609,7 +609,7 @@ impl App {
                     r.min + vec2(8., 3.),
                     &format!("{rel}:{}", found.line),
                     12.5,
-                    FG,
+                    theme::fg(),
                     r.width() - 14.,
                 );
                 text_fit_font(
@@ -617,7 +617,7 @@ impl App {
                     r.min + vec2(8., 21.),
                     &found.preview,
                     FontId::monospace(11.),
-                    SUB,
+                    theme::sub(),
                     r.width() - 14.,
                 );
                 if resp.clicked() {
@@ -634,7 +634,7 @@ impl App {
 
     fn explorer_git(&mut self, ui: &mut Ui, body: Rect) {
         let p = ui.painter().clone();
-        art::branch_icon(&p, pos2(body.left() + 10., body.top() + 13.), FG2);
+        art::branch_icon(&p, pos2(body.left() + 10., body.top() + 13.), theme::fg2());
         let branch = if self.git.info.is_repo {
             self.git.info.branch.clone()
         } else {
@@ -645,7 +645,7 @@ impl App {
             body.min + vec2(24., 4.),
             &branch,
             semi(13.),
-            FG,
+            theme::fg(),
             body.width() - 56.,
         );
         let refresh_r =
@@ -654,7 +654,7 @@ impl App {
         if git_ref.clicked() {
             self.git.refresh(self.ctx.clone(), &self.folder);
         }
-        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, FG2, &git_ref);
+        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, theme::fg2(), &git_ref);
 
         let mut list = child(
             ui,
@@ -663,9 +663,9 @@ impl App {
         );
         let mut pick_diff = None;
         ScrollArea::vertical().show(&mut list, |ui| {
-            ui.label(RichText::new("Changes").font(semi(12.)).color(SUB));
+            ui.label(RichText::new("Changes").font(semi(12.)).color(theme::sub()));
             if self.git.info.changed.is_empty() {
-                ui.label(RichText::new("Working tree clean").size(12.5).color(SUB));
+                ui.label(RichText::new("Working tree clean").size(12.5).color(theme::sub()));
             }
             for f in &self.git.info.changed {
                 let (r, resp) = hover_row(ui, 28.);
@@ -676,13 +676,13 @@ impl App {
                     .is_some_and(|(path, _)| path == &f.path);
                 if selected {
                     ui.painter()
-                        .rect_filled(r, 7, Color32::from_white_alpha(16));
+                        .rect_filled(r, 7, theme::tint(16));
                 }
                 let color = match f.status.as_str() {
-                    "M" => AMBER,
-                    "A" | "??" => GREEN,
-                    "D" => RED,
-                    _ => SUB,
+                    "M" => theme::amber(),
+                    "A" | "??" => theme::green(),
+                    "D" => theme::red(),
+                    _ => theme::sub(),
                 };
                 ui.painter().text(
                     pos2(r.left() + 14., r.center().y),
@@ -696,7 +696,7 @@ impl App {
                     r.min + vec2(30., 6.),
                     &f.path,
                     12.5,
-                    FG,
+                    theme::fg(),
                     r.width() - 36.,
                 );
                 if resp.on_hover_text(&f.path).clicked() {
@@ -705,7 +705,7 @@ impl App {
             }
             if !self.git.info.commits.is_empty() {
                 ui.add_space(10.);
-                ui.label(RichText::new("Recent commits").font(semi(12.)).color(SUB));
+                ui.label(RichText::new("Recent commits").font(semi(12.)).color(theme::sub()));
                 for commit in &self.git.info.commits {
                     let (r, resp) = hover_row(ui, 38.);
                     text_fit(
@@ -713,7 +713,7 @@ impl App {
                         r.min + vec2(8., 3.),
                         &commit.subject,
                         12.5,
-                        FG,
+                        theme::fg(),
                         r.width() - 14.,
                     );
                     text_fit(
@@ -721,7 +721,7 @@ impl App {
                         r.min + vec2(8., 21.),
                         &format!("{} · {}", commit.hash, commit.when),
                         11.,
-                        SUB,
+                        theme::sub(),
                         r.width() - 14.,
                     );
                     resp.on_hover_text(&commit.subject);
@@ -734,7 +734,7 @@ impl App {
     }
 
     pub fn workspace(&mut self, ui: &mut Ui, mut area: Rect) {
-        ui.painter().rect_filled(area, 0, Color32::from_gray(19));
+        ui.painter().rect_filled(area, 0, theme::bg());
         if self.sidebar {
             self.explorer(ui, rect(area.min, 248., area.height()));
             area.min.x += 248.;
@@ -742,7 +742,7 @@ impl App {
         let p = ui.painter().clone();
         let bar = rect(area.min, area.width(), 44.);
         let status = Rect::from_min_max(pos2(area.left(), area.bottom() - 28.), area.max);
-        let rule = Stroke::new(1., Color32::from_white_alpha(10));
+        let rule = Stroke::new(1., theme::tint(10));
         p.line_segment([bar.left_bottom(), bar.right_bottom()], rule);
         p.line_segment([status.left_top(), status.right_top()], rule);
         let body_r = Rect::from_min_max(
@@ -756,7 +756,7 @@ impl App {
                 pos2(bar.left() + 16., bar.center().y - 9.),
                 &rel,
                 semi(13.5),
-                FG,
+                theme::fg(),
                 bar.width() - 260.,
             );
             let close_r = rect(pos2(bar.right() - 76., bar.top() + 8.), 66., 28.);
@@ -774,13 +774,13 @@ impl App {
             ScrollArea::both().id_salt(&rel).show(&mut body, |ui| {
                 for line in diff_text.lines() {
                     let color = if line.starts_with("@@") {
-                        BLUE
+                        theme::primary()
                     } else if line.starts_with('+') && !line.starts_with("+++") {
                         Color32::from_rgb(100, 214, 140)
                     } else if line.starts_with('-') && !line.starts_with("---") {
                         Color32::from_rgb(240, 120, 115)
                     } else {
-                        FG2
+                        theme::fg2()
                     };
                     ui.label(RichText::new(line).monospace().color(color));
                 }
@@ -790,7 +790,7 @@ impl App {
                 pos2(status.left() + 14., status.center().y - 8.),
                 "Git diff",
                 12.,
-                SUB,
+                theme::sub(),
                 200.,
             );
             return;
@@ -798,13 +798,13 @@ impl App {
 
         if self.editor.tabs.is_empty() {
             let c = area.center();
-            art::devin_logo(&p, c + vec2(0., -36.), Color32::from_gray(90));
+            art::devin_logo(&p, c + vec2(0., -36.), theme::sub().gamma_multiply(0.55));
             p.text(
                 c,
                 Align2::CENTER_CENTER,
                 "Open a file from the explorer to start editing",
                 FontId::proportional(14.),
-                SUB,
+                theme::sub(),
             );
             let open_r = Rect::from_center_size(c + vec2(0., 36.), vec2(120., 30.));
             if ui.place(open_r, Button::new("Open folder...")).clicked() {
@@ -842,13 +842,13 @@ impl App {
                             .animate_bool_with_time(resp.id.with("active"), active, 0.15);
                     let alpha = (selected * 30.).max(motion::hover(ui.ctx(), &resp) * 10.);
                     ui.painter()
-                        .rect_filled(r, 8, Color32::from_white_alpha(alpha as u8));
+                        .rect_filled(r, 8, theme::tint(alpha as u8));
                     ui.painter().text(
                         pos2(r.left() + 12., r.center().y),
                         Align2::LEFT_CENTER,
                         &name,
                         FontId::proportional(13.),
-                        if active { FG } else { FG2 },
+                        if active { theme::fg() } else { theme::fg2() },
                     );
                     let close_r =
                         Rect::from_center_size(pos2(r.right() - 15., r.center().y), vec2(20., 20.));
@@ -861,12 +861,12 @@ impl App {
                         .on_hover_text("Close");
                     if close_resp.hovered() {
                         ui.painter()
-                            .rect_filled(close_r, 5, Color32::from_white_alpha(18));
+                            .rect_filled(close_r, 5, theme::tint(18));
                     }
                     if tab.dirty() && !close_resp.hovered() {
-                        ui.painter().circle_filled(close_r.center(), 3.5, FG2);
+                        ui.painter().circle_filled(close_r.center(), 3.5, theme::fg2());
                     } else if active || resp.hovered() || close_resp.hovered() {
-                        art::glyph(ui.painter(), close_r.center(), '\u{e711}', 8.5, FG2);
+                        art::glyph(ui.painter(), close_r.center(), '\u{e711}', 8.5, theme::fg2());
                     }
                     if close_resp.clicked() {
                         close = Some(i);
@@ -900,14 +900,14 @@ impl App {
             Align2::LEFT_CENTER,
             "Save",
             FontId::proportional(13.),
-            FG,
+            theme::fg(),
         );
         p.text(
             pos2(save_r.right() - 10., save_r.center().y),
             Align2::RIGHT_CENTER,
             format!("{}S", platform::SHORTCUT),
             FontId::proportional(11.),
-            SUB,
+            theme::sub(),
         );
         let save =
             save_resp.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
@@ -946,7 +946,7 @@ impl App {
                     .code_editor()
                     .font(font)
                     .frame(Frame::NONE)
-                    .text_color(FG)
+                    .text_color(theme::fg())
                     .desired_rows(28)
                     .desired_width(f32::INFINITY)
                     .show(ui);
@@ -973,7 +973,7 @@ impl App {
             pos2(status.left() + 14., status.center().y - 8.),
             &path_text,
             12.,
-            SUB,
+            theme::sub(),
             status.width() - 260.,
         );
         let mut x = status.right() - 14.;
@@ -984,9 +984,9 @@ impl App {
                 Align2::RIGHT_CENTER,
                 &self.git.info.branch,
                 FontId::proportional(12.),
-                SUB,
+                theme::sub(),
             );
-            art::branch_icon(&p, pos2(x - branch_w - 12., status.center().y), SUB);
+            art::branch_icon(&p, pos2(x - branch_w - 12., status.center().y), theme::sub());
             x -= branch_w + 30.;
         }
         if dirty {
@@ -995,7 +995,7 @@ impl App {
                 Align2::RIGHT_CENTER,
                 "Unsaved changes",
                 FontId::proportional(12.),
-                AMBER,
+                theme::amber(),
             );
         }
 
@@ -1013,10 +1013,10 @@ impl App {
 
     pub fn terminal_drawer(&mut self, ui: &mut Ui, area: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(area, 0, Color32::from_gray(17));
+        p.rect_filled(area, 0, theme::chrome());
         p.line_segment(
             [area.left_top(), area.right_top()],
-            Stroke::new(1., Color32::from_white_alpha(14)),
+            Stroke::new(1., theme::tint(14)),
         );
         let head_y = area.top() + 18.;
         p.text(
@@ -1024,7 +1024,7 @@ impl App {
             Align2::LEFT_CENTER,
             "Terminal",
             semi(13.),
-            FG,
+            theme::fg(),
         );
         let terminal_label_w = text_width(ui, "Terminal", semi(13.));
         text_fit(
@@ -1032,7 +1032,7 @@ impl App {
             pos2(area.left() + 28. + terminal_label_w, head_y - 8.),
             &self.folder.display().to_string(),
             12.,
-            SUB,
+            theme::sub(),
             area.width() - 200.,
         );
 
@@ -1054,7 +1054,7 @@ impl App {
                 r.center(),
                 icon,
                 if action == 0 { 10. } else { 12. },
-                FG2,
+                theme::fg2(),
                 &btn,
             );
             x -= 30.;
@@ -1096,7 +1096,7 @@ impl App {
                         })
                         .monospace()
                         .size(12.5)
-                        .color(if empty { SUB } else { FG2 }),
+                        .color(if empty { theme::sub() } else { theme::fg2() }),
                     )
                     .wrap()
                     .selectable(true),
@@ -1109,7 +1109,7 @@ impl App {
             Align2::LEFT_CENTER,
             ">",
             FontId::monospace(13.),
-            BLUE,
+            theme::primary(),
         );
         let resp = ui.place(
             Rect::from_min_max(
@@ -1119,7 +1119,7 @@ impl App {
             TextEdit::singleline(&mut self.terminal.input)
                 .frame(Frame::NONE)
                 .font(FontId::monospace(13.))
-                .hint_text(RichText::new("Type a command and press Enter").color(SUB)),
+                .hint_text(RichText::new("Type a command and press Enter").color(theme::sub())),
         );
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.terminal.running {
             let cmd = std::mem::take(&mut self.terminal.input);

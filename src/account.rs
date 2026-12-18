@@ -24,6 +24,7 @@ enum AccountAction {
     ManageUsage,
     OrgSettings,
     DevinSettings,
+    Appearance,
     SwitchAccount,
     LogOut,
 }
@@ -93,7 +94,7 @@ fn menu_row(ui: &mut Ui, label: &str) -> bool {
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.5),
-        FG,
+        theme::fg(),
     );
     resp.clicked()
 }
@@ -106,20 +107,20 @@ fn value_row(ui: &mut Ui, label: &str, value: &str) {
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.5),
-        FG,
+        theme::fg(),
     );
     ui.painter().text(
         pos2(r.right() - 10., r.center().y),
         Align2::RIGHT_CENTER,
         value,
         semi(13.5),
-        FG,
+        theme::fg(),
     );
 }
 
 /// Titled card used by every Settings tab.
 pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).font(semi(14.)).color(FG));
+    ui.label(RichText::new(title).font(semi(14.)).color(theme::fg()));
     ui.add_space(4.);
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -129,8 +130,8 @@ pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn kv(ui: &mut Ui, key: &str, value: &str) {
-    ui.label(RichText::new(key).color(SUB));
-    ui.add(Label::new(RichText::new(value).color(FG)).wrap());
+    ui.label(RichText::new(key).color(theme::sub()));
+    ui.add(Label::new(RichText::new(value).color(theme::fg())).wrap());
     ui.end_row();
 }
 
@@ -224,7 +225,7 @@ impl App {
                 pos2(head.left() + 46., head.top() + 5.),
                 &name,
                 13.5,
-                FG,
+                theme::fg(),
                 head.width() - 52.,
             );
             text_fit(
@@ -232,7 +233,7 @@ impl App {
                 pos2(head.left() + 46., head.top() + 23.),
                 &email,
                 12.,
-                SUB,
+                theme::sub(),
                 head.width() - 52.,
             );
             ui.separator();
@@ -246,27 +247,27 @@ impl App {
                     Align2::LEFT_CENTER,
                     label,
                     FontId::proportional(13.5),
-                    FG,
+                    theme::fg(),
                 );
                 p.text(
                     pos2(r.right() - 10., r.top() + 10.),
                     Align2::RIGHT_CENTER,
                     format!("{used}% used"),
                     semi(13.5),
-                    FG,
+                    theme::fg(),
                 );
                 let track = rect(pos2(r.left() + 10., r.top() + 22.), r.width() - 20., 5.);
-                p.rect_filled(track, 3, Color32::from_white_alpha(22));
+                p.rect_filled(track, 3, theme::tint(22));
                 let fill = track.width()
                     * (used.clamp(0, 100) as f32 / 100.)
                     * motion::appear(ui.ctx(), Id::unique("quota_bar"), 0.5);
-                p.rect_filled(rect(track.min, fill, 5.), 3, BLUE);
+                p.rect_filled(rect(track.min, fill, 5.), 3, theme::primary());
                 p.text(
                     pos2(r.left() + 10., r.top() + 40.),
                     Align2::LEFT_CENTER,
                     resets_in(&b),
                     FontId::proportional(12.),
-                    SUB,
+                    theme::sub(),
                 );
             }
             value_row(ui, "Extra usage balance", &dollars(b.overage_dollars));
@@ -284,6 +285,10 @@ impl App {
             if menu_row(ui, "Switch account") {
                 action = Some(AccountAction::SwitchAccount);
             }
+            let theme_row = format!("Theme · {}", self.prefs.theme.palette().name);
+            if menu_row(ui, &theme_row) {
+                action = Some(AccountAction::Appearance);
+            }
             if menu_row(ui, "Log out") {
                 action = Some(AccountAction::LogOut);
             }
@@ -292,6 +297,7 @@ impl App {
             Some(AccountAction::ManageUsage) => self.open_tools(tools_view::ToolsTab::Account),
             Some(AccountAction::OrgSettings) => self.open_settings(SettingsTab::Organization),
             Some(AccountAction::DevinSettings) => self.open_settings(SettingsTab::Account),
+            Some(AccountAction::Appearance) => self.open_settings(SettingsTab::Desktop),
             Some(AccountAction::SwitchAccount) => self.switch_account(),
             Some(AccountAction::LogOut) => self.log_out(),
             None => {}
@@ -301,8 +307,15 @@ impl App {
     /// Shown whenever no Devin account is signed in.
     pub fn login_screen(&mut self, ui: &mut Ui, area: Rect) {
         self.art.background(ui, area);
-        ui.painter()
-            .rect_filled(area, 0, Color32::from_black_alpha(80));
+        ui.painter().rect_filled(
+            area,
+            0,
+            if theme::is_light() {
+                Color32::from_rgba_unmultiplied(238, 245, 247, 70)
+            } else {
+                Color32::from_black_alpha(80)
+            },
+        );
         let t = motion::appear(ui.ctx(), Id::unique("login_card"), 0.4);
         let card =
             Rect::from_center_size(area.center() + vec2(0., (1. - t) * 18.), vec2(400., 348.));
@@ -312,29 +325,29 @@ impl App {
         self.art.panel(ui, card, 18);
         let p = ui.painter().clone();
         let cx = card.center().x;
-        art::devin_logo(&p, pos2(cx - 34., card.top() + 46.), FG);
+        art::devin_logo(&p, pos2(cx - 34., card.top() + 46.), theme::fg());
         p.text(
             pos2(cx - 18., card.top() + 46.),
             Align2::LEFT_CENTER,
             "Devin",
             semi(23.),
-            FG,
+            theme::fg(),
         );
         p.text(
             pos2(cx, card.top() + 94.),
             Align2::CENTER_CENTER,
             "Sign in to Devin",
             semi(18.),
-            FG,
+            theme::fg(),
         );
         let mut blurb = text::LayoutJob::simple(
             "Use your Devin account to run local and cloud sessions, see usage and manage your organization.".into(),
             FontId::proportional(13.),
-            FG2,
+            theme::fg2(),
             card.width() - 64.,
         );
         blurb.halign = Align::Center;
-        p.galley(pos2(cx, card.top() + 112.), p.layout_job(blurb), FG2);
+        p.galley(pos2(cx, card.top() + 112.), p.layout_job(blurb), theme::fg2());
 
         let checking = matches!(self.auth, Auth::Checking(_));
         let button = Rect::from_center_size(pos2(cx, card.top() + 196.), vec2(280., 38.));
@@ -345,13 +358,13 @@ impl App {
             } else {
                 CursorIcon::PointingHand
             });
-        let fill = Color32::from_gray(204)
-            .lerp_to_gamma(Color32::from_gray(232), motion::hover(ui.ctx(), &resp));
+        let fill = theme::primary()
+            .lerp_to_gamma(theme::accent(), motion::hover(ui.ctx(), &resp) * 0.25);
         p.rect_filled(
             button,
             19,
             if checking {
-                Color32::from_gray(120)
+                theme::sub()
             } else {
                 fill
             },
@@ -361,7 +374,7 @@ impl App {
             Align2::CENTER_CENTER,
             "Continue with Devin",
             semi(14.),
-            Color32::from_gray(25),
+            theme::on_primary(),
         );
         if resp.clicked() && !checking {
             self.login();
@@ -386,7 +399,7 @@ impl App {
             Align2::CENTER_CENTER,
             own,
             FontId::proportional(13.),
-            PURPLE,
+            theme::accent(),
         );
 
         let status_y = card.top() + 276.;
@@ -399,13 +412,13 @@ impl App {
                 };
                 let w = text_width(ui, message, FontId::proportional(12.5)) + 22.;
                 let spin = Rect::from_center_size(pos2(cx - w / 2. + 7., status_y), vec2(14., 14.));
-                ui.put(spin, Spinner::new().size(14.).color(SUB));
+                ui.put(spin, Spinner::new().size(14.).color(theme::sub()));
                 p.text(
                     pos2(cx - w / 2. + 22., status_y),
                     Align2::LEFT_CENTER,
                     message,
                     FontId::proportional(12.5),
-                    SUB,
+                    theme::sub(),
                 );
             }
             Auth::Failed(e) => {
@@ -414,7 +427,7 @@ impl App {
                     pos2(card.left() + 32., status_y - 8.),
                     e,
                     12.5,
-                    RED,
+                    theme::red(),
                     card.width() - 64.,
                 );
             }
@@ -432,7 +445,7 @@ impl App {
             Align2::CENTER_CENTER,
             signup,
             FontId::proportional(12.5),
-            BLUE,
+            theme::primary(),
         );
     }
 
@@ -446,7 +459,7 @@ impl App {
             Align2::LEFT_CENTER,
             "Settings",
             semi(20.),
-            FG,
+            theme::fg(),
         );
 
         // Tab list with a highlight that slides to the active tab.
@@ -475,7 +488,7 @@ impl App {
         ui.painter().rect_filled(
             rect(pos2(left, y), nav_w, step - 2.),
             8,
-            Color32::from_white_alpha(18),
+            theme::tint(18),
         );
         for (i, (tab, icon, label)) in tabs.into_iter().enumerate() {
             let r = rect(pos2(left, row_y(i)), nav_w, step - 2.);
@@ -483,7 +496,7 @@ impl App {
             if resp.clicked() {
                 self.settings_tab = tab;
             }
-            let color = if tab == self.settings_tab { FG } else { FG2 };
+            let color = if tab == self.settings_tab { theme::fg() } else { theme::fg2() };
             art::glyph_resp(
                 ui,
                 pos2(r.left() + 18., r.center().y),
@@ -553,9 +566,9 @@ impl App {
                 ui.add_space(8.);
                 ui.vertical(|ui| {
                     ui.add_space(4.);
-                    ui.label(RichText::new(&name).font(semi(17.)).color(FG));
-                    ui.label(RichText::new(&email).color(SUB));
-                    ui.label(RichText::new(&plan).color(BLUE));
+                    ui.label(RichText::new(&name).font(semi(17.)).color(theme::fg()));
+                    ui.label(RichText::new(&email).color(theme::sub()));
+                    ui.label(RichText::new(&plan).color(theme::primary()));
                 });
             });
         });
@@ -628,7 +641,7 @@ impl App {
         section(ui, "Sign-in", |ui| {
             ui.label(
                 RichText::new("Switch to another Devin account or sign out of this one.")
-                    .color(SUB),
+                    .color(theme::sub()),
             );
             ui.add_space(6.);
             ui.horizontal(|ui| {
@@ -676,7 +689,7 @@ impl App {
         let mut pick = None;
         section(ui, "Organizations", |ui| {
             if orgs.is_empty() {
-                ui.label(RichText::new("Not connected to Devin Cloud.").color(SUB));
+                ui.label(RichText::new("Not connected to Devin Cloud.").color(theme::sub()));
             }
             for org in &orgs {
                 let (r, resp) = hover_row(ui, 42.);
@@ -685,17 +698,17 @@ impl App {
                 ui.painter().circle_stroke(
                     dot,
                     6.,
-                    Stroke::new(1.4, if selected { BLUE } else { SUB }),
+                    Stroke::new(1.4, if selected { theme::primary() } else { theme::sub() }),
                 );
                 if selected {
-                    ui.painter().circle_filled(dot, 3.5, BLUE);
+                    ui.painter().circle_filled(dot, 3.5, theme::primary());
                 }
                 text_fit(
                     ui,
                     pos2(r.left() + 34., r.top() + 5.),
                     &org.name,
                     13.5,
-                    FG,
+                    theme::fg(),
                     r.width() - 44.,
                 );
                 let detail = format!(
@@ -708,7 +721,7 @@ impl App {
                     pos2(r.left() + 34., r.top() + 23.),
                     &detail,
                     12.,
-                    SUB,
+                    theme::sub(),
                     r.width() - 44.,
                 );
                 if resp.clicked() && !selected {
@@ -723,7 +736,7 @@ impl App {
 
         section(ui, &format!("Members ({})", members.len()), |ui| {
             if members.is_empty() {
-                ui.label(RichText::new("No members loaded yet.").color(SUB));
+                ui.label(RichText::new("No members loaded yet.").color(theme::sub()));
             }
             for member in &members {
                 let (r, _) =
@@ -745,7 +758,7 @@ impl App {
                     pos2(r.left() + 38., r.top() + 5.),
                     &member.name,
                     13.5,
-                    FG,
+                    theme::fg(),
                     r.width() - role_w - 60.,
                 );
                 text_fit(
@@ -753,7 +766,7 @@ impl App {
                     pos2(r.left() + 38., r.top() + 23.),
                     &member.email,
                     12.,
-                    SUB,
+                    theme::sub(),
                     r.width() - role_w - 60.,
                 );
                 text_fit(
@@ -761,7 +774,7 @@ impl App {
                     pos2(r.right() - role_w - 4., r.center().y - 8.),
                     &role,
                     12.,
-                    FG2,
+                    theme::fg2(),
                     role_w + 2.,
                 );
             }
@@ -825,12 +838,12 @@ impl App {
             .collect();
         let (mut change, mut open_recent) = (false, None);
         section(ui, "Workspace", |ui| {
-            ui.label(RichText::new(&folder).color(FG));
+            ui.label(RichText::new(&folder).color(theme::fg()));
             ui.add_space(6.);
             change = ui.button("Change folder...").clicked();
             if !recent.is_empty() {
                 ui.add_space(8.);
-                ui.label(RichText::new("Recent folders").color(SUB));
+                ui.label(RichText::new("Recent folders").color(theme::sub()));
                 for dir in &recent {
                     let (r, resp) = hover_row(ui, 28.);
                     art::glyph(
@@ -838,14 +851,14 @@ impl App {
                         pos2(r.left() + 14., r.center().y),
                         '\u{e8b7}',
                         12.,
-                        FG2,
+                        theme::fg2(),
                     );
                     text_fit(
                         ui,
                         pos2(r.left() + 30., r.top() + 6.),
                         &dir.display().to_string(),
                         13.,
-                        FG2,
+                        theme::fg2(),
                         r.width() - 40.,
                     );
                     if resp.clicked() {
@@ -875,7 +888,7 @@ impl App {
                 .num_columns(2)
                 .spacing([28., 10.])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Run new sessions").color(SUB));
+                    ui.label(RichText::new("Run new sessions").color(theme::sub()));
                     ui.horizontal(|ui| {
                         let current = (self.cloud_mode && !self.aicore_mode, self.aicore_mode);
                         let mut pick = current;
@@ -907,7 +920,7 @@ impl App {
                                 }
                             })
                     };
-                    ui.label(RichText::new("Mode").color(SUB));
+                    ui.label(RichText::new("Mode").color(theme::sub()));
                     ComboBox::from_id_salt("default_mode")
                         .selected_text(name_of(&modes, &self.prefs.mode))
                         .width(240.)
@@ -923,7 +936,7 @@ impl App {
                             }
                         });
                     ui.end_row();
-                    ui.label(RichText::new("Model").color(SUB));
+                    ui.label(RichText::new("Model").color(theme::sub()));
                     ComboBox::from_id_salt("default_model")
                         .selected_text(model_picker::clean_base_name(&name_of(
                             models,
@@ -977,7 +990,7 @@ impl App {
                      variables only and never saved.",
                 )
                 .size(12.5)
-                .color(SUB),
+                .color(theme::sub()),
             );
             ui.add_space(8.);
             let a = &mut self.prefs.aicore;
@@ -985,7 +998,7 @@ impl App {
                 .num_columns(2)
                 .spacing([28., 10.])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("API").color(SUB));
+                    ui.label(RichText::new("API").color(theme::sub()));
                     ui.horizontal(|ui| {
                         ui.selectable_value(
                             &mut a.provider,
@@ -1001,7 +1014,7 @@ impl App {
                     ui.end_row();
 
                     let resolved = a.provider_config().base_url;
-                    ui.label(RichText::new("Base URL").color(SUB));
+                    ui.label(RichText::new("Base URL").color(theme::sub()));
                     ui.add(
                         TextEdit::singleline(&mut a.base_url)
                             .desired_width(320.)
@@ -1009,7 +1022,7 @@ impl App {
                     );
                     ui.end_row();
 
-                    ui.label(RichText::new("API key variable").color(SUB));
+                    ui.label(RichText::new("API key variable").color(theme::sub()));
                     ui.vertical(|ui| {
                         ui.add(
                             TextEdit::singleline(&mut a.api_key_env)
@@ -1021,12 +1034,12 @@ impl App {
                         ui.label(
                             RichText::new(format!("Key: {}", a.key_status()))
                                 .size(12.)
-                                .color(SUB),
+                                .color(theme::sub()),
                         );
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Model").color(SUB));
+                    ui.label(RichText::new("Model").color(theme::sub()));
                     ui.horizontal(|ui| {
                         let hint = aicore::provider::default_model(a.kind());
                         ui.add(
@@ -1061,7 +1074,7 @@ impl App {
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Also in picker").color(SUB));
+                    ui.label(RichText::new("Also in picker").color(theme::sub()));
                     let mut extra = a.models.join(", ");
                     if ui
                         .add(
@@ -1079,7 +1092,7 @@ impl App {
                     }
                     ui.end_row();
 
-                    ui.label(RichText::new("Mode").color(SUB));
+                    ui.label(RichText::new("Mode").color(theme::sub()));
                     ComboBox::from_id_salt("aicore_mode")
                         .selected_text(a.effective_mode().label())
                         .width(240.)
@@ -1091,7 +1104,7 @@ impl App {
                         });
                     ui.end_row();
 
-                    ui.label(RichText::new("MCP servers").color(SUB));
+                    ui.label(RichText::new("MCP servers").color(theme::sub()));
                     ui.vertical(|ui| {
                         ui.checkbox(
                             &mut a.claude_desktop_mcp,
@@ -1105,7 +1118,7 @@ impl App {
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Max output tokens").color(SUB));
+                    ui.label(RichText::new("Max output tokens").color(theme::sub()));
                     ui.add(
                         DragValue::new(&mut a.max_tokens)
                             .range(256..=128_000)
@@ -1126,7 +1139,7 @@ impl App {
                     ui.label(
                         RichText::new(&self.model_probe.status)
                             .size(12.5)
-                            .color(if failed { RED } else { SUB }),
+                            .color(if failed { theme::red() } else { theme::sub() }),
                     );
                 }
             });

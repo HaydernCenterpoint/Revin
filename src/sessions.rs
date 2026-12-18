@@ -453,7 +453,7 @@ impl App {
         if self.background.is_empty() {
             return;
         }
-        ui.label(RichText::new("Open tabs").color(SUB));
+        ui.label(RichText::new("Open tabs").color(theme::sub()));
         let mut activate = None;
         let mut close = None;
         let query = self.search.to_lowercase();

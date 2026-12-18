@@ -462,7 +462,7 @@ fn paint_spectrum_bar(p: &Painter, r: Rect) {
 
 /// Paints the mini cost-range pill on the right side of a left-list model row.
 fn paint_mini_cost(p: &Painter, r: Rect, pos: f32) {
-    p.rect_filled(r, r.height() * 0.5, Color32::from_white_alpha(20));
+    p.rect_filled(r, r.height() * 0.5, theme::tint(20));
     let start = (pos - 0.16).clamp(0., 0.72);
     let end = (pos + 0.16).clamp(0.28, 1.0);
     let seg = Rect::from_min_max(
@@ -478,7 +478,7 @@ fn paint_mini_cost(p: &Painter, r: Rect, pos: f32) {
 fn toggle_switch(ui: &mut Ui, id_salt: &str, on: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(38., 21.), Sense::click());
     let t = ui.ctx().animate_bool_with_time(ui.scope_id().with(id_salt), on, 0.15);
-    let track = Color32::from_white_alpha(30).lerp_to_gamma(BLUE, t);
+    let track = theme::tint(30).lerp_to_gamma(theme::primary(), t);
     ui.painter().rect_filled(r, 10.5, track);
     let thumb_x = r.left() + 10.5 + t * (r.width() - 21.);
     ui.painter()
@@ -580,7 +580,7 @@ pub fn mode_button(ui: &mut Ui, r: Rect, salt: &str, choice: &ConfigChoice) -> R
         format!("Mode (Shift+Tab)\n{}", choice.description)
     };
     let resp = hit(ui, r, salt).on_hover_text(tip);
-    let color = if resp.hovered() { FG } else { FG2 };
+    let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
     let icon = mode_icon(choice);
     snapicon::paint_resp(ui, pos2(r.left() + 14., r.center().y), icon, 13.5, color, &resp);
     let max_w = (r.width() - 32.).max(32.);
@@ -611,15 +611,15 @@ pub fn show_mode_menu(anchor: &Response, modes: &[ConfigChoice], current: &str) 
             } else {
                 FontId::proportional(13.5)
             };
-            let title_g = ui.painter().layout(m.name.clone(), title_font, FG, text_w);
+            let title_g = ui.painter().layout(m.name.clone(), title_font, theme::fg(), text_w);
             let desc_g = (!desc.is_empty()).then(|| {
                 ui.painter()
-                    .layout(desc.to_owned(), FontId::proportional(12.), SUB, text_w)
+                    .layout(desc.to_owned(), FontId::proportional(12.), theme::sub(), text_w)
             });
             let row_h = 14. + title_g.size().y + desc_g.as_ref().map_or(0., |g| 2. + g.size().y);
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h.max(34.)), Sense::click());
             let fill = if active {
-                Color32::from_white_alpha(14)
+                theme::tint(14)
             } else {
                 motion::hover_fill(ui.ctx(), &resp, 14)
             };
@@ -630,13 +630,13 @@ pub fn show_mode_menu(anchor: &Response, modes: &[ConfigChoice], current: &str) 
                 pos2(r.left() + 17., icon_y),
                 mode_icon(m),
                 13.5,
-                if active || resp.hovered() { FG } else { FG2 },
+                if active || resp.hovered() { theme::fg() } else { theme::fg2() },
                 &resp,
             );
-            ui.painter().galley(pos2(r.left() + 34., r.top() + 7.), title_g, FG);
+            ui.painter().galley(pos2(r.left() + 34., r.top() + 7.), title_g, theme::fg());
             if let Some(dg) = desc_g {
                 ui.painter()
-                    .galley(pos2(r.left() + 34., r.top() + 7. + 19.), dg, SUB);
+                    .galley(pos2(r.left() + 34., r.top() + 7. + 19.), dg, theme::sub());
             }
             if active {
                 art::glyph(
@@ -644,7 +644,7 @@ pub fn show_mode_menu(anchor: &Response, modes: &[ConfigChoice], current: &str) 
                     pos2(r.right() - 14., icon_y),
                     '\u{e73e}',
                     12.,
-                    FG,
+                    theme::fg(),
                 );
             }
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -739,7 +739,7 @@ pub fn folder_button(
         format!("{} (Working directory · {branch})", folder.display())
     };
     let resp = hit(ui, r, salt).on_hover_text(tip);
-    let color = if resp.hovered() { FG } else { FG2 };
+    let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
     let icon_c = if icon_only {
         r.center()
     } else {
@@ -770,12 +770,12 @@ fn folder_menu_row(
 ) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
     let fill = if active {
-        Color32::from_white_alpha(14)
+        theme::tint(14)
     } else {
         motion::hover_fill(ui.ctx(), &resp, 14)
     };
     ui.painter().rect_filled(r, 7, fill);
-    let icon_col = if active || resp.hovered() { FG } else { FG2 };
+    let icon_col = if active || resp.hovered() { theme::fg() } else { theme::fg2() };
     snapicon::paint_resp(
         ui,
         pos2(r.left() + 17., r.center().y),
@@ -793,7 +793,7 @@ fn folder_menu_row(
         name,
         TextFormat::simple(
             if active { semi(13.5) } else { FontId::proportional(13.5) },
-            FG,
+            theme::fg(),
         ),
     );
     name_job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_name);
@@ -802,20 +802,20 @@ fn folder_menu_row(
     ui.painter().galley(
         pos2(name_left, r.center().y - name_g.size().y * 0.5),
         name_g,
-        FG,
+        theme::fg(),
     );
     let path_w = r.right() - right_pad - path_left;
     if path_w >= 40. {
         let mut path_job = eframe::egui::text::LayoutJob::single_section(
             short,
-            TextFormat::simple(FontId::proportional(12.), SUB),
+            TextFormat::simple(FontId::proportional(12.), theme::sub()),
         );
         path_job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(path_w);
         let path_g = ui.painter().layout_job(path_job);
         ui.painter().galley(
             pos2(path_left, r.center().y - path_g.size().y * 0.5),
             path_g,
-            SUB,
+            theme::sub(),
         );
     }
     if active {
@@ -824,7 +824,7 @@ fn folder_menu_row(
             pos2(r.right() - 14., r.center().y),
             '\u{e73e}',
             12.,
-            FG,
+            theme::fg(),
         );
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -833,14 +833,14 @@ fn folder_menu_row(
 
 fn folder_action_row(ui: &mut Ui, icon: snapicon::Icon, label: &str) -> Response {
     let (r, resp) = hover_row(ui, 30.);
-    let col = if resp.hovered() { FG } else { FG2 };
+    let col = if resp.hovered() { theme::fg() } else { theme::fg2() };
     snapicon::paint_resp(ui, pos2(r.left() + 17., r.center().y), icon, 13., col, &resp);
     ui.painter().text(
         pos2(r.left() + 34., r.center().y),
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(13.5),
-        FG,
+        theme::fg(),
     );
     resp
 }
@@ -965,7 +965,7 @@ pub fn send_split_button(
         .on_hover_cursor(CursorIcon::PointingHand);
 
     let radius = (r.height() * 0.5).round() as u8;
-    p.rect_filled(r, radius, Color32::from_gray(204));
+    p.rect_filled(r, radius, theme::send_pill_bg());
     let shade = |resp: &Response| {
         Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8)
     };
@@ -989,7 +989,7 @@ pub fn send_split_button(
         },
         shade(&more_resp),
     );
-    let ink = Color32::from_gray(28);
+    let ink = theme::send_pill_ink();
     if stop {
         art::stop_icon(&p, main_r.center() + vec2(1., 0.), ink);
     } else {
@@ -1000,7 +1000,7 @@ pub fn send_split_button(
             pos2(r.left() + 32., r.top() + 6.),
             pos2(r.left() + 32., r.bottom() - 6.),
         ],
-        Stroke::new(1., Color32::from_gray(150)),
+        Stroke::new(1., theme::send_pill_divider()),
     );
     art::chevron(&p, more_r.center() + vec2(-1., 0.), Vec2::DOWN, ink);
     (main_resp, more_resp)
@@ -1018,11 +1018,11 @@ fn paint_keycaps(ui: &Ui, right_x: f32, center_y: f32, keys: &[&str], fg: Color3
         let w = (galley.size().x + 10.).max(18.);
         let cap = rect(pos2(cursor - w, center_y - 9.), w, 18.);
         ui.painter()
-            .rect_filled(cap, 4, Color32::from_white_alpha(12));
+            .rect_filled(cap, 4, theme::tint(12));
         ui.painter().rect_stroke(
             cap,
             4,
-            Stroke::new(1., Color32::from_white_alpha(22)),
+            Stroke::new(1., theme::tint(22)),
             StrokeKind::Inside,
         );
         ui.painter().galley(
@@ -1049,10 +1049,10 @@ fn send_menu_row(
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (r, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), sense);
     let fill = if checked {
-        Color32::from_white_alpha(14)
+        theme::tint(14)
     } else if enabled {
         if danger {
-            RED.gamma_multiply(motion::hover(ui.ctx(), &resp) * 0.16)
+            theme::red().gamma_multiply(motion::hover(ui.ctx(), &resp) * 0.16)
         } else {
             motion::hover_fill(ui.ctx(), &resp, 14)
         }
@@ -1061,27 +1061,27 @@ fn send_menu_row(
     };
     ui.painter().rect_filled(r, 7, fill);
     let text_col = if !enabled {
-        SUB.gamma_multiply(0.55)
+        theme::sub().gamma_multiply(0.55)
     } else if danger {
-        RED
+        theme::red()
     } else {
-        FG
+        theme::fg()
     };
     let icon_col = if !enabled {
-        SUB.gamma_multiply(0.55)
+        theme::sub().gamma_multiply(0.55)
     } else if danger {
-        RED
+        theme::red()
     } else if checked || resp.hovered() {
-        FG
+        theme::fg()
     } else {
-        FG2
+        theme::fg2()
     };
     snapicon::paint_resp(ui, pos2(r.left() + 17., r.center().y), icon, 13., icon_col, &resp);
     let right_used = if checked {
-        art::glyph(ui.painter(), pos2(r.right() - 14., r.center().y), '', 12., FG);
+        art::glyph(ui.painter(), pos2(r.right() - 14., r.center().y), '', 12., theme::fg());
         28.
     } else {
-        let cap_col = if enabled { SUB } else { SUB.gamma_multiply(0.55) };
+        let cap_col = if enabled { theme::sub() } else { theme::sub().gamma_multiply(0.55) };
         paint_keycaps(ui, r.right() - 8., r.center().y, keys, cap_col) + 12.
     };
     let label_w = (r.width() - 34. - right_used).max(60.);
@@ -1290,7 +1290,7 @@ pub fn button(ui: &mut Ui, rect: Rect, salt: &str, id: &str, name: &str) -> Resp
             pos2(left + 8., rect.center().y),
             snapicon::Icon::Signpost,
             13.5,
-            PURPLE,
+            theme::accent(),
             0.,
         );
         left += 22.;
@@ -1303,14 +1303,14 @@ pub fn button(ui: &mut Ui, rect: Rect, salt: &str, id: &str, name: &str) -> Resp
         pos2(left, rect.center().y - 9.),
         name,
         13.5,
-        FG2,
+        theme::fg2(),
         rect.right() - left - 18.,
     );
     art::chevron(
         ui.painter(),
         pos2(rect.right() - 9., rect.center().y),
         Vec2::DOWN,
-        SUB,
+        theme::sub(),
     );
     response.on_hover_text(match brand {
         Some(brand) => format!("{} · {name}\n{id}", brand.provider),
@@ -1323,18 +1323,18 @@ pub fn compact_row(ui: &mut Ui, selected: bool, id: &str, name: &str) -> Respons
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
     let brand = identify(id, name, "");
     let fill = if selected {
-        BLUE.gamma_multiply(0.18)
+        theme::primary().gamma_multiply(0.18)
     } else {
         motion::hover_fill(ui.ctx(), &resp, 14)
     };
     ui.painter().rect_filled(r, 7, fill);
     let center = pos2(r.left() + 18., r.center().y);
     if id.eq_ignore_ascii_case("adaptive") {
-        snapicon::paint(ui.painter(), center, snapicon::Icon::Signpost, 14., PURPLE, 0.);
+        snapicon::paint(ui.painter(), center, snapicon::Icon::Signpost, 14., theme::accent(), 0.);
     } else if let Some(brand) = &brand {
         brand.model.paint(ui, center, 19.);
     } else {
-        art::glyph(ui.painter(), center, '\u{e99a}', 14., SUB);
+        art::glyph(ui.painter(), center, '\u{e99a}', 14., theme::sub());
     }
     let font = if selected {
         semi(13.5)
@@ -1344,14 +1344,14 @@ pub fn compact_row(ui: &mut Ui, selected: bool, id: &str, name: &str) -> Respons
     let max_w = (r.width() - 62.).max(40.);
     let mut job = eframe::egui::text::LayoutJob::single_section(
         name.to_owned(),
-        TextFormat::simple(font, if selected { FG } else { FG2 }),
+        TextFormat::simple(font, if selected { theme::fg() } else { theme::fg2() }),
     );
     job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w);
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(
         pos2(r.left() + 36., r.center().y - galley.size().y * 0.5),
         galley,
-        FG,
+        theme::fg(),
     );
     if selected {
         art::glyph(
@@ -1359,7 +1359,7 @@ pub fn compact_row(ui: &mut Ui, selected: bool, id: &str, name: &str) -> Respons
             pos2(r.right() - 14., r.center().y),
             '\u{e73e}',
             12.,
-            BLUE,
+            theme::primary(),
         );
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -1395,7 +1395,7 @@ fn section_header(ui: &mut Ui, label: &str) {
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(11.5),
-        SUB,
+        theme::sub(),
     );
 }
 
@@ -1409,9 +1409,9 @@ fn paint_left_model_row(
 ) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
     let fill = if is_inspected {
-        Color32::from_white_alpha(20)
+        theme::tint(20)
     } else if is_current {
-        Color32::from_white_alpha(12)
+        theme::tint(12)
     } else {
         motion::hover_fill(ui.ctx(), &resp, 14)
     };
@@ -1420,11 +1420,11 @@ fn paint_left_model_row(
     let first = &group.variants[0];
     let center = pos2(r.left() + 17., r.center().y);
     if group.base_name.eq_ignore_ascii_case("adaptive") {
-        snapicon::paint(ui.painter(), center, snapicon::Icon::Signpost, 13.5, PURPLE, 0.);
+        snapicon::paint(ui.painter(), center, snapicon::Icon::Signpost, 13.5, theme::accent(), 0.);
     } else if let Some(brand) = identify(&first.value, &group.base_name, "") {
         brand.model.paint(ui, center, 18.);
     } else {
-        art::glyph(ui.painter(), center, '\u{e99a}', 13.5, SUB);
+        art::glyph(ui.painter(), center, '\u{e99a}', 13.5, theme::sub());
     }
 
     let is_free = cat.is_some_and(|e| e.is_free);
@@ -1444,14 +1444,14 @@ fn paint_left_model_row(
     job.append(
         &group.base_name,
         0.,
-        TextFormat::simple(FontId::proportional(13.), FG),
+        TextFormat::simple(FontId::proportional(13.), theme::fg()),
     );
     if !effort_tag.is_empty() && !group.is_fusion && !group.base_name.eq_ignore_ascii_case("adaptive")
     {
         job.append(
             &format!(" {effort_tag}"),
             0.,
-            TextFormat::simple(FontId::proportional(12.5), SUB),
+            TextFormat::simple(FontId::proportional(12.5), theme::sub()),
         );
     }
     job.wrap = eframe::egui::text::TextWrapping::truncate_at_width((text_limit - text_left).max(24.));
@@ -1460,7 +1460,7 @@ fn paint_left_model_row(
     ui.painter().galley(
         pos2(text_left, r.center().y - galley.size().y * 0.5),
         galley,
-        FG,
+        theme::fg(),
     );
 
     if is_new && !is_current {
@@ -1469,7 +1469,7 @@ fn paint_left_model_row(
             Align2::LEFT_CENTER,
             "New",
             semi(11.5),
-            BLUE,
+            theme::primary(),
         );
     }
 
@@ -1479,7 +1479,7 @@ fn paint_left_model_row(
             pos2(r.right() - 14., r.center().y),
             '\u{e73e}',
             11.5,
-            SUB,
+            theme::sub(),
         );
     } else if is_free {
         ui.painter().text(
@@ -1487,7 +1487,7 @@ fn paint_left_model_row(
             Align2::RIGHT_CENTER,
             "Free",
             FontId::proportional(12.),
-            BLUE,
+            theme::primary(),
         );
     } else {
         let bar = Rect::from_center_size(pos2(r.right() - 24., r.center().y), vec2(34., 4.));
@@ -1499,8 +1499,8 @@ fn paint_left_model_row(
 
 fn card_style() -> Frame {
     Frame::new()
-        .fill(Color32::from_gray(23))
-        .stroke(Stroke::new(1., Color32::from_white_alpha(22)))
+        .fill(theme::surface())
+        .stroke(Stroke::new(1., theme::border()))
         .corner_radius(12)
         .shadow(Shadow {
             offset: [0, 8],
@@ -1514,10 +1514,10 @@ fn effort_option_pill(ui: &mut Ui, label: &str, active: bool) -> Response {
     let w = (text_width(ui, label, FontId::proportional(11.5)) + 16.).max(40.);
     let (r, resp) = ui.allocate_exact_size(vec2(w, 23.), Sense::click());
     let fill = if active {
-        BLUE.gamma_multiply(0.28)
+        theme::primary().gamma_multiply(0.28)
     } else {
-        Color32::from_white_alpha(8).lerp_to_gamma(
-            Color32::from_white_alpha(20),
+        theme::tint(8).lerp_to_gamma(
+            theme::tint(20),
             motion::hover(ui.ctx(), &resp),
         )
     };
@@ -1528,9 +1528,9 @@ fn effort_option_pill(ui: &mut Ui, label: &str, active: bool) -> Response {
         Stroke::new(
             1.,
             if active {
-                BLUE.gamma_multiply(0.75)
+                theme::primary().gamma_multiply(0.75)
             } else {
-                Color32::from_white_alpha(18)
+                theme::tint(18)
             },
         ),
         StrokeKind::Inside,
@@ -1540,7 +1540,7 @@ fn effort_option_pill(ui: &mut Ui, label: &str, active: bool) -> Response {
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(11.5),
-        if active { FG } else { FG2 },
+        if active { theme::fg() } else { theme::fg2() },
     );
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -1599,20 +1599,20 @@ fn paint_detail_card(
             // Header: Model Name + Effort subtitle + Pin icon on the right.
             let (head_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
             let mut job = eframe::egui::text::LayoutJob::default();
-            job.append(&group.base_name, 0., TextFormat::simple(semi(14.), FG));
+            job.append(&group.base_name, 0., TextFormat::simple(semi(14.), theme::fg()));
             if !effective_thought.is_empty() && !group.is_fusion {
                 let mut suffix = format!(" {}", title_case_effort(effective_thought));
                 if cat.is_some_and(|c| c.name.contains("Thinking")) || active_var.thinking {
                     suffix.push_str(" Thinking");
                 }
-                job.append(&suffix, 0., TextFormat::simple(FontId::proportional(13.5), SUB));
+                job.append(&suffix, 0., TextFormat::simple(FontId::proportional(13.5), theme::sub()));
             }
             job.wrap = eframe::egui::text::TextWrapping::truncate_at_width((head_r.width() - 28.).max(60.));
             let galley = ui.painter().layout_job(job);
             ui.painter().galley(
                 pos2(head_r.left(), head_r.center().y - galley.size().y * 0.5),
                 galley,
-                FG,
+                theme::fg(),
             );
 
             let pin_r = Rect::from_center_size(pos2(head_r.right() - 10., head_r.center().y), vec2(24., 24.));
@@ -1623,7 +1623,7 @@ fn paint_detail_card(
                 pin_r.center(),
                 snapicon::Icon::Pin,
                 13.,
-                if is_pinned { BLUE } else { SUB },
+                if is_pinned { theme::primary() } else { theme::sub() },
                 &pin_resp,
             );
             if pin_resp.clicked() {
@@ -1631,7 +1631,7 @@ fn paint_detail_card(
             }
 
             if let Some(ctx) = cat.map(|c| c.context.as_str()).filter(|s| !s.is_empty()) {
-                ui.label(RichText::new(ctx).size(12.).color(SUB));
+                ui.label(RichText::new(ctx).size(12.).color(theme::sub()));
             }
             ui.add_space(10.);
 
@@ -1640,10 +1640,10 @@ fn paint_detail_card(
                 ui.label(
                     RichText::new("Automatically chooses the right model, effort, and speed for each prompt.")
                         .size(12.5)
-                        .color(SUB),
+                        .color(theme::sub()),
                 );
             } else if group.is_fusion {
-                ui.label(RichText::new("Fusion pair").size(12.).color(SUB));
+                ui.label(RichText::new("Fusion pair").size(12.).color(theme::sub()));
                 ui.add_space(4.);
                 ScrollArea::vertical()
                     .max_height(150.)
@@ -1658,14 +1658,14 @@ fn paint_detail_card(
                             let (r, resp) = hover_row(ui, 26.);
                             let sel = v.value == current_model;
                             if sel {
-                                ui.painter().rect_filled(r, 6, BLUE.gamma_multiply(0.22));
+                                ui.painter().rect_filled(r, 6, theme::primary().gamma_multiply(0.22));
                             }
                             text_fit(
                                 ui,
                                 pos2(r.left() + 8., r.center().y - 7.5),
                                 &label,
                                 12.,
-                                if sel { FG } else { FG2 },
+                                if sel { theme::fg() } else { theme::fg2() },
                                 r.width() - 16.,
                             );
                             if resp.clicked() {
@@ -1684,7 +1684,7 @@ fn paint_detail_card(
                         Align2::LEFT_CENTER,
                         "Reasoning Effort",
                         FontId::proportional(13.5),
-                        FG,
+                        theme::fg(),
                     );
                     let cur_label = thoughts
                         .iter()
@@ -1696,13 +1696,13 @@ fn paint_detail_card(
                         Align2::RIGHT_CENTER,
                         cur_label,
                         FontId::proportional(13.),
-                        FG2,
+                        theme::fg2(),
                     );
                     art::chevron(
                         ui.painter(),
                         pos2(r.right() - 8., r.center().y),
                         if state.effort_open { Vec2::UP } else { Vec2::DOWN },
-                        SUB,
+                        theme::sub(),
                     );
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         state.effort_open = !state.effort_open;
@@ -1735,7 +1735,7 @@ fn paint_detail_card(
                         } else {
                             "Fast Mode"
                         };
-                        ui.label(RichText::new(label).size(13.5).color(FG));
+                        ui.label(RichText::new(label).size(13.5).color(theme::fg()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "fast_mode_toggle", fast_on).clicked() {
                                 if !is_current_group {
@@ -1754,7 +1754,7 @@ fn paint_detail_card(
                 if group.has_priority() {
                     ui.add_space(6.);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Priority").size(13.5).color(FG));
+                        ui.label(RichText::new("Priority").size(13.5).color(theme::fg()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "priority_toggle", active_var.priority).clicked() {
                                 out.model = Some(group.resolve(
@@ -1769,7 +1769,7 @@ fn paint_detail_card(
                 if group.has_thinking_variant() {
                     ui.add_space(6.);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Thinking").size(13.5).color(FG));
+                        ui.label(RichText::new("Thinking").size(13.5).color(theme::fg()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "thinking_toggle", active_var.thinking).clicked() {
                                 out.model = Some(group.resolve(
@@ -1784,7 +1784,7 @@ fn paint_detail_card(
                 if group.has_long_ctx() {
                     ui.add_space(6.);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("1M context").size(13.5).color(FG));
+                        ui.label(RichText::new("1M context").size(13.5).color(theme::fg()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "long_ctx_toggle", active_var.long_ctx).clicked() {
                                 out.model = Some(group.resolve(
@@ -1803,12 +1803,12 @@ fn paint_detail_card(
             ui.separator();
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Cost").font(semi(13.)).color(FG));
+                ui.label(RichText::new("Cost").font(semi(13.)).color(theme::fg()));
                 ui.add_space(4.);
                 ui.label(
                     RichText::new("Higher effort consumes more tokens")
                         .size(11.5)
-                        .color(SUB),
+                        .color(theme::sub()),
                 );
             });
             ui.add_space(6.);
@@ -1834,7 +1834,7 @@ fn paint_detail_card(
                 Align2::CENTER_CENTER,
                 "Current",
                 FontId::proportional(11.5),
-                SUB,
+                theme::sub(),
             );
 
             // Inspected model bright white marker + label above the bar.
@@ -1848,21 +1848,21 @@ fn paint_detail_card(
                 Align2::CENTER_CENTER,
                 &group.base_name,
                 semi(11.5),
-                FG,
+                theme::fg(),
             );
 
             ui.add_space(6.);
             if let Some(entry) = cat {
                 if entry.is_free {
                     Frame::new()
-                        .fill(Color32::from_white_alpha(8))
+                        .fill(theme::tint(8))
                         .corner_radius(7)
                         .inner_margin(Margin::symmetric(10, 7))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Free").font(semi(13.5)).color(BLUE));
-                                ui.label(RichText::new("·  $0 / 1M tokens").size(12.).color(SUB));
+                                ui.label(RichText::new("Free").font(semi(13.5)).color(theme::primary()));
+                                ui.label(RichText::new("·  $0 / 1M tokens").size(12.).color(theme::sub()));
                             });
                         });
                 } else if !entry.input_label.is_empty() {
@@ -1878,8 +1878,8 @@ fn paint_detail_card(
                             let val = if val.is_empty() { "—" } else { val };
                             let frame = if highlight {
                                 Frame::new()
-                                    .fill(Color32::from_white_alpha(9))
-                                    .stroke(Stroke::new(1., Color32::from_white_alpha(14)))
+                                    .fill(theme::tint(9))
+                                    .stroke(Stroke::new(1., theme::tint(14)))
                                     .corner_radius(7)
                                     .inner_margin(Margin::symmetric(8, 6))
                             } else {
@@ -1888,12 +1888,12 @@ fn paint_detail_card(
                             frame.show(ui, |ui| {
                                 ui.vertical(|ui| {
                                     ui.set_width((col_w - if highlight { 16. } else { 12. }).max(50.));
-                                    ui.label(RichText::new(title).size(11.).color(SUB));
+                                    ui.label(RichText::new(title).size(11.).color(theme::sub()));
                                     ui.add_space(2.);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.;
-                                        ui.label(RichText::new(val).font(semi(13.5)).color(FG));
-                                        ui.label(RichText::new("/ 1M").size(11.).color(SUB));
+                                        ui.label(RichText::new(val).font(semi(13.5)).color(theme::fg()));
+                                        ui.label(RichText::new("/ 1M").size(11.).color(theme::sub()));
                                     });
                                 });
                             });
@@ -1978,14 +1978,14 @@ pub fn show_menu(
                     let mut search_ui = ui.new_child(UiBuilder::new().max_rect(search_r));
                     search_ui.horizontal_centered(|ui| {
                         let (icon_r, _) = ui.allocate_exact_size(vec2(22., 24.), Sense::hover());
-                        art::glyph(ui.painter(), icon_r.center(), '\u{e721}', 12.5, SUB);
+                        art::glyph(ui.painter(), icon_r.center(), '\u{e721}', 12.5, theme::sub());
                         let resp = ui.add(
                             TextEdit::singleline(&mut state.query)
                                 .desired_width((ui.available_width() - 32.).max(80.))
                                 .frame(Frame::NONE)
                                 .font(FontId::proportional(13.))
-                                .text_color(FG)
-                                .hint_text(RichText::new("Search all models").color(SUB)),
+                                .text_color(theme::fg())
+                                .hint_text(RichText::new("Search all models").color(theme::sub())),
                         );
                         if just_opened {
                             resp.request_focus();
@@ -2004,7 +2004,7 @@ pub fn show_menu(
                                 flt_r.center(),
                                 snapicon::Icon::Sliders,
                                 13.,
-                                if state.free_only { BLUE } else { SUB },
+                                if state.free_only { theme::primary() } else { theme::sub() },
                                 &flt,
                             );
                             if flt.clicked() {
@@ -2067,7 +2067,7 @@ pub fn show_menu(
                                     } else {
                                         "No matching models"
                                     })
-                                    .color(SUB)
+                                    .color(theme::sub())
                                     .size(13.),
                                 );
                                 return;
@@ -2172,7 +2172,7 @@ pub fn show_menu(
                             Align2::LEFT_CENTER,
                             "aicore model settings...",
                             FontId::proportional(12.5),
-                            SUB,
+                            theme::sub(),
                         );
                         if resp.clicked() {
                             out.manage = true;

@@ -33,8 +33,8 @@ impl App {
             .animate_bool_with_time(resp.id.with("active"), active, 0.15);
         let alpha = (on * 22.).max(motion::hover(ui.ctx(), &resp) * 14.);
         ui.painter()
-            .rect_filled(r, 9, Color32::from_white_alpha(alpha as u8));
-        art::glyph_resp(ui, center, icon, 14.5, FG2.lerp_to_gamma(FG, on), &resp);
+            .rect_filled(r, 9, theme::tint(alpha as u8));
+        art::glyph_resp(ui, center, icon, 14.5, theme::fg2().lerp_to_gamma(theme::fg(), on), &resp);
         resp
     }
 
@@ -47,10 +47,10 @@ impl App {
     }
 
     pub fn rail(&mut self, ui: &mut Ui, r: Rect) {
-        ui.painter().rect_filled(r, 0, Color32::from_gray(21));
+        ui.painter().rect_filled(r, 0, theme::chrome());
         ui.painter().line_segment(
             [r.right_top(), r.right_bottom()],
-            Stroke::new(1., Color32::from_white_alpha(8)),
+            Stroke::new(1., theme::border_subtle()),
         );
         let x = r.center().x;
         let home_view = self.view == View::Sessions && self.side_panel == SidePanel::Sessions;
@@ -112,7 +112,7 @@ impl App {
             self.desktop.inbox = true;
         }
         if self.desktop.alerts.iter().any(|a| !a.read) {
-            ui.painter().circle_filled(bell + vec2(7., -7.), 3., BLUE);
+            ui.painter().circle_filled(bell + vec2(7., -7.), 3., theme::primary());
         }
         if self
             .rail_button(
@@ -142,7 +142,7 @@ impl App {
                     pos2(row_r.left() + 14., row_r.center().y),
                     icon,
                     12.5,
-                    FG2,
+                    theme::fg2(),
                     &resp,
                 );
                 ui.painter().text(
@@ -150,7 +150,7 @@ impl App {
                     Align2::LEFT_CENTER,
                     label,
                     FontId::proportional(13.5),
-                    FG,
+                    theme::fg(),
                 );
                 if resp.clicked() {
                     pick = Some(label);
@@ -203,9 +203,9 @@ impl App {
         account::avatar(ui.painter(), avatar_c, 14. + grow * 1.5, &name);
         let online = self.cloud.snap.connected || self.hub.ready;
         let dot = avatar_c + vec2(10., 10.);
-        ui.painter().circle_filled(dot, 4.5, Color32::from_gray(21));
+        ui.painter().circle_filled(dot, 4.5, theme::chrome());
         ui.painter()
-            .circle_filled(dot, 3., if online { GREEN } else { SUB });
+            .circle_filled(dot, 3., if online { theme::green() } else { theme::sub() });
         self.account_menu(&resp);
     }
 
@@ -217,7 +217,7 @@ impl App {
             Align2::LEFT_CENTER,
             title,
             semi(15.),
-            FG,
+            theme::fg(),
         );
         let hide_r = Rect::from_center_size(pos2(r.right() - 16., head_y), vec2(24., 22.));
         if hit(ui, hide_r, "panel_hide")
@@ -226,7 +226,7 @@ impl App {
         {
             self.sidebar = false;
         }
-        art::panel_icon(ui.painter(), hide_r.center(), FG2);
+        art::panel_icon(ui.painter(), hide_r.center(), theme::fg2());
         head_y
     }
 
@@ -240,13 +240,13 @@ impl App {
 
     fn panel_section(ui: &mut Ui, label: &str) {
         ui.add_space(10.);
-        ui.label(RichText::new(label).font(semi(13.5)).color(FG));
+        ui.label(RichText::new(label).font(semi(13.5)).color(theme::fg()));
         ui.add_space(2.);
     }
 
     /// The organization's Devin bots, what needs you, and your Devin Cloud sessions.
     fn bots_panel(&mut self, ui: &mut Ui, r: Rect) {
-        ui.painter().rect_filled(r, 0, CHROME);
+        ui.painter().rect_filled(r, 0, theme::chrome());
         let head_y = self.panel_header(ui, r, "Bots");
         let new_r = Rect::from_center_size(pos2(r.right() - 42., head_y), vec2(24., 22.));
         if hit(ui, new_r, "bots_new")
@@ -255,7 +255,7 @@ impl App {
         {
             self.browse(&format!("{DEVIN_WEB}/bots"));
         }
-        art::glyph(ui.painter(), new_r.center(), '\u{e710}', 12., FG2);
+        art::glyph(ui.painter(), new_r.center(), '\u{e710}', 12., theme::fg2());
 
         let bots = self.cloud.snap.bots.clone();
         let needs_you = !self.chat.permissions.is_empty();
@@ -303,7 +303,7 @@ impl App {
                     } else {
                         "No bots in this organization yet."
                     })
-                    .color(SUB),
+                    .color(theme::sub()),
                 );
             }
             for (i, bot) in bots.iter().enumerate() {
@@ -327,7 +327,7 @@ impl App {
                     pos2(row_r.left() + 40., row_r.top() + 6.),
                     &bot.name,
                     13.5,
-                    FG,
+                    theme::fg(),
                     row_r.width() - 48.,
                 );
                 text_fit(
@@ -335,7 +335,7 @@ impl App {
                     pos2(row_r.left() + 40., row_r.top() + 25.),
                     &bot.description,
                     12.,
-                    SUB,
+                    theme::sub(),
                     row_r.width() - 48.,
                 );
                 if resp.clicked() {
@@ -348,25 +348,25 @@ impl App {
             if needs_you {
                 let (row_r, resp) = hover_row(ui, 30.);
                 ui.painter()
-                    .circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, AMBER);
+                    .circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, theme::amber());
                 text_fit(
                     ui,
                     pos2(row_r.left() + 22., row_r.top() + 7.),
                     &format!("{} needs permission", self.chat.title),
                     13.,
-                    FG,
+                    theme::fg(),
                     row_r.width() - 30.,
                 );
                 if resp.clicked() {
                     self.goto_view(View::Sessions);
                 }
             } else {
-                ui.label(RichText::new("Nothing waiting on you").color(SUB));
+                ui.label(RichText::new("Nothing waiting on you").color(theme::sub()));
             }
 
             Self::panel_section(ui, "Sessions");
             if cloud_sessions.is_empty() {
-                ui.label(RichText::new("No Devin Cloud sessions").color(SUB));
+                ui.label(RichText::new("No Devin Cloud sessions").color(theme::sub()));
             }
             for session in &cloud_sessions {
                 let (row_r, resp) = hover_row(ui, 40.);
@@ -375,14 +375,14 @@ impl App {
                     pos2(row_r.left() + 12., row_r.top() + 12.),
                     '\u{e753}',
                     11.,
-                    SUB,
+                    theme::sub(),
                 );
                 text_fit(
                     ui,
                     pos2(row_r.left() + 26., row_r.top() + 4.),
                     &session.title,
                     13.,
-                    FG,
+                    theme::fg(),
                     row_r.width() - 34.,
                 );
                 text_fit(
@@ -390,7 +390,7 @@ impl App {
                     pos2(row_r.left() + 26., row_r.top() + 22.),
                     &cloud::format_relative_time(&session.updated_at),
                     11.5,
-                    SUB,
+                    theme::sub(),
                     row_r.width() - 34.,
                 );
                 if resp.clicked() {
@@ -405,7 +405,7 @@ impl App {
 
     /// PRs that need attention: your open PRs first, then recently merged ones.
     fn review_panel(&mut self, ui: &mut Ui, r: Rect) {
-        ui.painter().rect_filled(r, 0, CHROME);
+        ui.painter().rect_filled(r, 0, theme::chrome());
         self.panel_header(ui, r, "Review");
         let login = self.github.login.clone();
         let mine: Vec<cloud::CloudPr> = self
@@ -437,7 +437,7 @@ impl App {
         ScrollArea::vertical().show(&mut list, |ui| {
             ui.set_width(ui.available_width());
             if !self.github.error.is_empty() && mine.is_empty() {
-                ui.add(Label::new(RichText::new(&self.github.error).color(SUB)).wrap());
+                ui.add(Label::new(RichText::new(&self.github.error).color(theme::sub())).wrap());
             }
             for (title, prs) in [("Your open PRs", &open_prs), ("Recently merged", &merged)] {
                 Self::panel_section(ui, &format!("{title} ({})", prs.len()));
@@ -448,7 +448,7 @@ impl App {
                         } else {
                             "None"
                         })
-                        .color(SUB),
+                        .color(theme::sub()),
                     );
                 }
                 for (i, pr) in prs.iter().enumerate() {
@@ -462,9 +462,9 @@ impl App {
                     ui.multiply_opacity(t);
                     let (row_r, resp) = hover_row(ui, 42.);
                     let color = match pr.state.as_str() {
-                        "MERGED" => PURPLE,
+                        "MERGED" => theme::accent(),
                         "DRAFT" => Color32::from_gray(140),
-                        _ => GREEN,
+                        _ => theme::green(),
                     };
                     art::pr_icon(
                         ui.painter(),
@@ -476,7 +476,7 @@ impl App {
                         pos2(row_r.left() + 26., row_r.top() + 4.),
                         &pr.title,
                         13.,
-                        FG,
+                        theme::fg(),
                         row_r.width() - 34.,
                     );
                     let sub = format!(
@@ -490,7 +490,7 @@ impl App {
                         pos2(row_r.left() + 26., row_r.top() + 22.),
                         &sub,
                         11.5,
-                        SUB,
+                        theme::sub(),
                         row_r.width() - 34.,
                     );
                     if resp.on_hover_text(&pr.title).clicked() {
