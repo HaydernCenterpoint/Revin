@@ -393,9 +393,6 @@ impl App {
         let menu = rect(pos2(x + 13., y - 13.), 71., 26.);
         self.agents_switcher(ui, menu);
         let content_left = bar.left() + chrome_w;
-        if matches!(self.view, View::Board | View::Split) && content_left >= menu.right() + 64. {
-            self.history_buttons(ui, pos2(content_left - 41., y), "sidebar_history");
-        }
         let vline_alpha = ((content_left - (menu.right() + 6.)) / 24.).clamp(0., 1.);
         if vline_alpha > 0. {
             p.vline(

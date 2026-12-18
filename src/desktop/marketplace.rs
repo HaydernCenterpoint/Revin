@@ -36,7 +36,7 @@ impl Gallery {
                 self.saved = Some(self.draft.clone());
                 self.error = None;
             }
-            Err(e) => self.error = Some(format!("Could not read RSCode settings. {e}")),
+            Err(e) => self.error = Some(format!("Could not read Devin IDE settings. {e}")),
         }
     }
 
@@ -48,7 +48,7 @@ impl Gallery {
             .unwrap_or_default();
         if self.saved.as_deref() != Some(current) {
             return Err(io::Error::other(
-                "The gallery changed in RSCode. Reload to see the new URL.",
+                "The gallery changed in Devin IDE. Reload to see the new URL.",
             ));
         }
         if self.draft.trim().is_empty() {

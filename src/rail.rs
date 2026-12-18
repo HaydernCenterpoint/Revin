@@ -14,7 +14,7 @@ pub enum SidePanel {
 }
 
 impl App {
-    // Keep navigation within the 185 px above the session
+    // Keep the seven navigation actions within the 185 px above the session
     // list in Board and Split, including while the sidebar is animating.
     fn compact_navigation(&self) -> bool {
         theme::desktop() && matches!(self.view, View::Board | View::Split) && !self.desktop_shell()
@@ -33,7 +33,7 @@ impl App {
     ) -> Response {
         let row_w = (r.width() - 16.).max(36.);
         let height = if self.compact_navigation() {
-            30.
+            24.
         } else if self.desktop_shell() {
             36.
         } else {
@@ -64,10 +64,7 @@ impl App {
         if label_alpha > 0.01 && row.width() > 54. {
             let text_col = if active { theme::primary() } else { theme::fg() };
             ui.painter().text(
-                pos2(
-                    r.left() + if self.compact_navigation() { 41. } else { 46. },
-                    row_y,
-                ),
+                pos2(r.left() + 46., row_y),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(13.),
@@ -136,40 +133,9 @@ impl App {
     fn rail_navigation(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) -> f32 {
         let desktop = self.desktop_shell();
         let x = r.left() + RAIL_W * 0.5;
-        if self.compact_navigation() {
-            use snapicon::Icon;
-            for (index, (icon, label)) in [
-                (Icon::Plus, "New session"),
-                (Icon::Clock, "Automations"),
-                (Icon::ShieldCheck, "Security"),
-                (Icon::GitPr, "Review"),
-                (Icon::BookOpen, "Wiki"),
-                (Icon::Sliders, "Customize"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let y = r.top() + 15. + index as f32 * 31.;
-                let response = self.sidebar_item(ui, r, y, icon, label, false, expand_t);
-                if response.clicked() {
-                    match icon {
-                        Icon::Plus => {
-                            self.open_new();
-                            self.goto_view(View::Sessions);
-                        }
-                        Icon::Clock => self.open_settings(SettingsTab::Automations),
-                        Icon::ShieldCheck => self.browse(&format!("{DEVIN_WEB}/settings/security")),
-                        Icon::GitPr => self.show_panel(SidePanel::Review),
-                        Icon::BookOpen => self.browse(&format!("{DEVIN_WEB}/wiki")),
-                        Icon::Sliders => self.open_tools(tools_view::ToolsTab::Plugins),
-                        _ => unreachable!(),
-                    }
-                    break;
-                }
-            }
-            return r.top() + 185.;
-        }
-        let (top, step, bottom) = if desktop {
+        let (top, step, bottom) = if self.compact_navigation() {
+            (15., 26., 14.)
+        } else if desktop {
             (22., 38., 22.)
         } else {
             (24., 34., 22.)
