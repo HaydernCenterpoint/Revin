@@ -28,13 +28,7 @@ impl ContextIndex {
         }
         self.folder = folder.to_path_buf();
         self.built = Some(Instant::now());
-        self.files = git::run_cmd(
-            "git",
-            &["ls-files", "--cached", "--others", "--exclude-standard"],
-            folder,
-        )
-        .map(|out| out.lines().map(str::to_owned).collect())
-        .unwrap_or_else(|| walk(folder));
+        self.files = workspace_files(folder);
         self.dirs = self
             .files
             .iter()
@@ -51,6 +45,23 @@ impl ContextIndex {
             .take(MAX_ROWS)
             .collect()
     }
+}
+
+pub(super) fn workspace_files(folder: &Path) -> Vec<String> {
+    // NUL delimiters prevent Git from quoting spaces, Unicode and control characters.
+    git::run_cmd(
+        "git",
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+        folder,
+    )
+    .map(|out| out.split_terminator('\0').map(str::to_owned).collect())
+    .unwrap_or_else(|| walk(folder))
 }
 
 /// Files under `root` outside Git: a few levels deep, skipping hidden and build folders.

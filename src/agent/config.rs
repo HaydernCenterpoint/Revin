@@ -28,6 +28,7 @@ pub struct Setting {
     pub current: String,
     pub choices: Vec<ConfigChoice>,
     pub groups: std::collections::HashMap<String, String>,
+    pub(super) has_acp_choices: bool,
 }
 
 impl Setting {
@@ -54,6 +55,7 @@ impl Setting {
             }
         }
         if !choices.is_empty() {
+            self.has_acp_choices = true;
             self.choices = choices;
             self.groups = groups;
         }

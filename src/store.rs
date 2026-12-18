@@ -98,7 +98,11 @@ pub fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    tmp.write_all(&serde_json::to_vec_pretty(value)?)?;
+    {
+        let mut writer = io::BufWriter::new(&mut tmp);
+        serde_json::to_writer_pretty(&mut writer, value)?;
+        writer.flush()?;
+    }
     tmp.as_file().sync_all()?;
     tmp.persist(path)?;
     Ok(())

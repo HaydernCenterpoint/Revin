@@ -116,17 +116,11 @@ impl App {
         } else {
             Id::unique(("chat_prompt", self.chat.tab_id))
         };
+        let queue_hint = running_cloud && self.prefs.desktop.queue && !self.chat.stopped;
         let hint = match (desktop, home) {
             (false, true) => "What should Devin work on?",
             (false, false) => "Ask Devin a follow-up",
             (true, true) => "Describe a task for Devin...",
-            _ if running_cloud && self.prefs.desktop.queue && !self.chat.stopped => {
-                if cfg!(target_os = "macos") {
-                    "Guide Devin while it works, or press ⌘ ↵ to queue"
-                } else {
-                    "Guide Devin while it works, or press Ctrl+Enter to queue"
-                }
-            }
             _ if !self.chat.waiting => "Ask a question or give direction",
             _ if self.prefs.desktop.queue && !self.chat.stopped => "Send to the queue",
             _ => "Guide Devin while it works",
@@ -139,10 +133,37 @@ impl App {
         let hint = RichText::new(hint)
             .font(font.clone())
             .extra_letter_spacing(if desktop { -0.23 } else { 0. });
-        let hint = if running_cloud && !theme::is_light() {
-            hint.color(Color32::from_gray(153))
+        let hint = if queue_hint {
+            let color = if theme::is_light() || theme::high_contrast() {
+                theme::fg2()
+            } else {
+                Color32::from_gray(153)
+            };
+            let mut job = text::LayoutJob::default();
+            let style = TextFormat {
+                extra_letter_spacing: -0.16,
+                ..TextFormat::simple(font.clone(), color)
+            };
+            job.append("Guide Devin while it works, or press ", 0., style.clone());
+            let modifier = if cfg!(target_os = "macos") {
+                " ⌘ "
+            } else {
+                " Ctrl "
+            };
+            for key in [modifier, " ↵ "] {
+                job.append(
+                    key,
+                    2.,
+                    TextFormat {
+                        background: theme::tint(12),
+                        ..TextFormat::simple(FontId::proportional(11.), color)
+                    },
+                );
+            }
+            job.append(" to queue", 1., style);
+            WidgetText::from(job)
         } else {
-            hint
+            WidgetText::from(hint)
         };
         ScrollArea::vertical().id_salt(id).show(&mut input, |ui| {
             let prompt = ui.add(

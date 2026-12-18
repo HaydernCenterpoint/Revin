@@ -370,6 +370,7 @@ impl App {
         self.focus_search = false;
         self.cloud = Default::default();
         self.hub = Default::default();
+        self.catalog = Default::default();
         self.signing_in = false;
         true
     }

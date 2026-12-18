@@ -713,6 +713,8 @@ impl App {
                 (Key::S, "Save file", base),
                 (Key::F, "Find in editor or settings", base),
                 (Key::H, "Replace in editor", base),
+                (Key::P, "Go to File", base),
+                (Key::G, "Go to Line", base),
             ] {
                 let editable = matches!(
                     key,
@@ -1289,6 +1291,15 @@ impl App {
         };
         let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
         let typing = ctx.egui_wants_keyboard_input();
+        if self.view == View::Split
+            || (self.view == View::Editor && self.ide.engine == ide::IdeEngine::BuiltIn)
+        {
+            let line = pressed(Modifiers::COMMAND, Key::G);
+            if line || pressed(Modifiers::COMMAND, Key::P) {
+                self.editor.open_picker(&self.folder, line);
+                return;
+            }
+        }
         if pressed(shifted, Key::A) {
             self.open_command_palette();
             self.desktop.category = Category::Sessions;
@@ -1349,6 +1360,9 @@ impl App {
     }
 
     pub fn desktop_dialogs(&mut self, ctx: &Context) {
+        if self.chat.permissions.is_empty() && self.editor.show_picker(ctx) {
+            return;
+        }
         if self.desktop.editor_settings {
             let dialog = Modal::new(Id::unique("editor_settings")).show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 70.).min(420.));

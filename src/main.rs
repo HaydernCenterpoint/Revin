@@ -1421,7 +1421,14 @@ impl App {
     fn split_divider(&mut self, ui: &mut Ui, area: Rect, agents: bool) -> f32 {
         let width = area.width();
         let minimum = 260_f32.min(width * 0.45);
-        let default = if agents { 371. } else { width * 0.48 };
+        let default = if agents && self.chatting && self.chat.is_cloud() {
+            // Keep the narrow composer until the other pane has room for its tools.
+            (width - 489.).min(width * 0.55).max(371.)
+        } else if agents {
+            371.
+        } else {
+            width * 0.48
+        };
         let left = self
             .prefs
             .desktop
@@ -1801,26 +1808,53 @@ fn main() -> eframe::Result {
                 .get(&FontFamily::Proportional)
                 .cloned()
                 .unwrap_or_default();
-            let first_readable =
-                |paths: Vec<PathBuf>| paths.into_iter().find_map(|path| fs::read(path).ok());
             let (regular, semibold) = platform::ui_fonts();
+            // macOS can provide both weights from the same variable font.
+            let mut loaded = std::collections::HashMap::new();
+            let mut first_readable = |paths: Vec<PathBuf>| {
+                paths.into_iter().find_map(|path| {
+                    loaded
+                        .entry(path)
+                        .or_insert_with_key(|path| fs::read(path).ok().map(FontData::from_owned))
+                        .clone()
+                })
+            };
             let mut semi_family = Vec::new();
-            let bundled_icons = include_bytes!("../assets/devin-icons.ttf").to_vec();
             // Position in the proportional family, so icons fall back from Segoe to the bundled font.
-            for (name, bytes, position) in [
-                ("Inter", Some(include_bytes!("../assets/Inter-Regular.ttf").to_vec()), Some(0)),
-                ("InterMedium", Some(include_bytes!("../assets/Inter-Medium.ttf").to_vec()), None),
+            for (name, font, position) in [
+                (
+                    "Inter",
+                    Some(FontData::from_static(include_bytes!(
+                        "../assets/Inter-Regular.ttf"
+                    ))),
+                    Some(0),
+                ),
+                (
+                    "InterMedium",
+                    Some(FontData::from_static(include_bytes!(
+                        "../assets/Inter-Medium.ttf"
+                    ))),
+                    None,
+                ),
                 ("UI", first_readable(regular), Some(1)),
                 ("UISemi", first_readable(semibold), None),
-                ("Icons", platform::icon_font(), Some(2)),
-                ("BundledIcons", Some(bundled_icons), Some(3)),
+                (
+                    "Icons",
+                    platform::icon_font().map(FontData::from_owned),
+                    Some(2),
+                ),
+                (
+                    "BundledIcons",
+                    Some(FontData::from_static(include_bytes!(
+                        "../assets/devin-icons.ttf"
+                    ))),
+                    Some(3),
+                ),
             ] {
-                let Some(bytes) = bytes else {
+                let Some(font) = font else {
                     continue;
                 };
-                fonts
-                    .font_data
-                    .insert(name.into(), FontData::from_owned(bytes).into());
+                fonts.font_data.insert(name.into(), font.into());
                 if let Some(position) = position {
                     let list = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
                     list.insert(position.min(list.len()), name.into());
@@ -1890,13 +1924,9 @@ fn main() -> eframe::Result {
             ctx.set_zoom_factor(prefs.desktop.zoom);
             let folder = env::current_dir()?;
 
-            let mut hub = agent::Hub::default();
-            hub.start(ctx.clone(), &folder);
             let mut cloud = cloud::CloudState::default();
             cloud.org_pref = prefs.org_id.clone();
             cloud.refresh(ctx.clone());
-            let mut catalog = agent::ModelCatalog::default();
-            catalog.fetch(ctx.clone());
             let mut git = git::GitState::default();
             git.refresh(ctx.clone(), &folder);
 
@@ -1905,9 +1935,10 @@ fn main() -> eframe::Result {
                 background: Vec::new(),
                 ctx: ctx.clone(),
                 auth: agent::Auth::check(ctx.clone(), false),
-                hub,
+                // poll_background starts the CLI hub and catalog after auth succeeds.
+                hub: Default::default(),
                 cloud,
-                catalog,
+                catalog: Default::default(),
                 git,
                 github: Default::default(),
                 bots_page: Default::default(),

@@ -2,6 +2,7 @@ use super::*;
 mod code;
 mod completion;
 mod inline;
+mod quick_open;
 mod search;
 pub use inline::InlineEdit;
 use search::FolderSearch;
@@ -70,6 +71,7 @@ pub use terminal::TerminalPane;
 
 #[derive(Default)]
 pub struct Editor {
+    quick_open: Option<quick_open::QuickOpen>,
     code: code::CodeView,
     completion: Option<completion::Suggestion>,
     find: FindBar,
@@ -81,6 +83,7 @@ pub struct Editor {
     pub mode: SidebarMode,
     file_filter: String,
     show_file_filter: bool,
+    root_collapsed: bool,
     search_query: String,
     search: FolderSearch,
     pub diff_view: Option<(String, String)>,
@@ -209,17 +212,28 @@ impl Editor {
         let tab = self.tabs.get(self.active)?;
         let (line, column) = tab.cursor;
         let language = self.code.language(tab);
+        let eol = if tab
+            .content
+            .split_once('\n')
+            .is_some_and(|(first, _)| first.ends_with('\r'))
+        {
+            "CRLF"
+        } else {
+            "LF"
+        };
         let position = if tab.compare {
             "Comparing unsaved changes".to_owned()
         } else {
             format!("Ln {line}, Col {column}")
         };
         Some(format!(
-            "{position}     Tab Size: 4     UTF-8     {language}"
+            "{position}     Tab Size: 4     UTF-8     {eol}     {language}"
         ))
     }
 
     pub fn reset_search(&mut self) {
+        self.quick_open = None;
+        self.root_collapsed = false;
         self.search = FolderSearch::default();
     }
 
@@ -235,13 +249,13 @@ impl Editor {
     }
 
     pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
-        self.diff_view = None;
         if let Some(i) = self.tabs.iter().position(|tab| tab.path == path) {
             self.active = i
         } else {
             self.tabs.push(Tab::read(path)?);
             self.active = self.tabs.len() - 1
         }
+        self.diff_view = None;
         Ok(())
     }
 
@@ -457,9 +471,18 @@ impl App {
             .to_string();
         let name_r = centered_label(
             ui,
-            body.min + vec2(4., 13.),
+            body.min
+                + if theme::desktop() {
+                    vec2(13., 15.)
+                } else {
+                    vec2(4., 13.)
+                },
             if theme::desktop() { "Explorer" } else { &name },
-            semi(13.),
+            if theme::desktop() {
+                FontId::proportional(13.)
+            } else {
+                semi(13.)
+            },
             theme::fg(),
             body.width() - 95.,
         );
@@ -469,10 +492,55 @@ impl App {
             Sense::hover(),
         )
         .on_hover_text(self.folder.display().to_string());
-        let new_r =
-            Rect::from_center_size(pos2(body.right() - 40., body.top() + 13.), vec2(24., 22.));
-        let new_btn = hit(ui, new_r, "explorer_new").on_hover_text("New file");
-        if new_btn.clicked()
+        let mut top = body.top() + 32.;
+        let (new_file, refresh) = if theme::desktop() {
+            let button = rect(pos2(body.right() - 24., body.top() + 3.), 24., 24.);
+            let more = hit(ui, button, "explorer_more").on_hover_text("More actions");
+            art::icon_resp(
+                ui,
+                button.center(),
+                snapicon::Icon::More,
+                14.,
+                theme::fg2(),
+                &more,
+            );
+            let mut new_file = false;
+            let mut refresh = false;
+            motion::menu(&more, 170., |ui| {
+                ui.set_min_width(154.);
+                new_file = ui.button("New file…").clicked();
+                if ui.button("Go to File…").clicked() {
+                    self.editor.open_picker(&self.folder, false);
+                }
+                if ui
+                    .selectable_label(self.editor.show_file_filter, "Filter files")
+                    .clicked()
+                {
+                    self.editor.show_file_filter = !self.editor.show_file_filter;
+                    self.editor.file_filter.clear();
+                    self.editor.root_collapsed = false;
+                }
+                refresh = ui.button("Refresh").clicked();
+            });
+            (new_file, refresh)
+        } else {
+            let new_r =
+                Rect::from_center_size(pos2(body.right() - 40., body.top() + 13.), vec2(24., 22.));
+            let new_btn = hit(ui, new_r, "explorer_new").on_hover_text("New file");
+            art::glyph_resp(ui, new_r.center(), '\u{e710}', 11.5, theme::fg2(), &new_btn);
+            let refresh_r = new_r.translate(vec2(26., 0.));
+            let exp_ref = hit(ui, refresh_r, "explorer_refresh").on_hover_text("Refresh");
+            art::glyph_resp(
+                ui,
+                refresh_r.center(),
+                '\u{e72c}',
+                11.5,
+                theme::fg2(),
+                &exp_ref,
+            );
+            (new_btn.clicked(), exp_ref.clicked())
+        };
+        if new_file
             && let Some(path) = rfd::FileDialog::new()
                 .set_directory(&self.folder)
                 .save_file()
@@ -482,41 +550,38 @@ impl App {
                 Err(e) => self.notice = e.to_string(),
             }
         }
-        art::glyph_resp(ui, new_r.center(), '\u{e710}', 11.5, theme::fg2(), &new_btn);
-        let refresh_r =
-            Rect::from_center_size(pos2(body.right() - 14., body.top() + 13.), vec2(24., 22.));
-        let exp_ref = hit(ui, refresh_r, "explorer_refresh").on_hover_text("Refresh");
-        if exp_ref.clicked() {
+        if refresh {
             self.editor.tree.clear();
             self.git.refresh(self.ctx.clone(), &self.folder);
         }
-        art::glyph_resp(ui, refresh_r.center(), '\u{e72c}', 11.5, theme::fg2(), &exp_ref);
-
-        let mut top = body.top() + 32.;
         if theme::desktop() {
-            let button = rect(pos2(body.right() - 78., body.top() + 1.), 24., 24.);
-            let response = hit(ui, button, "filter_files").on_hover_text("Filter files");
-            art::icon_resp(
-                ui,
-                button.center(),
-                snapicon::Icon::Sliders,
-                14.,
-                theme::fg2(),
-                &response,
-            );
-            if response.clicked() {
-                self.editor.show_file_filter = !self.editor.show_file_filter;
-                self.editor.file_filter.clear();
+            let root = rect(pos2(body.left(), top + 1.), body.width(), 22.);
+            if hit(ui, root, "explorer_root").clicked() {
+                self.editor.root_collapsed = !self.editor.root_collapsed;
             }
+            let direction = if self.editor.root_collapsed {
+                Vec2::X
+            } else {
+                Vec2::Y
+            };
+            art::chevron(
+                ui.painter(),
+                root.left_center() + vec2(5., 0.),
+                direction,
+                theme::fg(),
+            );
             centered_label(
                 ui,
-                pos2(body.left() + 8., top + 10.),
+                root.left_center() + vec2(15., 0.),
                 &name.to_uppercase(),
                 semi(11.),
                 theme::fg(),
-                body.width() - 12.,
+                body.width() - 16.,
             );
-            top += 22.;
+            if self.editor.root_collapsed {
+                return;
+            }
+            top = root.bottom();
         }
         if !theme::desktop() || self.editor.show_file_filter {
             let filter_r = rect(pos2(body.left(), top), body.width(), 28.);
@@ -526,7 +591,10 @@ impl App {
         let filter = self.editor.file_filter.to_lowercase();
         let mut tree = child(
             ui,
-            Rect::from_min_max(pos2(body.left(), top), body.max),
+            Rect::from_min_max(
+                pos2(body.left() + if theme::desktop() { 17. } else { 0. }, top),
+                body.max,
+            ),
             "explorer_tree",
         );
         if theme::desktop() {
@@ -750,7 +818,8 @@ impl App {
             p.rect_filled(bar, 0, theme::chrome());
             let path = rect(bar.left_bottom(), area.width(), 26.);
             p.line_segment([path.left_bottom(), path.right_bottom()], rule);
-            let body = Rect::from_min_max(path.left_bottom(), area.max);
+            let top = path.left_bottom() + vec2(0., if desktop_editor { 1. } else { 0. });
+            let body = Rect::from_min_max(top, area.max);
             (path, body)
         } else {
             let status = Rect::from_min_max(pos2(area.left(), area.bottom() - 28.), area.max);
@@ -918,7 +987,13 @@ impl App {
                         .to_string_lossy()
                         .to_string();
                     let icon_width = if compact_tabs { 22. } else { 0. };
-                    let padding = if compact_tabs { 60. } else { 46. };
+                    let padding = if desktop_editor {
+                        66.
+                    } else if compact_tabs {
+                        60.
+                    } else {
+                        46.
+                    };
                     let w = text_width(ui, &name, FontId::proportional(13.)) + padding;
                     let (r, resp) = ui.allocate_exact_size(vec2(w, tab_height), Sense::click());
                     let active = i == self.editor.active;
@@ -968,8 +1043,9 @@ impl App {
                             .rect_filled(close_r, 5, theme::tint(18));
                     }
                     if tab.dirty() && !close_resp.hovered() {
-                        ui.painter().circle_filled(close_r.center(), 3.5, theme::fg2());
-                    } else if active || resp.hovered() || close_resp.hovered() {
+                        ui.painter()
+                            .circle_filled(close_r.center(), 2.5, theme::fg());
+                    } else if desktop_editor || active || resp.hovered() || close_resp.hovered() {
                         art::glyph(ui.painter(), close_r.center(), '\u{e711}', 8.5, theme::fg2());
                     }
                     if close_resp.clicked() {
@@ -1031,15 +1107,23 @@ impl App {
             motion::OPEN,
         ));
         let jump = tab.jump_line.take();
-        let range = self.editor.find.show(&mut body, &mut tab.content)
-            .or_else(|| jump.map(|line| line_cursor(&tab.content, line)));
+        let range = if self.editor.quick_open.is_some() {
+            None
+        } else {
+            self.editor
+                .find
+                .show(&mut body, &mut tab.content)
+                .or_else(|| jump.map(|line| line_cursor(&tab.content, line)))
+        };
         let wrap = self.prefs.desktop.word_wrap;
         let font = FontId::monospace(self.prefs.desktop.editor_size);
         let desktop = theme::desktop();
         let mut accepted_language = None;
         let code = &mut self.editor.code;
         let can_compare = desktop && tab.dirty() && !self.editor.find.open && jump.is_none();
-        if !can_compare || ui.input(|i| i.key_pressed(Key::Escape)) {
+        if !can_compare
+            || (self.editor.quick_open.is_none() && ui.input(|i| i.key_pressed(Key::Escape)))
+        {
             tab.compare = false;
         }
         if can_compare {
@@ -1069,6 +1153,11 @@ impl App {
             ScrollArea::both()
         };
         let mut quote = None;
+        let gutter_width = if desktop_editor && !tab.compare && font.size <= 14. {
+            59.
+        } else {
+            70.
+        };
         // Keep the scroll offset while the comparison is being built.
         if tab.compare && code.preview().is_none() {
             body.spinner();
@@ -1076,7 +1165,7 @@ impl App {
             scroll.id_salt(&tab.path).show(&mut body, |ui| {
                 ui.horizontal_top(|ui| {
                     if desktop {
-                        ui.add_space(70.);
+                        ui.add_space(gutter_width);
                     } else if !wrap {
                         let lines = (1..=tab.content.matches('\n').count() + 1)
                             .map(|n| format!("{n:>4}"))
@@ -1094,7 +1183,8 @@ impl App {
                         code.layout(ui, text.as_str(), font.size, width)
                     };
                     let editor_id = ui.make_persistent_id((&tab.path, tab.compare));
-                    let accepted = if !tab.compare && range.is_none() {
+                    let suggest = !tab.compare && range.is_none() && self.editor.quick_open.is_none();
+                    let accepted = if suggest {
                         completion::accept(ui, editor_id, &mut self.editor.completion, &tab.content)
                     } else {
                         self.editor.completion = None;
@@ -1108,6 +1198,7 @@ impl App {
                         } else {
                             &mut tab.content
                         };
+                    let bytes = buffer.as_str().len();
                     let mut editor = TextEdit::multiline(buffer)
                         .id(editor_id)
                         .code_editor()
@@ -1119,14 +1210,14 @@ impl App {
                     if desktop {
                         editor = editor.layouter(&mut layouter);
                     }
-                    let mut output = editor.show(ui);
+                    let mut output = code::show_editor(ui, editor, bytes);
                     if accepted && output.response.changed() {
                         let language = code.language(tab);
                         let name = if language.is_empty() { "Other" } else { language };
                         accepted_language = Some(name.to_owned());
                     }
                     if desktop {
-                        if let Some(hunk) = code.gutter(ui, &output, font.size) {
+                        if let Some(hunk) = code.gutter(ui, &output, font.size, gutter_width) {
                             hunk.revert(tab);
                             ui.ctx().request_repaint();
                             return;
@@ -1151,7 +1242,7 @@ impl App {
                             }
                         }
                     }
-                    if range.is_none() && !tab.compare {
+                    if suggest {
                         completion::show(ui, &output, &mut self.editor.completion, &tab.content, &font);
                     }
                     if let Some(range) = range {
@@ -1207,13 +1298,28 @@ impl App {
         let path = if compact_tabs { tab.path.strip_prefix(&self.folder).unwrap_or(&tab.path) } else { &tab.path };
         let path_text = path.display().to_string();
         let dirty = tab.dirty();
+        let inset = if desktop_editor {
+            let (icon, color) = file_icon(path);
+            snapicon::paint(
+                &p,
+                status.left_center() + vec2(28., 0.),
+                icon,
+                14.,
+                color,
+                0.,
+            );
+            40.
+        } else {
+            14.
+        };
         text_fit(
             ui,
-            pos2(status.left() + 14., status.center().y - 8.),
+            pos2(status.left() + inset, status.center().y - 8.),
             &path_text,
             12.,
             theme::sub(),
             status.width()
+                - (inset - 14.)
                 - if can_compare {
                     110.
                 } else if compact_tabs {

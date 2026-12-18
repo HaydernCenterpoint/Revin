@@ -168,15 +168,28 @@ pub struct SavedSession {
 }
 
 pub fn saved_sessions() -> Vec<SavedSession> {
-    aicore::store::list()
-        .into_iter()
-        .filter(|t| !t.messages.is_empty())
-        .map(|t| {
-            let title = t.messages.iter().find(|m| m.role == aicore::message::Role::User).map(|m| m.text()).unwrap_or_default();
-            let title = title.lines().find(|l| !l.trim().is_empty()).unwrap_or("aicore session").trim().chars().take(64).collect();
-            SavedSession { id: t.id, title, model: t.model, workspace: PathBuf::from(t.workspace), updated: t.updated as i64 }
+    let mut sessions: Vec<_> = aicore::store::summaries()
+        .filter_map(|t| {
+            let title = t
+                .prompt?
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("aicore session")
+                .trim()
+                .chars()
+                .take(64)
+                .collect();
+            Some(SavedSession {
+                id: t.id,
+                title,
+                model: t.model,
+                workspace: PathBuf::from(t.workspace),
+                updated: t.updated as i64,
+            })
         })
-        .collect()
+        .collect();
+    sessions.sort_by_key(|session| std::cmp::Reverse(session.updated));
+    sessions
 }
 
 pub fn iso(secs: i64) -> String {
