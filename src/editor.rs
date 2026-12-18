@@ -1,4 +1,6 @@
 use super::*;
+mod search;
+use search::FolderSearch;
 use std::{
     collections::HashMap,
     io::{self, BufRead, BufReader},
@@ -12,6 +14,7 @@ struct Tab {
     path: PathBuf,
     original: String,
     content: String,
+    jump_line: Option<usize>,
 }
 
 impl Tab {
@@ -28,6 +31,7 @@ impl Tab {
             path,
             original: content.clone(),
             content,
+            jump_line: None,
         })
     }
     fn dirty(&self) -> bool {
@@ -51,13 +55,6 @@ pub enum SidebarMode {
     Files,
     Search,
     Git,
-}
-
-#[derive(Clone)]
-struct SearchHit {
-    path: PathBuf,
-    line: usize,
-    preview: String,
 }
 
 pub struct TerminalPane {
@@ -173,7 +170,7 @@ pub struct Editor {
     pub mode: SidebarMode,
     file_filter: String,
     search_query: String,
-    search_hits: Vec<SearchHit>,
+    search: FolderSearch,
     pub diff_view: Option<(String, String)>,
 }
 
@@ -283,62 +280,20 @@ impl FindBar {
     }
 }
 
-fn search_dir(root: &Path, query_lc: &str, hits: &mut Vec<SearchHit>, budget: &mut usize) {
-    if *budget == 0 || hits.len() >= 150 {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if *budget == 0 || hits.len() >= 150 {
-            return;
-        }
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_s = name.to_string_lossy();
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_dir() {
-            if matches!(
-                name_s.as_ref(),
-                ".git" | "target" | "node_modules" | ".venv" | "dist" | "build"
-            ) {
-                continue;
-            }
-            search_dir(&path, query_lc, hits, budget);
-        } else if ft.is_file() {
-            *budget = budget.saturating_sub(1);
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.len() > 400_000 {
-                continue;
-            }
-            let Ok(body) = fs::read_to_string(&path) else {
-                continue;
-            };
-            if body.contains('\0') {
-                continue;
-            }
-            for (idx, line) in body.lines().enumerate() {
-                if line.to_lowercase().contains(query_lc) {
-                    hits.push(SearchHit {
-                        path: path.clone(),
-                        line: idx + 1,
-                        preview: line.trim().chars().take(90).collect(),
-                    });
-                    if hits.len() >= 150 {
-                        return;
-                    }
-                }
-            }
-        }
-    }
+fn line_cursor(content: &str, line: usize) -> text::CCursorRange {
+    let offset: usize = content
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1))
+        .map(|row| row.chars().count())
+        .sum();
+    text::CCursorRange::one(text::CCursor::new(offset))
 }
 
 impl Editor {
+    pub fn reset_search(&mut self) {
+        self.search = FolderSearch::default();
+    }
+
     pub fn refresh(&mut self) {
         self.tree.clear();
         for tab in &mut self.tabs {
@@ -569,23 +524,18 @@ impl App {
             "Search in folder",
         );
         let submitted = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        if submitted && !self.editor.search_query.trim().is_empty() {
-            self.editor.search_hits.clear();
-            let mut budget = 1200;
-            search_dir(
-                &self.folder,
-                &self.editor.search_query.trim().to_lowercase(),
-                &mut self.editor.search_hits,
-                &mut budget,
-            );
+        let search = &mut self.editor.search;
+        if resp.changed() {
+            *search = FolderSearch::default();
         }
+        if submitted {
+            search.start(&self.folder, &self.editor.search_query, ui.ctx());
+        }
+        search.poll();
         ui.painter().text(
             pos2(body.left() + 4., field_r.bottom() + 14.),
             Align2::LEFT_CENTER,
-            format!(
-                "{} matches · press Enter to search",
-                self.editor.search_hits.len()
-            ),
+            search.status(),
             FontId::proportional(11.5),
             theme::sub(),
         );
@@ -596,7 +546,7 @@ impl App {
         );
         let mut open = None;
         ScrollArea::vertical().show(&mut list, |ui| {
-            for found in &self.editor.search_hits {
+            for found in search.hits() {
                 let rel = found
                     .path
                     .strip_prefix(&self.folder)
@@ -621,14 +571,15 @@ impl App {
                     r.width() - 14.,
                 );
                 if resp.clicked() {
-                    open = Some(found.path.clone());
+                    open = Some((found.path.clone(), found.line));
                 }
             }
         });
-        if let Some(path) = open
-            && let Err(e) = self.editor.open(path)
-        {
-            self.notice = e.to_string();
+        if let Some((path, line)) = open {
+            match self.editor.open(path) {
+                Ok(()) => self.editor.tabs[self.editor.active].jump_line = Some(line),
+                Err(e) => self.notice = e.to_string(),
+            }
         }
     }
 
@@ -799,13 +750,14 @@ impl App {
         if self.editor.tabs.is_empty() {
             let c = area.center();
             art::devin_logo(&p, c + vec2(0., -36.), theme::sub().gamma_multiply(0.55));
-            p.text(
-                c,
-                Align2::CENTER_CENTER,
-                "Open a file from the explorer to start editing",
+            let hint = p.layout(
+                "Open a file from the explorer to start editing".into(),
                 FontId::proportional(14.),
                 theme::sub(),
+                (area.width() - 24.).max(1.),
             );
+            let hint_rect = Rect::from_center_size(c, hint.size());
+            p.galley(hint_rect.min, hint, theme::sub());
             let open_r = Rect::from_center_size(c + vec2(0., 36.), vec2(120., 30.));
             if ui.place(open_r, Button::new("Open folder...")).clicked() {
                 self.pick_folder();
@@ -919,7 +871,9 @@ impl App {
             Id::unique(("code_tab", &tab.path)),
             motion::OPEN,
         ));
-        let range = self.editor.find.show(&mut body, &mut tab.content);
+        let jump = tab.jump_line.take();
+        let range = self.editor.find.show(&mut body, &mut tab.content)
+            .or_else(|| jump.map(|line| line_cursor(&tab.content, line)));
         let wrap = self.prefs.desktop.word_wrap;
         let font = FontId::monospace(self.prefs.desktop.editor_size);
         let scroll = if wrap {
@@ -951,6 +905,9 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .show(ui);
                 if let Some(range) = range {
+                    if jump.is_some() {
+                        output.response.request_focus();
+                    }
                     let start = output.galley.pos_from_cursor(range.secondary);
                     let end = output.galley.pos_from_cursor(range.primary);
                     let rect = start.union(end).translate(output.galley_pos.to_vec2());
@@ -1127,6 +1084,13 @@ impl App {
             resp.request_focus();
         }
     }
+}
+
+#[test]
+fn jump_to_line_counts_characters_and_clamps_stale_hits() {
+    let code = "àβ\r\nline\n";
+    assert_eq!(line_cursor(code, 2).primary, text::CCursor::new(4));
+    assert_eq!(line_cursor(code, 9).primary, text::CCursor::new(code.chars().count()));
 }
 
 #[test]

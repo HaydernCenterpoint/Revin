@@ -6,6 +6,40 @@ const GAP: f32 = 12.;
 
 type CardFn = fn(&mut App, &mut Ui, Rect);
 
+struct HomeGrid {
+    width: f32,
+    stacked: bool,
+}
+
+impl HomeGrid {
+    fn new(available: f32) -> Self {
+        let stacked = available < 480. + 64.;
+        let margin = if stacked { 20. } else { 32. };
+        Self {
+            width: (available - 2. * margin).clamp(0., 900.),
+            stacked,
+        }
+    }
+
+    fn card_rects(&self, origin: Pos2, height: f32) -> [Rect; 5] {
+        let step = height + GAP;
+        if self.stacked {
+            return std::array::from_fn(|i| {
+                rect(origin + vec2(0., i as f32 * step), self.width, height)
+            });
+        }
+        let half = (self.width - GAP) / 2.;
+        let quarter = (self.width - 2. * GAP) / 4.;
+        [
+            rect(origin, half, height),
+            rect(origin + vec2(half + GAP, 0.), half, height),
+            rect(origin + vec2(0., step), quarter, height),
+            rect(origin + vec2(quarter + GAP, step), quarter * 2., height),
+            rect(origin + vec2(quarter * 3. + GAP * 2., step), quarter, height),
+        ]
+    }
+}
+
 /// One line in the Pull requests card.
 struct PrLine {
     title: String,
@@ -20,16 +54,18 @@ struct PrLine {
 impl App {
     pub fn home(&mut self, ui: &mut Ui, area: Rect) {
         self.art.background(ui, area);
-        let grid_w = (area.width() - 64.).clamp(480., 900.);
-        let comp_w = grid_w * 0.763;
+        let grid = HomeGrid::new(area.width());
+        let comp_w = if grid.stacked { grid.width } else { grid.width * 0.763 };
         let comp_h = model_picker::extra_height(comp_w)
             + if self.attachments.is_empty() {
                 120.
             } else {
                 148.
             };
-        let card_h = ((area.height() - comp_h - 96. - GAP - 64.) / 2.).clamp(150., 190.);
-        let block_h = 38. + comp_h + 58. + card_h * 2. + GAP;
+        let rows = if grid.stacked { 5. } else { 2. };
+        let gaps = (rows - 1.) * GAP;
+        let card_h = ((area.height() - comp_h - 96. - gaps - 64.) / rows).clamp(150., 190.);
+        let block_h = 38. + comp_h + 58. + card_h * rows + gaps;
         let top_margin = ((area.height() - block_h) / 2.).max(20.);
         let mut dashboard = child(ui, area, "dashboard");
         ScrollArea::vertical()
@@ -47,11 +83,11 @@ impl App {
                     comp_w,
                     comp_h,
                 );
-                self.home_content(ui, content, composer, grid_w, card_h);
+                self.home_content(ui, content, composer, &grid, card_h);
             });
     }
 
-    fn home_content(&mut self, ui: &mut Ui, area: Rect, composer: Rect, grid_w: f32, card_h: f32) {
+    fn home_content(&mut self, ui: &mut Ui, area: Rect, composer: Rect, grid: &HomeGrid, card_h: f32) {
         // The logo and composer rise in first, then the cards follow one after another.
         let t = self.reveal(ui, 0.);
         let composer = composer.translate(vec2(0., (1. - t) * 16.));
@@ -94,28 +130,16 @@ impl App {
             }
         }
 
-        let left = area.center().x - grid_w / 2.;
-        let half = (grid_w - GAP) / 2.;
-        let quarter = (grid_w - 2. * GAP) / 4.;
-        let row1 = composer.bottom() + 58.;
-        let row2 = row1 + card_h + GAP;
-        let cards: [(CardFn, Rect); 5] = [
-            (Self::activity_card, rect(pos2(left, row1), half, card_h)),
-            (
-                Self::recent_card,
-                rect(pos2(left + half + GAP, row1), half, card_h),
-            ),
-            (Self::usage_card, rect(pos2(left, row2), quarter, card_h)),
-            (
-                Self::prs_card,
-                rect(pos2(left + quarter + GAP, row2), quarter * 2., card_h),
-            ),
-            (
-                Self::month_card,
-                rect(pos2(left + quarter * 3. + GAP * 2., row2), quarter, card_h),
-            ),
+        let origin = pos2(area.center().x - grid.width / 2., composer.bottom() + 58.);
+        let cards: [CardFn; 5] = [
+            Self::activity_card,
+            Self::recent_card,
+            Self::usage_card,
+            Self::prs_card,
+            Self::month_card,
         ];
-        for (i, (draw, r)) in cards.into_iter().enumerate() {
+        let rects = grid.card_rects(origin, card_h);
+        for (i, (draw, r)) in cards.into_iter().zip(rects).enumerate() {
             let t = self.reveal(ui, 0.08 + i as f32 * 0.06);
             let r = r.translate(vec2(0., (1. - t) * 20.));
             let mut card_ui = ui.new_child(UiBuilder::new().id_salt(("home_card", i)).max_rect(r));
@@ -972,4 +996,22 @@ fn count_days<'a>(timestamps: impl Iterator<Item = &'a str>) -> HashMap<NaiveDat
             .or_insert(0) += 1;
     }
     days
+}
+
+#[test]
+fn dashboard_cards_fit_the_split_pane_and_keep_the_wide_grid() {
+    for available in [435., 543., 544., 900., 1400.] {
+        let grid = HomeGrid::new(available);
+        let origin = pos2((available - grid.width) / 2., 0.);
+        let cards = grid.card_rects(origin, 150.);
+        for card in cards {
+            assert!(card.left() >= 0. && card.right() <= available);
+        }
+        if available < 544. {
+            assert!(cards.windows(2).all(|pair| pair[0].bottom() + GAP == pair[1].top()));
+        } else {
+            assert_eq!(cards[0].top(), cards[1].top());
+            assert_eq!(cards[2].top(), cards[4].top());
+        }
+    }
 }

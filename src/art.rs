@@ -4,8 +4,17 @@ use crate::{
 };
 use eframe::egui::*;
 
+struct DotWave {
+    canvas: Rect,
+    painted: Rect,
+    time: f32,
+    shape: Shape,
+}
+
 pub struct Horizon {
     grain: Option<(TextureHandle, [usize; 2], ThemeId)>,
+    wave: Option<DotWave>,
+    animation_time: f32,
     glass: TextureHandle,
     glass_theme: ThemeId,
     /// The whole window below the title bar. The wallpaper is laid out on this rect, so opening
@@ -212,11 +221,9 @@ fn push_disc(mesh: &mut epaint::Mesh, center: Pos2, radius: f32, color: Color32,
     }
 }
 
-/// Paints the GPU-batched animated Polymet halftone dot-wave and drifting sparkles directly on `canvas`.
-fn paint_animated_polymet(ui: &Ui, canvas: Rect, painted: Rect, id: ThemeId, time: f32) {
+/// Build one mesh for the Polymet halftone wave and drifting sparkles.
+fn dot_wave(canvas: Rect, painted: Rect, id: ThemeId, time: f32) -> Shape {
     let p = id.palette();
-    let painter = ui.painter().with_clip_rect(painted);
-    painter.rect_filled(painted, 0, p.bg);
 
     let cell = 13.0_f32;
     let cw = canvas.width().max(1.);
@@ -292,9 +299,7 @@ fn paint_animated_polymet(ui: &Ui, canvas: Rect, painted: Rect, id: ThemeId, tim
         }
     }
 
-    if !mesh.is_empty() {
-        painter.add(Shape::mesh(mesh));
-    }
+    Shape::mesh(mesh)
 }
 
 impl Horizon {
@@ -303,6 +308,8 @@ impl Horizon {
         let glass = build_glass(ctx, id);
         Self {
             grain: None,
+            wave: None,
+            animation_time: 0.,
             glass,
             glass_theme: id,
             canvas: Rect::NOTHING,
@@ -315,6 +322,7 @@ impl Horizon {
             self.glass = build_glass(ctx, id);
             self.glass_theme = id;
             self.grain = None;
+            self.wave = None;
         }
     }
 
@@ -328,15 +336,28 @@ impl Horizon {
         // Fill the full visible height even while a screen transition slides `area` down.
         let painted = Rect::from_x_y_ranges(area.x_range(), area.y_range().union(ui.clip_rect().y_range()))
             .intersect(canvas);
-        let time = if self.animated {
+        if self.animated && ui.input(|i| i.focused) {
+            self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
             ui.ctx().request_repaint();
-            ui.input(|i| i.time) as f32
-        } else {
-            0.
-        };
+        }
+        let time = if self.animated { self.animation_time } else { 0. };
 
         if !id.palette().classic_horizon {
-            paint_animated_polymet(ui, canvas, painted, id, time);
+            // Mesh shapes share their vertex buffers via Arc, including on unrelated UI repaints.
+            if self.wave.as_ref().is_some_and(|wave| {
+                wave.canvas != canvas || wave.painted != painted || wave.time != time
+            }) {
+                self.wave = None;
+            }
+            let wave = self.wave.get_or_insert_with(|| DotWave {
+                canvas,
+                painted,
+                time,
+                shape: dot_wave(canvas, painted, id, time),
+            });
+            let painter = ui.painter().with_clip_rect(painted);
+            painter.rect_filled(painted, 0, id.palette().bg);
+            painter.add(wave.shape.clone());
             return painted;
         }
 
@@ -504,6 +525,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wave_reuses_static_frames_and_pauses_when_unfocused() {
+        let ctx = Context::default();
+        let mut art = Horizon::new(&ctx);
+        let mut frame = |animated, focused, width| {
+            art.animated = animated;
+            let area = Rect::from_min_size(Pos2::ZERO, vec2(width, 300.));
+            let input = RawInput { focused, screen_rect: Some(area), ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                art.background(ui, area);
+            });
+            output.textures_delta.clear();
+            let Shape::Mesh(mesh) = &art.wave.as_ref().unwrap().shape else { panic!() };
+            mesh.clone()
+        };
+        let first = frame(false, true, 400.);
+        assert!(std::sync::Arc::ptr_eq(&first, &frame(false, true, 400.)));
+        assert!(!std::sync::Arc::ptr_eq(&first, &frame(false, true, 500.)));
+        let moving = frame(true, true, 500.);
+        assert!(std::sync::Arc::ptr_eq(&moving, &frame(true, false, 500.)));
+        assert!(!std::sync::Arc::ptr_eq(&moving, &frame(true, true, 500.)));
+    }
+
+    #[test]
     fn theme_waves_animate_over_time_and_differ_across_palettes() {
         let t0 = theme_wave(ThemeId::Tide, 0.45, 0.50, 0.0);
         let t1 = theme_wave(ThemeId::Tide, 0.45, 0.50, 2.2);
@@ -513,4 +557,3 @@ mod tests {
         assert_ne!(ember, moss);
     }
 }
-

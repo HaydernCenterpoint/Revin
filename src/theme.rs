@@ -119,7 +119,7 @@ const fn make(
         mix(surface, fg, 8)
     };
     let fg2 = mix(fg, bg, if light { 20 } else { 18 });
-    let sub = mix(fg, bg, if light { 44 } else { 42 });
+    let sub = mix(fg, bg, if light { 36 } else { 42 });
     let (green, red, amber) = if light {
         (rgb(18, 138, 68), rgb(208, 48, 52), rgb(188, 122, 12))
     } else {
@@ -498,6 +498,20 @@ pub fn rscode_theme_settings(id: ThemeId) -> (&'static str, serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_theme_secondary_text_meets_normal_text_contrast() {
+        fn luminance(color: Color32) -> f32 {
+            let linear = Rgba::from(color);
+            0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b()
+        }
+        for palette in PALETTES.iter().filter(|p| p.light) {
+            for background in [palette.bg, palette.surface, palette.surface_alt, palette.chrome] {
+                let ratio = (luminance(background) + 0.05) / (luminance(palette.sub) + 0.05);
+                assert!(ratio >= 4.5, "{} on {background:?}: {ratio}", palette.name);
+            }
+        }
+    }
 
     #[test]
     fn tide_is_default_with_exact_cognition_colors() {

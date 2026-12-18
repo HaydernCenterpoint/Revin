@@ -532,6 +532,9 @@ impl App {
     }
 
     pub fn set_folder(&mut self, dir: PathBuf) {
+        if self.folder != dir {
+            self.editor.reset_search();
+        }
         self.folder = dir.clone();
         self.ide.open_folder(&dir);
         self.prefs.recent_folders.retain(|f| f != &dir);
