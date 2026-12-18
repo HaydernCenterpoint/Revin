@@ -539,8 +539,6 @@ struct App {
     selected: Option<Selection>,
     draft: String,
     attachments: Vec<crate::attachments::Attachment>,
-    /// Workspace files and folders for the composer's + menu.
-    context: add_menu::ContextIndex,
     /// Search and selection state for the composer's / menu.
     slash: slash_menu::SlashState,
     /// Search state for the composer's model picker.
@@ -2021,7 +2019,6 @@ fn main() -> eframe::Result {
                 selected: None,
                 draft: String::new(),
                 attachments: Vec::new(),
-                context: Default::default(),
                 slash: Default::default(),
                 model_picker_state: Default::default(),
                 search: String::new(),

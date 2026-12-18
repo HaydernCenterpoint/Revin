@@ -1,51 +1,12 @@
 //! The composer's + menu, like the Devin app's: attach files, or add workspace files, folders,
 //! Git changes, MCP servers, skills, earlier conversations and terminal output as context.
 use super::*;
-use containers::menu::{MenuConfig, SubMenu};
-use std::{path::Path, time::Instant};
+use containers::menu::SubMenu;
+use std::path::Path;
 use tools_view::ToolsTab;
 
 /// Attachments are text context, so each one stays under this size.
 const MAX_ATTACHMENT: usize = 200_000;
-/// Rows shown in the Files and Directories lists.
-const MAX_ROWS: usize = 60;
-
-/// Workspace files and folders, refreshed when the folder changes or the list is a few seconds old.
-#[derive(Default)]
-pub struct ContextIndex {
-    folder: PathBuf,
-    built: Option<Instant>,
-    files: Vec<String>,
-    dirs: Vec<String>,
-    pub query: String,
-}
-
-impl ContextIndex {
-    fn refresh(&mut self, folder: &Path) {
-        let fresh = self.built.is_some_and(|t| t.elapsed().as_secs() < 15);
-        if fresh && self.folder == folder {
-            return;
-        }
-        self.folder = folder.to_path_buf();
-        self.built = Some(Instant::now());
-        self.files = workspace_files(folder);
-        self.dirs = self
-            .files
-            .iter()
-            .filter_map(|f| f.rsplit_once('/').map(|(dir, _)| dir.to_owned()))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-    }
-
-    fn matching<'a>(&self, list: &'a [String]) -> Vec<&'a String> {
-        let query = self.query.to_lowercase();
-        list.iter()
-            .filter(|path| path.to_lowercase().contains(&query))
-            .take(MAX_ROWS)
-            .collect()
-    }
-}
 
 pub(super) fn workspace_files(folder: &Path) -> Vec<String> {
     // NUL delimiters prevent Git from quoting spaces, Unicode and control characters.
@@ -132,8 +93,7 @@ fn menu_item(ui: &mut Ui, icon: char, label: &str, has_sub: bool) -> Response {
 /// What the user picked in the + menu. Applied after the menu closes.
 enum Pick {
     AttachFiles,
-    File(String),
-    Directory(String),
+    Directory,
     WorkingChanges,
     Commit(String, String),
     Mention(String),
@@ -146,36 +106,18 @@ enum Pick {
 impl App {
     /// The + button's menu. `anchor` is the button's response.
     pub fn add_menu(&mut self, anchor: &Response) {
-        // Lists keep the menu open while typing in their search box and close it on a pick.
-        let searchable = || {
-            MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        };
         let mut pick = None;
         motion::menu(anchor, 230., |ui| {
             if menu_item(ui, '\u{e723}', "Attach files", false).clicked() {
                 pick = Some(Pick::AttachFiles);
             }
             ui.separator();
-            let files_btn = menu_item(ui, '\u{e8a5}', "Files", true);
-            SubMenu::new()
-                .config(searchable())
-                .show(ui, &files_btn, |ui| {
-                    self.context.refresh(&self.folder);
-                    let files = self.context.files.clone();
-                    pick = pick
-                        .take()
-                        .or(self.path_list(ui, &files, '\u{e8a5}', Pick::File));
-                });
-            let dirs_btn = menu_item(ui, '\u{e8b7}', "Directories", true);
-            SubMenu::new()
-                .config(searchable())
-                .show(ui, &dirs_btn, |ui| {
-                    self.context.refresh(&self.folder);
-                    let dirs = self.context.dirs.clone();
-                    pick = pick
-                        .take()
-                        .or(self.path_list(ui, &dirs, '\u{e8b7}', Pick::Directory));
-                });
+            if menu_item(ui, '\u{e8a5}', "Files", false).clicked() {
+                pick = Some(Pick::AttachFiles);
+            }
+            if menu_item(ui, '\u{e8b7}', "Directories", false).clicked() {
+                pick = Some(Pick::Directory);
+            }
             let git_btn = menu_item(ui, '\u{f8f0}', "Git", true);
             SubMenu::new().show(ui, &git_btn, |ui| {
                 if !self.git.info.is_repo {
@@ -268,95 +210,43 @@ impl App {
         }
     }
 
-    /// Search box and matching paths for the Files and Directories submenus.
-    fn path_list(
-        &mut self,
-        ui: &mut Ui,
-        list: &[String],
-        icon: char,
-        make: fn(String) -> Pick,
-    ) -> Option<Pick> {
-        let width = 300.;
-        ui.set_min_width(width);
-        ui.set_max_width(width);
-        let (r, _) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
-        search_field(ui, r, &mut self.context.query, "Search").request_focus();
-        ui.add_space(4.);
-        let matches = self.context.matching(list);
-        if matches.is_empty() {
-            ui.add_space(4.);
-            ui.label(RichText::new("No matches").size(12.5).color(theme::sub()));
-            return None;
-        }
-        let mut picked = None;
-        ScrollArea::vertical()
-            .auto_shrink([false, true])
-            .max_height(280.)
-            .show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 1.;
-                for path in matches {
-                    let (row_r, resp) = hover_row(ui, 28.);
-                    let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
-                    art::glyph_resp(ui, pos2(row_r.left() + 14., row_r.center().y), icon, 12.5, color, &resp);
-                    let (name, parent) = match path.rsplit_once('/') {
-                        Some((dir, leaf)) => (leaf, Some(dir)),
-                        None => (path.as_str(), None),
-                    };
-                    let name_font = FontId::proportional(13.);
-                    let name_avail = (row_r.width() - 36.).max(40.);
-                    let name_w = text_width(ui, name, name_font.clone()).min(name_avail);
-                    centered_label(
-                        ui,
-                        pos2(row_r.left() + 30., row_r.center().y),
-                        name,
-                        name_font,
-                        theme::fg(),
-                        name_w,
-                    );
-                    if let Some(dir) = parent {
-                        let dir_x = row_r.left() + 30. + name_w + 8.;
-                        let dir_avail = row_r.right() - dir_x - 8.;
-                        if dir_avail > 28. {
-                            centered_label(
-                                ui,
-                                pos2(dir_x, row_r.center().y),
-                                dir,
-                                FontId::proportional(11.5),
-                                theme::sub(),
-                                dir_avail,
-                            );
-                        }
-                    }
-                    if resp.on_hover_text(path.as_str()).clicked() {
-                        picked = Some(make(path.clone()));
-                    }
+    fn attach_folder(&mut self) {
+        let Some(dir) = rfd::FileDialog::new()
+            .set_directory(&self.folder)
+            .pick_folder()
+        else {
+            return;
+        };
+        let listing = workspace_files(&dir);
+        let label = dir
+            .strip_prefix(&self.folder)
+            .ok()
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(|rel| format!("{}/", rel.to_string_lossy().replace('\\', "/")))
+            .unwrap_or_else(|| {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                if name.is_empty() {
+                    dir.display().to_string()
+                } else {
+                    format!("{name}/")
                 }
             });
-        picked
+        let body = if listing.is_empty() {
+            format!("Directory {label} in {}\n(empty)", dir.display())
+        } else {
+            format!(
+                "Directory {label} in {}\n{}",
+                dir.display(),
+                listing.join("\n")
+            )
+        };
+        self.attachments.push((label, head(&body).into()));
     }
 
     fn apply_pick(&mut self, pick: Pick) {
-        self.context.query.clear();
         match pick {
             Pick::AttachFiles => self.attach_file(),
-            Pick::File(rel) => self.attach_path(&self.folder.join(&rel), rel),
-            Pick::Directory(dir) => {
-                let prefix = format!("{dir}/");
-                let listing: Vec<&str> = self
-                    .context
-                    .files
-                    .iter()
-                    .filter(|f| f.starts_with(&prefix))
-                    .map(String::as_str)
-                    .collect();
-                let body = format!(
-                    "Directory {prefix} in {}:\n{}",
-                    self.folder.display(),
-                    listing.join("\n")
-                );
-                self.attachments.push((prefix, head(&body).into()));
-            }
+            Pick::Directory => self.attach_folder(),
             Pick::WorkingChanges => {
                 match git::run_cmd("git", &["diff", "HEAD"], &self.folder) {
                     Some(diff) if !diff.trim().is_empty() => {
