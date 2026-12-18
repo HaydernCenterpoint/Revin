@@ -733,13 +733,20 @@ impl App {
         } else {
             String::new()
         };
-        let inset = if search_visible { 9. } else { 8. };
+        let inset = if search_visible { 9 } else { 8 };
         let list = Rect::from_min_max(
-            pos2(nav_r.left() + inset, nav_top),
-            nav_r.max - vec2(8., 8.),
+            pos2(nav_r.left(), nav_top),
+            nav_r.max - vec2(0., 8.),
         );
         let mut nav = child(ui, list, "settings_navigation");
+        nav.spacing_mut().scroll.bar_outer_margin = 1.;
         ScrollArea::vertical()
+            .content_margin(Margin {
+                left: inset,
+                right: 8,
+                ..Default::default()
+            })
+            .auto_shrink([false, false])
             .id_salt("settings_sections")
             .show(&mut nav, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
@@ -1007,17 +1014,20 @@ impl App {
         );
         let mut body = child(
             ui,
-            body_r.translate(vec2(0., (1. - t) * 10.)),
+            Rect::from_x_y_ranges(nav_r.right()..=shell.right(), body_r.y_range())
+                .translate(vec2(0., (1. - t) * 10.)),
             "settings_body",
         );
         body.multiply_opacity(t);
         if desktop {
             body.spacing_mut().interact_size.y = 28.;
         }
-        ScrollArea::vertical()
-            .id_salt(self.settings_tab)
-            .show(&mut body, |ui| {
-                ui.set_width(ui.available_width());
+        let scroll = ScrollArea::vertical().id_salt(self.settings_tab);
+        scroll_column(
+            &mut body,
+            scroll,
+            body_r.width(),
+            |ui| {
                 match self.settings_tab {
                     SettingsTab::Account => self.settings_account(ui),
                     SettingsTab::Shortcuts => self.keyboard_shortcuts(ui),
@@ -1042,7 +1052,8 @@ impl App {
                     SettingsTab::Harness => self.settings_harness(ui),
                     SettingsTab::About => self.settings_about(ui),
                 }
-            });
+            },
+        );
     }
 
     fn cycle_picker(&mut self, ui: &mut Ui) {

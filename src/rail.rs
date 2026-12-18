@@ -405,8 +405,8 @@ impl App {
             self.session_list_ui(
                 &mut mid,
                 Rect::from_min_max(
-                    pos2(mid_rect.left() + 8., list_top),
-                    pos2(mid_rect.right() - 8., mid_rect.bottom()),
+                    pos2(mid_rect.left(), list_top),
+                    mid_rect.max,
                 ),
             );
         }

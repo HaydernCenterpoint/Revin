@@ -961,6 +961,7 @@ impl App {
             ),
             "tabs",
         );
+        strip.spacing_mut().scroll.dormant_handle_opacity = 0.;
         let mut activate = None;
         let mut close = None;
         let strip_id = strip.scope_id().with("visible_tab");
@@ -1162,6 +1163,9 @@ impl App {
 
         let tab = &mut self.editor.tabs[self.editor.active];
         let mut body = child(ui, body_r, "code");
+        // Keep both axes clear of the last visible line and the text cursor.
+        let bars = &mut body.spacing_mut().scroll;
+        bars.floating_allocated_width = bars.bar_width + bars.bar_outer_margin;
         body.multiply_opacity(motion::appear(
             ui.ctx(),
             Id::unique(("code_tab", &tab.path)),

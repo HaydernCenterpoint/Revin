@@ -55,6 +55,7 @@ use store::{Prefs, Session};
 
 const TOP_BAR: f32 = 40.;
 const SIDEBAR_W: f32 = 300.;
+const RESIZE_MARGIN: f32 = 5.;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy, Hash, Debug)]
 pub enum View {
@@ -413,6 +414,33 @@ fn child(ui: &mut Ui, r: Rect, salt: &str) -> Ui {
     sub.set_clip_rect(r.intersect(ui.clip_rect()));
     sub
 }
+
+/// Scroll over the entire pane, keeping the text column centered independently
+/// of the scrollbar. Margins can exceed the i8 range of egui's content_margin.
+fn scroll_column(pane: &mut Ui, scroll: ScrollArea, width: f32, contents: impl FnOnce(&mut Ui)) {
+    let height = pane.available_height();
+    if height <= 0. {
+        return;
+    }
+    // A tall minimum thumb would leave no drag travel in a short pane.
+    let style = &mut pane.spacing_mut().scroll;
+    style.handle_min_length = style.handle_min_length.min(height * 0.5);
+    scroll
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.)
+        .show(pane, |ui| {
+            let bounds = ui.available_rect_before_wrap();
+            let inset = ((bounds.width() - width) * 0.5).max(0.);
+            let column = bounds.shrink2(vec2(inset, 0.));
+            ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
+                let clip = Rect::from_x_y_ranges(column.x_range(), ui.clip_rect().y_range());
+                ui.shrink_clip_rect(clip);
+                ui.set_width(column.width());
+                contents(ui);
+            });
+        });
+}
+
 fn stamp(s: &str) -> i64 {
     cloud::parse_time(s).map(|t| t.timestamp()).unwrap_or(0)
 }
@@ -1361,15 +1389,16 @@ impl App {
         }
         self.session_list_ui(
             ui,
-            Rect::from_min_max(row.left_bottom() + vec2(0., 4.), r.max - vec2(8., 6.)),
+            Rect::from_min_max(pos2(r.left(), row.bottom() + 4.), r.max - vec2(0., 6.)),
         );
     }
 
     fn session_list_ui(&mut self, ui: &mut Ui, r: Rect) {
         let entries = self.matching_sessions();
         let mut list = child(ui, r, "sessions");
+        list.spacing_mut().scroll.bar_outer_margin = 1.;
         let mut open = None;
-        ScrollArea::vertical().show(&mut list, |ui| {
+        scroll_column(&mut list, ScrollArea::vertical(), r.width() - 16., |ui| {
             self.tab_list(ui);
             ui.spacing_mut().item_spacing.y = 1.;
             if entries.is_empty() && self.background.is_empty() {
@@ -1478,7 +1507,7 @@ impl App {
         let Some(pos) = ctx.pointer_hover_pos() else {
             return;
         };
-        let margin = 5.;
+        let margin = RESIZE_MARGIN;
         let west = pos.x < screen.left() + margin;
         let east = pos.x > screen.right() - margin;
         let north = pos.y < screen.top() + margin;
@@ -1519,6 +1548,10 @@ impl eframe::App for App {
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
         self.art.animated = self.prefs.desktop.animated_bg;
         let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
+        // The dashboard and its cards reveal their bars on hover.
+        if self.view == View::Sessions && !self.chatting {
+            ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
+        }
         if signed_in {
             self.desktop_shortcuts(&ctx);
         }

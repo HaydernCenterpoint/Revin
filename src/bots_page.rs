@@ -1008,11 +1008,12 @@ impl App {
         }
 
         let body_r = Rect::from_min_max(
-            pos2(r.left() + 8., r.top() + if desktop { 43. } else { 48. }),
-            pos2(r.right() - 8., r.bottom() - 8.),
+            pos2(r.left(), r.top() + if desktop { 43. } else { 48. }),
+            pos2(r.right(), r.bottom() - 8.),
         );
         let mut body_ui = child(ui, body_r, "bots_sidebar_body");
-        ScrollArea::vertical().auto_shrink([false, false]).show(&mut body_ui, |ui| {
+        body_ui.spacing_mut().scroll.bar_outer_margin = 1.;
+        scroll_column(&mut body_ui, ScrollArea::vertical(), body_r.width() - 16., |ui| {
             if self.loading_bots() {
                 let fill = theme::desktop_card();
                 ui.spacing_mut().item_spacing.y = 6.;
@@ -1336,9 +1337,8 @@ impl App {
             pos2(area.left(), header_bottom),
             pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
         );
-        let col_w = transcript_r.width().min(column_width);
-        let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
-        let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
+        let col_w = composer_w;
+        let mut transcript_ui = child(ui, transcript_r, "bot_transcript_col");
         let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
         let show_activity = self.bots_page.show_activity;
         let active_tool_status = self.chat.items.iter().rev().find_map(|item| match item {
@@ -1372,13 +1372,14 @@ impl App {
             desktop,
             &bot_name,
         ));
-        ScrollArea::vertical()
+        let scroll = ScrollArea::vertical()
             .id_salt(("bot_messages", self.chat.tab_id, active_id))
-            .auto_shrink([false, false])
-            .stick_to_bottom(self.bots_page.scroll_to_bottom)
-            .show(&mut transcript_ui, |ui| {
-                ui.set_width(col_w);
-                ui.set_max_width(col_w);
+            .stick_to_bottom(self.bots_page.scroll_to_bottom);
+        scroll_column(
+            &mut transcript_ui,
+            scroll,
+            col_w,
+            |ui| {
                 ui.add_space(8.);
 
                 if display_items.is_empty() {
@@ -1595,7 +1596,8 @@ impl App {
                     }
                 }
                 ui.add_space(16.);
-            });
+            },
+        );
 
         // Floating top-center bot avatar badge with subtle fade scrim over scrolled messages.
         paint_top_fade(
@@ -1607,7 +1609,7 @@ impl App {
         let header_cx = if compact_header {
             (top.left() + 40. + top.right() - 136.) * 0.5
         } else {
-            col_r.center().x
+            area.center().x
         };
         let radius = if large_avatar { 30. } else { 19. };
         let av_center = pos2(header_cx, area.top() + radius + 9.);
@@ -1780,7 +1782,7 @@ impl App {
 
         if !self.chat.permissions.is_empty() {
             let comp_top = transcript_bottom;
-            let pr = rect(pos2(col_r.center().x - col_w * 0.5 + 12., comp_top - 68.), col_w - 24., 58.);
+            let pr = rect(pos2(area.center().x - col_w * 0.5 + 12., comp_top - 68.), col_w - 24., 58.);
             let mut permission_ui = child(ui, pr, "bot_permission_card");
             Frame::new().fill(theme::surface_alt()).stroke(Stroke::new(1., theme::amber().gamma_multiply(0.45))).corner_radius(12).inner_margin(Margin::symmetric(12, 8)).show(&mut permission_ui, |ui| {
                 ui.set_width(pr.width() - 24.);
@@ -2044,9 +2046,9 @@ impl App {
     fn bot_settings_drawer(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter().rect_filled(area, 0, theme::chrome());
         ui.painter().line_segment([area.left_top(), area.left_bottom()], Stroke::new(1., theme::border_subtle()));
-        let inner = area.shrink2(vec2(18., 16.));
+        let inner = area.shrink2(vec2(0., 16.));
         let mut su = child(ui, inner, "bot_settings_inner");
-        ScrollArea::vertical().auto_shrink([false, false]).show(&mut su, |ui| {
+        scroll_column(&mut su, ScrollArea::vertical(), inner.width() - 36., |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Bot settings").font(semi(14.)).color(theme::fg()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

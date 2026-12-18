@@ -309,13 +309,16 @@ impl App {
         let mut nav = child(
             ui,
             Rect::from_min_max(
-                side.min + vec2(8., if compact { 8. } else { 45. }),
-                side.max - vec2(8., 8.),
+                side.min + vec2(0., if compact { 8. } else { 45. }),
+                side.max - vec2(0., 8.),
             ),
             "customize_sidebar",
         );
+        nav.spacing_mut().scroll.bar_outer_margin = 1.;
         ScrollArea::vertical()
             .id_salt("customizations")
+            .content_margin(Margin::symmetric(8, 0))
+            .auto_shrink([false, false])
             .show(&mut nav, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 let (primary, extra) = CUSTOMIZE.split_at(4);
@@ -513,7 +516,18 @@ impl App {
             pos2(x + width, panel.bottom() - 16.),
         );
         let mut body = child(ui, bounds, "customize_content");
+        // Filters use the centered column. The list also scrolls in the side margins.
+        let viewport = Rect::from_x_y_ranges(panel.x_range(), bounds.y_range());
+        body.set_clip_rect(viewport.intersect(ui.clip_rect()));
         self.tool_content(&mut body, focus_filter);
+    }
+
+    fn tool_list(ui: &mut Ui, id: impl AsIdSalt, contents: impl FnOnce(&mut Ui)) {
+        let bounds = ui.available_rect_before_wrap();
+        let pane = Rect::from_x_y_ranges(ui.clip_rect().x_range(), bounds.y_range());
+        let mut list = child(ui, pane, "tool_list");
+        let scroll = ScrollArea::vertical().id_salt(id);
+        scroll_column(&mut list, scroll, bounds.width(), contents);
     }
 
     fn tools_mcp(&mut self, ui: &mut Ui) {
@@ -533,7 +547,7 @@ impl App {
         }
         let mut toggle: Option<(String, bool)> = None;
         let mut open_path: Option<PathBuf> = None;
-        ScrollArea::vertical().id_salt("mcp_list").show(ui, |ui| {
+        Self::tool_list(ui, "mcp_list", |ui| {
             for s in &self.hub.mcp_servers {
                 card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -619,7 +633,7 @@ impl App {
         let q = self.model_filter.to_lowercase();
         let mut chosen = None;
         let mut reset = false;
-        ScrollArea::vertical().id_salt("models_list").show(ui, |ui| {
+        Self::tool_list(ui, "models_list", |ui| {
             if !self.prefs.model.is_empty() {
                 if ui.button("Use account default").clicked() {
                     reset = true;
@@ -729,9 +743,10 @@ impl App {
             .iter()
             .filter(|plugin| plugin.name.to_lowercase().contains(&filter))
             .collect();
-        ScrollArea::vertical()
-            .id_salt("installed_plugins")
-            .show(ui, |ui| {
+        Self::tool_list(
+            ui,
+            "installed_plugins",
+            |ui| {
                 let columns = if ui.available_width() >= 540. { 2 } else { 1 };
                 ui.spacing_mut().item_spacing = vec2(28., 2.);
                 if plugins.is_empty() {
@@ -831,7 +846,8 @@ impl App {
                         }
                     });
                 }
-            });
+            },
+        );
     }
 
     fn tools_rules_skills(&mut self, ui: &mut Ui) {
@@ -851,9 +867,10 @@ impl App {
         let mut rule = None;
         let mut skill = None;
         let mut open_path: Option<PathBuf> = None;
-        ScrollArea::vertical()
-            .id_salt(("rules_skills", hint))
-            .show(ui, |ui| {
+        Self::tool_list(
+            ui,
+            ("rules_skills", hint),
+            |ui| {
                 if matches!(self.tools_tab, RulesSkills | Rules) {
                     card_frame().show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -981,7 +998,8 @@ impl App {
                         }
                     });
                 }
-            });
+            },
+        );
         if let Some((path, name)) = rule {
             let before = self.attachments.len();
             self.attach_path(&path, name);
@@ -999,7 +1017,7 @@ impl App {
     }
 
     fn tools_account(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical().id_salt("account_billing").show(ui, |ui| {
+        Self::tool_list(ui, "account_billing", |ui| {
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section_label(ui, "Devin Cloud billing");

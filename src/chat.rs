@@ -840,6 +840,7 @@ impl Chat {
         &mut self,
         ui: &mut Ui,
         r: Rect,
+        column_width: f32,
         hide_thoughts: bool,
     ) -> (Option<analysis::Location>, Option<ResponseAction>) {
         let mut selected = None;
@@ -847,12 +848,13 @@ impl Chat {
         let can_apply = !self.waiting && !self.stopped;
         let mut history = child(ui, r, "transcript");
         let speaker_name = self.agent_name();
-        let bubble_w = if theme::desktop() { r.width() - 24. } else { r.width() * 0.78 };
-        ScrollArea::vertical()
-            .id_salt(self.tab_id)
-            .stick_to_bottom(true)
-            .show(&mut history, |ui| {
-                ui.set_width(ui.available_width());
+        let bubble_w = if theme::desktop() { column_width - 24. } else { column_width * 0.78 };
+        let scroll = ScrollArea::vertical().id_salt(self.tab_id).stick_to_bottom(true);
+        scroll_column(
+            &mut history,
+            scroll,
+            column_width,
+            |ui| {
                 ui.add_space(8.);
                 let layout = &mut self.transcript_layout;
                 layout.prepare(
@@ -1166,7 +1168,8 @@ impl Chat {
                     });
                 }
                 ui.add_space(12.);
-            });
+            },
+        );
         (selected, action)
     }
 }
@@ -1813,14 +1816,12 @@ impl App {
             let mut bar = child(ui, rect(pos2(left, transcript_bottom), col_w, 30.), "queue");
             self.queue_bar(&mut bar);
         }
-        let history = Rect::from_min_max(
-            pos2(left, top),
-            pos2(left + col_w, transcript_bottom.max(top + 60.)),
-        );
-        self.quote_transcript(ui, history);
+        let history = Rect::from_x_y_ranges(area.x_range(), top..=transcript_bottom);
+        let messages = Rect::from_x_y_ranges(left..=left + col_w, history.y_range());
+        self.quote_transcript(ui, messages);
         let (location, action) = self
             .chat
-            .transcript(ui, history, self.prefs.desktop.hide_thoughts);
+            .transcript(ui, history, col_w, self.prefs.desktop.hide_thoughts);
         if let Some(ResponseAction::Apply(ref code)) = action
             && let Some(edit) = &self.chat.inline_edit
         {
@@ -2105,6 +2106,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dragging_the_pane_edge_detaches_from_the_end_without_moving_the_column() {
+        let ctx = Context::default();
+        let mut time = 0.;
+        let mut frame = |events, height| {
+            time += 0.1;
+            let mut top = 0.;
+            let input = RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut pane = child(ui, rect(Pos2::ZERO, 900., 300.), "history");
+                pane.spacing_mut().scroll.bar_outer_margin = RESIZE_MARGIN;
+                let scroll = ScrollArea::vertical().stick_to_bottom(true);
+                scroll_column(&mut pane, scroll, 400., |ui| {
+                    assert_eq!(ui.available_width(), 400.);
+                    assert_eq!(ui.cursor().left(), 250.);
+                    top = ui.cursor().top();
+                    ui.add_space(height);
+                });
+            });
+            output.textures_delta.clear();
+            top
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let start = pos2(894., 275.);
+        let end = pos2(894., 25.);
+        frame(vec![], 1500.);
+        assert_eq!(frame(vec![Event::PointerMoved(start)], 1500.), -1200.);
+        frame(vec![button(start, true)], 1500.);
+        frame(vec![Event::PointerMoved(end)], 1500.);
+        frame(vec![button(end, false)], 1500.);
+        assert_eq!(frame(vec![], 1800.), 0.);
+    }
+
+    #[test]
     fn long_replay_batches_layout_and_remeasures_on_resize_and_streaming() {
         let ctx = Context::default();
         let mut chat = Chat::draft("Replay".into());
@@ -2120,7 +2163,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                chat.transcript(ui, rect(Pos2::ZERO, width, 300.), false);
+                chat.transcript(ui, rect(Pos2::ZERO, width, 300.), width, false);
             });
             output.textures_delta.clear();
         };
