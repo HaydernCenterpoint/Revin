@@ -455,31 +455,30 @@ pub fn find_rscode_binary() -> Option<PathBuf> {
     })
 }
 
+pub(super) fn read_settings(file: &Path) -> io::Result<serde_json::Map<String, Value>> {
+    match fs::read(file) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn sync_rscode_theme(user_data: &Path, id: theme::ThemeId) -> io::Result<()> {
-    let user_dir = user_data.join("User");
-    fs::create_dir_all(&user_dir)?;
-    let file = user_dir.join("settings.json");
-    let mut obj = fs::read_to_string(&file)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let file = user_data.join("User/settings.json");
+    let mut obj = read_settings(&file)?;
     let (base, custom) = theme::rscode_theme_settings(id);
     obj.insert("workbench.colorTheme".to_owned(), json!(base));
     obj.insert("workbench.colorCustomizations".to_owned(), custom);
-    let pretty = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_else(|_| "{}".into());
-    fs::write(&file, pretty)
+    store::save_json(&file, &obj)
 }
 
 pub fn seed_rscode_settings(user_data: &Path) -> io::Result<()> {
-    let user_dir = user_data.join("User");
-    fs::create_dir_all(&user_dir)?;
-    let file = user_dir.join("settings.json");
-    let mut obj = fs::read_to_string(&file)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let file = user_data.join("User/settings.json");
+    // RSCode can open JSON with comments. Leave such files for the editor to manage.
+    let mut obj = match read_settings(&file) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(()),
+        result => result?,
+    };
 
     let (base, custom) = theme::rscode_theme_settings(theme::current_id());
     let defaults: [(&str, Value); 8] = [
@@ -500,9 +499,7 @@ pub fn seed_rscode_settings(user_data: &Path) -> io::Result<()> {
         }
     }
     if changed {
-        let pretty = serde_json::to_string_pretty(&Value::Object(obj))
-            .unwrap_or_else(|_| "{}".into());
-        fs::write(&file, pretty)?;
+        store::save_json(&file, &obj)?;
     }
     Ok(())
 }

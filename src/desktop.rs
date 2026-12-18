@@ -2,6 +2,7 @@ use super::*;
 use account::{DEVIN_WEB, SettingsTab, section};
 use serde::{Deserialize, Serialize};
 use tools_view::ToolsTab;
+mod marketplace;
 mod notifications;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -150,6 +151,7 @@ pub struct Desktop {
     filter: String,
     pub settings_search: String,
     agent_filter: String,
+    gallery: marketplace::Gallery,
     shortcut_filter: String,
     editor_settings: bool,
     modified_shortcuts: bool,
@@ -386,22 +388,7 @@ impl App {
                 self.desktop.editor_settings = true;
             }
         });
-        section(ui, "Extensions", |ui| {
-            let action = settings_row(
-                ui,
-                "Extension marketplace",
-                "Browse extensions for Devin IDE",
-                86.,
-            );
-            if ui.place(action, Button::new("Browse")).clicked() {
-                self.open_editor_mode(ide::IdeEngine::RsCode);
-                self.ide.open_extensions();
-            }
-            let plugins = settings_row(ui, "Plugins", "Manage skills, rules and MCP servers", 86.);
-            if ui.place(plugins, Button::new("Manage")).clicked() {
-                self.open_tools(ToolsTab::Plugins);
-            }
-        });
+        section(ui, "Extensions", |ui| self.marketplace_settings(ui));
         section(ui, "Agents", |ui| {
             use model_picker::SendTarget;
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
