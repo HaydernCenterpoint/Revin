@@ -446,10 +446,6 @@ pub fn icon_resp(ui: &Ui, center: Pos2, icon: Icon, size: f32, color: Color32, r
     snapicon::paint_resp(ui, center, icon, size, color, resp);
 }
 
-pub fn panel_icon(p: &Painter, c: Pos2, color: Color32) {
-    snapicon::paint(p, c, Icon::PanelLeft, 13.5, color, 0.);
-}
-
 /// Chevron pointing along dir (a unit vector).
 pub fn chevron(p: &Painter, c: Pos2, dir: Vec2, color: Color32) {
     let perp = vec2(-dir.y, dir.x);

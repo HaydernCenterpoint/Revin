@@ -220,13 +220,15 @@ impl App {
             theme::fg(),
         );
         let hide_r = Rect::from_center_size(pos2(r.right() - 16., head_y), vec2(24., 22.));
-        if hit(ui, hide_r, "panel_hide")
-            .on_hover_text("Hide sidebar")
-            .clicked()
-        {
+        let hide = hit(ui, hide_r, "panel_hide").on_hover_text("Hide sidebar");
+        if hide.clicked() {
             self.sidebar = false;
         }
-        art::panel_icon(ui.painter(), hide_r.center(), theme::fg2());
+        art::icon_resp(ui, hide_r.center(), snapicon::Icon::PanelLeft, 13.5, theme::fg2(), &hide);
+        ui.painter().line_segment(
+            [pos2(r.left() + 10., r.top() + 38.), pos2(r.right() - 10., r.top() + 38.)],
+            Stroke::new(1., theme::border_subtle()),
+        );
         head_y
     }
 
@@ -239,9 +241,9 @@ impl App {
     }
 
     fn panel_section(ui: &mut Ui, label: &str) {
-        ui.add_space(10.);
-        ui.label(RichText::new(label).font(semi(13.5)).color(theme::fg()));
-        ui.add_space(2.);
+        ui.add_space(12.);
+        ui.label(RichText::new(label).font(semi(12.)).color(theme::sub()));
+        ui.add_space(4.);
     }
 
     /// The organization's Devin bots, what needs you, and your Devin Cloud sessions.
@@ -249,13 +251,11 @@ impl App {
         ui.painter().rect_filled(r, 0, theme::chrome());
         let head_y = self.panel_header(ui, r, "Bots");
         let new_r = Rect::from_center_size(pos2(r.right() - 42., head_y), vec2(24., 22.));
-        if hit(ui, new_r, "bots_new")
-            .on_hover_text("Create a bot on devin.ai")
-            .clicked()
-        {
-            self.browse(&format!("{DEVIN_WEB}/bots"));
+        let new_btn = hit(ui, new_r, "bots_new").on_hover_text("Create or manage local bots");
+        if new_btn.clicked() {
+            self.open_settings(SettingsTab::Bots);
         }
-        art::glyph(ui.painter(), new_r.center(), '\u{e710}', 12., theme::fg2());
+        art::icon_resp(ui, new_r.center(), snapicon::Icon::Plus, 12.5, theme::fg2(), &new_btn);
 
         let bots = self.cloud.snap.bots.clone();
         let needs_you = !self.chat.permissions.is_empty();
@@ -271,7 +271,7 @@ impl App {
         let mut list = child(
             ui,
             Rect::from_min_max(
-                pos2(r.left() + 10., r.top() + 40.),
+                pos2(r.left() + 10., r.top() + 44.),
                 pos2(r.right() - 10., r.bottom() - 10.),
             ),
             "bots_list",
@@ -280,31 +280,51 @@ impl App {
         ScrollArea::vertical().show(&mut list, |ui| {
             ui.set_width(ui.available_width());
             Self::panel_section(ui, "Local bots");
-            if ui.button("Create or manage bots").clicked() {
+            let (btn_r, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
+            ui.painter().rect_filled(btn_r, 8, theme::surface());
+            ui.painter().rect_stroke(btn_r, 8, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+            ui.painter().rect_filled(btn_r, 8, motion::hover_fill(ui.ctx(), &btn_resp, 10));
+            art::icon_resp(ui, pos2(btn_r.left() + 16., btn_r.center().y), snapicon::Icon::Plus, 12.5, theme::primary(), &btn_resp);
+            ui.painter().text(
+                pos2(btn_r.left() + 30., btn_r.center().y),
+                Align2::LEFT_CENTER,
+                "Manage local bots",
+                semi(12.5),
+                theme::fg(),
+            );
+            if btn_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 self.open_settings(SettingsTab::Bots);
             }
+            ui.add_space(4.);
             for bot in self.prefs.bots.clone().into_iter().filter(|b| !b.archived) {
-                if ui
-                    .button(&bot.name)
-                    .on_hover_text(&bot.instructions)
-                    .clicked()
-                {
+                let (br, bresp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+                ui.painter().rect_filled(br, 9, theme::surface());
+                ui.painter().rect_stroke(br, 9, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                ui.painter().rect_filled(br, 9, motion::hover_fill(ui.ctx(), &bresp, 10));
+                account::avatar(ui.painter(), pos2(br.left() + 18., br.center().y), 12., &bot.name);
+                text_fit_font(ui, pos2(br.left() + 36., br.top() + 6.), &bot.name, semi(13.), theme::fg(), br.width() - 44.);
+                text_fit(ui, pos2(br.left() + 36., br.top() + 23.), &bot.instructions, 11.5, theme::sub(), br.width() - 44.);
+                if bresp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&bot.instructions).clicked() {
                     self.open_bot(bot);
                 }
+                ui.add_space(4.);
             }
             Self::panel_section(ui, "Cloud bots");
-            if ui.link("Bots and Outcomes").clicked() {
-                self.browse(&format!("{DEVIN_WEB}/bots"));
-            }
             if bots.is_empty() {
-                ui.label(
-                    RichText::new(if self.cloud.loading {
+                let (er, eresp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
+                ui.painter().rect_filled(er, 8, theme::surface());
+                ui.painter().rect_stroke(er, 8, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                ui.painter().rect_filled(er, 8, motion::hover_fill(ui.ctx(), &eresp, 10));
+                let label = if self.cloud.loading {
                         "Loading bots..."
                     } else {
-                        "No bots in this organization yet."
-                    })
-                    .color(theme::sub()),
-                );
+                        "Open Bots on devin.ai"
+                    };
+                art::icon_resp(ui, pos2(er.left() + 16., er.center().y), snapicon::Icon::ExternalLink, 12., theme::primary(), &eresp);
+                text_fit(ui, pos2(er.left() + 30., er.center().y - 7.5), label, 12.5, theme::fg2(), er.width() - 36.);
+                if eresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.browse(&format!("{DEVIN_WEB}/bots"));
+                }
             }
             for (i, bot) in bots.iter().enumerate() {
                 let t = motion::appear_after(
@@ -315,18 +335,21 @@ impl App {
                 );
                 let opacity = ui.opacity();
                 ui.multiply_opacity(t);
-                let (row_r, resp) = hover_row(ui, 48.);
+                let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::click());
+                ui.painter().rect_filled(row_r, 9, theme::surface());
+                ui.painter().rect_stroke(row_r, 9, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                ui.painter().rect_filled(row_r, 9, motion::hover_fill(ui.ctx(), &resp, 10));
                 account::avatar(
                     ui.painter(),
                     pos2(row_r.left() + 18., row_r.center().y),
                     13.,
                     &bot.name,
                 );
-                text_fit(
+                text_fit_font(
                     ui,
                     pos2(row_r.left() + 40., row_r.top() + 6.),
                     &bot.name,
-                    13.5,
+                    semi(13.),
                     theme::fg(),
                     row_r.width() - 48.,
                 );
@@ -338,44 +361,58 @@ impl App {
                     theme::sub(),
                     row_r.width() - 48.,
                 );
-                if resp.clicked() {
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.browse(&format!("{DEVIN_WEB}/bots/{}", bot.id));
                 }
+                ui.add_space(4.);
                 ui.set_opacity(opacity);
             }
 
             Self::panel_section(ui, "Needs you");
             if needs_you {
-                let (row_r, resp) = hover_row(ui, 30.);
+                let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
+                ui.painter().rect_filled(row_r, 9, theme::amber().gamma_multiply(if theme::is_light() { 0.14 } else { 0.20 }));
+                ui.painter().rect_stroke(row_r, 9, Stroke::new(1., theme::amber().gamma_multiply(0.45)), StrokeKind::Inside);
                 ui.painter()
-                    .circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, theme::amber());
-                text_fit(
+                    .circle_filled(pos2(row_r.left() + 13., row_r.center().y), 4., theme::amber());
+                text_fit_font(
                     ui,
-                    pos2(row_r.left() + 22., row_r.top() + 7.),
+                    pos2(row_r.left() + 24., row_r.center().y - 8.),
                     &format!("{} needs permission", self.chat.title),
-                    13.,
+                    semi(12.5),
                     theme::fg(),
-                    row_r.width() - 30.,
+                    row_r.width() - 32.,
                 );
-                if resp.clicked() {
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.goto_view(View::Sessions);
                 }
             } else {
-                ui.label(RichText::new("Nothing waiting on you").color(theme::sub()));
+                let (sr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+                ui.painter().rect_filled(sr, 8, theme::surface());
+                ui.painter().rect_stroke(sr, 8, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                snapicon::paint(ui.painter(), pos2(sr.left() + 15., sr.center().y), snapicon::Icon::CircleCheck, 12.5, theme::green(), 0.);
+                ui.painter().text(
+                    pos2(sr.left() + 28., sr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Nothing waiting on you",
+                    FontId::proportional(12.5),
+                    theme::sub(),
+                );
             }
 
             Self::panel_section(ui, "Sessions");
             if cloud_sessions.is_empty() {
-                ui.label(RichText::new("No Devin Cloud sessions").color(theme::sub()));
+                ui.label(RichText::new("No Devin Cloud sessions").size(12.5).color(theme::sub()));
             }
             for session in &cloud_sessions {
                 let (row_r, resp) = hover_row(ui, 40.);
-                art::glyph(
-                    ui.painter(),
+                art::icon_resp(
+                    ui,
                     pos2(row_r.left() + 12., row_r.top() + 12.),
-                    '\u{e753}',
-                    11.,
-                    theme::sub(),
+                    snapicon::Icon::Cloud,
+                    12.,
+                    theme::primary(),
+                    &resp,
                 );
                 text_fit(
                     ui,
@@ -406,7 +443,14 @@ impl App {
     /// PRs that need attention: your open PRs first, then recently merged ones.
     fn review_panel(&mut self, ui: &mut Ui, r: Rect) {
         ui.painter().rect_filled(r, 0, theme::chrome());
-        self.panel_header(ui, r, "Review");
+        let head_y = self.panel_header(ui, r, "Review");
+        let ref_r = Rect::from_center_size(pos2(r.right() - 42., head_y), vec2(24., 22.));
+        let ref_btn = hit(ui, ref_r, "review_refresh").on_hover_text("Refresh pull requests");
+        art::icon_resp(ui, ref_r.center(), snapicon::Icon::Refresh, 12., theme::fg2(), &ref_btn);
+        if ref_btn.clicked() {
+            self.refresh_github();
+            self.cloud.refresh(self.ctx.clone());
+        }
         let login = self.github.login.clone();
         let mine: Vec<cloud::CloudPr> = self
             .github
@@ -429,7 +473,7 @@ impl App {
         let mut list = child(
             ui,
             Rect::from_min_max(
-                pos2(r.left() + 10., r.top() + 40.),
+                pos2(r.left() + 10., r.top() + 44.),
                 pos2(r.right() - 10., r.bottom() - 10.),
             ),
             "review_list",
@@ -440,16 +484,25 @@ impl App {
                 ui.add(Label::new(RichText::new(&self.github.error).color(theme::sub())).wrap());
             }
             for (title, prs) in [("Your open PRs", &open_prs), ("Recently merged", &merged)] {
-                Self::panel_section(ui, &format!("{title} ({})", prs.len()));
+                ui.add_space(12.);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).font(semi(12.)).color(theme::sub()));
+                    let badge_col = if title.contains("open") { theme::green() } else { theme::accent() };
+                    Frame::new()
+                        .fill(badge_col.gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 }))
+                        .corner_radius(99)
+                        .inner_margin(Margin::symmetric(7, 1))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(prs.len().to_string()).font(semi(11.)).color(badge_col));
+                        });
+                });
+                ui.add_space(4.);
                 if prs.is_empty() {
-                    ui.label(
-                        RichText::new(if self.github.loading {
-                            "Loading..."
-                        } else {
-                            "None"
-                        })
-                        .color(theme::sub()),
-                    );
+                    let (er, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+                    ui.painter().rect_filled(er, 8, theme::surface());
+                    ui.painter().rect_stroke(er, 8, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                    let msg = if self.github.loading { "Loading pull requests..." } else { "None" };
+                    ui.painter().text(pos2(er.left() + 12., er.center().y), Align2::LEFT_CENTER, msg, FontId::proportional(12.5), theme::sub());
                 }
                 for (i, pr) in prs.iter().enumerate() {
                     let t = motion::appear_after(
@@ -460,22 +513,28 @@ impl App {
                     );
                     let opacity = ui.opacity();
                     ui.multiply_opacity(t);
-                    let (row_r, resp) = hover_row(ui, 42.);
+                    let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::click());
+                    ui.painter().rect_filled(row_r, 9, theme::surface());
+                    ui.painter().rect_stroke(row_r, 9, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                    ui.painter().rect_filled(row_r, 9, motion::hover_fill(ui.ctx(), &resp, 10));
                     let color = match pr.state.as_str() {
                         "MERGED" => theme::accent(),
-                        "DRAFT" => Color32::from_gray(140),
+                        "DRAFT" => theme::sub(),
                         _ => theme::green(),
                     };
-                    art::pr_icon(
-                        ui.painter(),
-                        pos2(row_r.left() + 12., row_r.top() + 13.),
-                        color,
-                    );
-                    text_fit(
+                    art::icon_resp(
                         ui,
-                        pos2(row_r.left() + 26., row_r.top() + 4.),
-                        &pr.title,
+                        pos2(row_r.left() + 14., row_r.top() + 15.),
+                        snapicon::Icon::GitPr,
                         13.,
+                        color,
+                        &resp,
+                    );
+                    text_fit_font(
+                        ui,
+                        pos2(row_r.left() + 28., row_r.top() + 6.),
+                        &pr.title,
+                        semi(12.5),
                         theme::fg(),
                         row_r.width() - 34.,
                     );
@@ -487,15 +546,16 @@ impl App {
                     );
                     text_fit(
                         ui,
-                        pos2(row_r.left() + 26., row_r.top() + 22.),
+                        pos2(row_r.left() + 28., row_r.top() + 25.),
                         &sub,
                         11.5,
                         theme::sub(),
                         row_r.width() - 34.,
                     );
-                    if resp.on_hover_text(&pr.title).clicked() {
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&pr.title).clicked() {
                         cloud::open_url(&pr.url);
                     }
+                    ui.add_space(4.);
                     ui.set_opacity(opacity);
                 }
             }

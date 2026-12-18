@@ -529,37 +529,180 @@ impl App {
     pub fn session_inbox(&mut self, ctx: &Context) {
         let mut jump = None;
         let d = &mut self.desktop;
-        let dialog = Modal::new(Id::unique("session_inbox")).show(ctx, |ui| {
-            ui.set_width(430.);
-            ui.heading("Inbox");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut d.unread_only, false, "All");
-                ui.selectable_value(&mut d.unread_only, true, "Unread");
-                if ui.button("Mark all read").clicked() {
+        let scrim = if theme::is_light() {
+            Color32::from_rgba_unmultiplied(13, 27, 42, 72)
+        } else {
+            Color32::from_black_alpha(150)
+        };
+        let frame = Frame::new()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1., theme::border()))
+            .corner_radius(14)
+            .inner_margin(Margin::same(0))
+            .shadow(epaint::Shadow {
+                offset: [0, 12],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_black_alpha(if theme::is_light() { 48 } else { 140 }),
+            });
+        let dialog = Modal::new(Id::unique("session_inbox"))
+            .frame(frame)
+            .backdrop_color(scrim)
+            .show(ctx, |ui| {
+            let w = 480.;
+            ui.set_width(w);
+            let unread = d.alerts.iter().filter(|a| !a.read).count();
+
+            // Header band with icon, unread badge, and Mark all read action.
+            let (hdr_r, _) = ui.allocate_exact_size(vec2(w, 86.), Sense::hover());
+            ui.painter().rect_filled(
+                hdr_r,
+                CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
+                theme::chrome(),
+            );
+            ui.painter().line_segment(
+                [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
+                Stroke::new(1., theme::border_subtle()),
+            );
+            snapicon::paint(
+                ui.painter(),
+                pos2(hdr_r.left() + 24., hdr_r.top() + 24.),
+                snapicon::Icon::Inbox,
+                15.,
+                theme::primary(),
+                0.,
+            );
+            ui.painter().text(
+                pos2(hdr_r.left() + 40., hdr_r.top() + 24.),
+                Align2::LEFT_CENTER,
+                "Inbox",
+                semi(16.5),
+                theme::fg(),
+            );
+            if unread > 0 {
+                let badge = format!("{unread} unread");
+                let bw = text_width(ui, &badge, semi(11.)) + 16.;
+                let br = rect(pos2(hdr_r.left() + 92., hdr_r.top() + 14.), bw, 20.);
+                ui.painter().rect_filled(
+                    br,
+                    99,
+                    theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.24 }),
+                );
+                ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, semi(11.), theme::primary());
+            }
+            if unread > 0 {
+                let mr = rect(pos2(hdr_r.right() - 114., hdr_r.top() + 12.), 98., 24.);
+                if ui.place(mr, Button::new("Mark all read").corner_radius(7)).clicked() {
                     for alert in &mut d.alerts {
                         alert.read = true;
                     }
                 }
-            });
-            ScrollArea::vertical().max_height(350.).show(ui, |ui| {
-                let mut count = 0;
-                for alert in d.alerts.iter_mut().filter(|a| !d.unread_only || !a.read) {
-                    count += 1;
-                    ui.horizontal_wrapped(|ui| {
-                        if !alert.read && ui.small_button("Mark read").clicked() {
-                            alert.read = true;
+            }
+            let labels = vec![
+                format!("All  {}", d.alerts.len()),
+                format!("Unread  {unread}"),
+            ];
+            let active = usize::from(d.unread_only);
+            if let Some(pick) = segmented(ui, pos2(hdr_r.left() + 16., hdr_r.top() + 46.), &labels, active, "inbox_filter") {
+                d.unread_only = pick == 1;
+            }
+
+            Frame::new()
+                .inner_margin(Margin::symmetric(12, 12))
+                .show(ui, |ui| {
+                    ui.set_width(w - 24.);
+                    ScrollArea::vertical().max_height(360.).show(ui, |ui| {
+                        let mut count = 0;
+                        for alert in d.alerts.iter_mut().filter(|a| !d.unread_only || !a.read) {
+                            count += 1;
+                            let status_col = match alert.status.to_ascii_lowercase().as_str() {
+                                s if s.contains("error") || s.contains("fail") => theme::red(),
+                                s if s.contains("permission") || s.contains("wait") || s.contains("need") => theme::amber(),
+                                _ => theme::green(),
+                            };
+                            let (row_r, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 54.),
+                                Sense::click(),
+                            );
+                            let bg = if !alert.read {
+                                theme::primary().gamma_multiply(if theme::is_light() { 0.08 } else { 0.14 })
+                            } else {
+                                theme::surface_alt()
+                            };
+                            ui.painter().rect_filled(row_r, 10, bg);
+                            ui.painter().rect_stroke(
+                                row_r,
+                                10,
+                                Stroke::new(1., theme::border_subtle()),
+                                StrokeKind::Inside,
+                            );
+                            if !alert.read {
+                                ui.painter().rect_filled(
+                                    rect(pos2(row_r.left() + 2., row_r.top() + 10.), 3., row_r.height() - 20.),
+                                    2,
+                                    theme::primary(),
+                                );
+                            }
+                            // Status badge pill.
+                            let st_w = text_width(ui, &alert.status, semi(11.)) + 14.;
+                            let st_r = rect(pos2(row_r.left() + 14., row_r.top() + 8.), st_w, 18.);
+                            ui.painter().rect_filled(
+                                st_r,
+                                99,
+                                status_col.gamma_multiply(if theme::is_light() { 0.15 } else { 0.24 }),
+                            );
+                            ui.painter().text(st_r.center(), Align2::CENTER_CENTER, &alert.status, semi(11.), status_col);
+
+                            // Optional Mark read pill on the right.
+                            let right_limit = if !alert.read {
+                                let mr = rect(pos2(row_r.right() - 62., row_r.center().y - 11.), 52., 22.);
+                                if ui.place(mr, Button::new(RichText::new("Read").size(11.5)).corner_radius(6)).clicked() {
+                                    alert.read = true;
+                                }
+                                mr.left() - 8.
+                            } else {
+                                row_r.right() - 12.
+                            };
+                            text_fit_font(
+                                ui,
+                                pos2(row_r.left() + 14., row_r.top() + 30.),
+                                &short(&alert.title, 60),
+                                if !alert.read { semi(13.5) } else { FontId::proportional(13.5) },
+                                theme::fg(),
+                                (right_limit - row_r.left() - 14.).max(80.),
+                            );
+                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                alert.read = true;
+                                jump = Some(alert.tab_id);
+                            }
+                            ui.add_space(6.);
                         }
-                        let text = format!("{} · {}", alert.status, short(&alert.title, 40));
-                        if ui.selectable_label(!alert.read, text).clicked() {
-                            alert.read = true;
-                            jump = Some(alert.tab_id);
+                        if count == 0 {
+                            let (er, _) = ui.allocate_exact_size(vec2(ui.available_width(), 148.), Sense::hover());
+                            let c = pos2(er.center().x, er.center().y - 20.);
+                            ui.painter().circle_filled(
+                                c,
+                                22.,
+                                theme::primary().gamma_multiply(if theme::is_light() { 0.12 } else { 0.20 }),
+                            );
+                            snapicon::paint(ui.painter(), c, snapicon::Icon::Inbox, 18., theme::primary(), 0.);
+                            ui.painter().text(
+                                pos2(er.center().x, c.y + 34.),
+                                Align2::CENTER_CENTER,
+                                if d.unread_only { "No unread notifications" } else { "All caught up" },
+                                semi(14.5),
+                                theme::fg(),
+                            );
+                            ui.painter().text(
+                                pos2(er.center().x, c.y + 54.),
+                                Align2::CENTER_CENTER,
+                                "Session completions and permission requests appear here.",
+                                FontId::proportional(12.5),
+                                theme::sub(),
+                            );
                         }
                     });
-                }
-                if count == 0 {
-                    ui.label("No notifications");
-                }
-            });
+                });
         });
         if dialog.should_close() || jump.is_some() {
             d.inbox = false;
