@@ -12,7 +12,7 @@ mod aicore_tests;
 pub use auth::Auth;
 pub use catalog::{ModelCatalog, ModelEntry};
 pub use config::ConfigChoice;
-pub use conversation::{Backend, Chat, ChatItem, SlashCommand};
+pub use conversation::{Backend, Chat, ChatItem, SlashCommand, ToolCallState};
 pub use hub::Hub;
 pub use transport::Transport;
 

@@ -11,6 +11,38 @@ pub struct ToolCallState {
     pub input: String,
     pub output: String,
     pub expanded: bool,
+    pub file: Option<ToolFile>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ToolFile {
+    pub path: String,
+    pub counts: Option<(usize, usize)>,
+}
+
+impl ToolCallState {
+    fn update_output(&mut self, update: &Value) {
+        let mut files = Vec::new();
+        let output = extract_tool_content(update, &mut files);
+        if !output.is_empty() {
+            self.output = output;
+        }
+        // A status-only update must retain the previous edit and its counts.
+        if !files.is_empty() {
+            self.file = if files.len() == 1 { files.pop() } else { None };
+        } else if let Some(locations) = update["locations"].as_array() {
+            let path = match locations.as_slice() {
+                [location] => location["path"].as_str(),
+                _ => None,
+            };
+            if self.file.as_ref().map(|file| file.path.as_str()) != path {
+                self.file = path.map(|path| ToolFile {
+                    path: path.into(),
+                    counts: None,
+                });
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -142,8 +174,60 @@ pub struct Chat {
     active_prompt_id: Option<u64>,
 }
 
-fn extract_tool_content(val: &Value) -> String {
+fn tool_diff(item: &Value, budget: &mut usize) -> (ToolFile, String) {
+    let path = item["path"].as_str().unwrap_or("file");
+    let old_s = item["oldText"].as_str().unwrap_or_default();
+    let new_s = item["newText"].as_str().unwrap_or_default();
+    let mut text = format!("diff {path}\n");
+    let bytes = old_s.len() + new_s.len();
+    let counts = if bytes <= *budget {
+        *budget -= bytes;
+        let diff = similar::TextDiff::configure()
+            .timeout(std::time::Duration::from_millis(5))
+            .diff_lines(old_s, new_s);
+        let mut added = 0;
+        let mut removed = 0;
+        for change in diff.iter_all_changes() {
+            match change.tag() {
+                similar::ChangeTag::Equal => continue,
+                similar::ChangeTag::Insert => added += 1,
+                similar::ChangeTag::Delete => removed += 1,
+            }
+            if added + removed <= 120 {
+                text.push(if change.tag() == similar::ChangeTag::Insert {
+                    '+'
+                } else {
+                    '-'
+                });
+                text.push_str(&change.to_string());
+            } else if added + removed == 121 {
+                text.push_str("[truncated]\n");
+            }
+        }
+        Some((added, removed))
+    } else {
+        for (prefix, source) in [('-', old_s), ('+', new_s)] {
+            for line in source.lines().take(60) {
+                text.push(prefix);
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        None
+    };
+    (
+        ToolFile {
+            path: path.into(),
+            counts,
+        },
+        text,
+    )
+}
+
+fn extract_tool_content(val: &Value, files: &mut Vec<ToolFile>) -> String {
     let mut parts = Vec::new();
+    // ACP events are processed on the UI thread. Bound work across the entire event.
+    let mut diff_budget = 64 * 1024;
     if let Some(arr) = val["content"].as_array() {
         for item in arr {
             if let Some(t) = item["content"]["text"].as_str() {
@@ -151,21 +235,9 @@ fn extract_tool_content(val: &Value) -> String {
             } else if let Some(t) = item["text"].as_str() {
                 parts.push(t.to_string());
             } else if item["type"].as_str() == Some("diff") {
-                let path = item["path"].as_str().unwrap_or("file");
-                let old_s = item["oldText"].as_str().unwrap_or_default();
-                let new_s = item["newText"].as_str().unwrap_or_default();
-                let mut diff = format!("diff {path}\n");
-                for l in old_s.lines().take(60) {
-                    diff.push('-');
-                    diff.push_str(l);
-                    diff.push('\n');
-                }
-                for l in new_s.lines().take(60) {
-                    diff.push('+');
-                    diff.push_str(l);
-                    diff.push('\n');
-                }
-                parts.push(diff);
+                let (file, text) = tool_diff(item, &mut diff_budget);
+                files.push(file);
+                parts.push(text);
             }
         }
     }
@@ -510,25 +582,31 @@ impl Chat {
                     .find(|it| matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id))
                 {
                     existing.title = title;
+                    existing.update_output(u);
+                    if let Some(status) = u["status"].as_str() {
+                        existing.status = status.into();
+                    }
                     if !input.is_empty() {
                         existing.input = input;
                     }
                 } else {
-                    self.items.push(ChatItem::Tool(ToolCallState {
+                    let mut tool = ToolCallState {
                         id,
                         title,
                         kind: tkind,
                         status: u["status"].as_str().unwrap_or("in_progress").to_string(),
                         input,
-                        output: extract_tool_content(u),
+                        output: String::new(),
+                        file: None,
                         expanded: false,
-                    }));
+                    };
+                    tool.update_output(u);
+                    self.items.push(ChatItem::Tool(tool));
                 }
             }
             "tool_call_update" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default();
                 let status = u["status"].as_str().unwrap_or("completed");
-                let out = extract_tool_content(u);
                 if let Some(ChatItem::Tool(existing)) = self
                     .items
                     .iter_mut()
@@ -536,11 +614,9 @@ impl Chat {
                     .find(|it| matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id))
                 {
                     existing.status = status.to_string();
+                    existing.update_output(u);
                     if let Some(t) = u["title"].as_str() {
                         existing.title = t.to_string();
-                    }
-                    if !out.is_empty() {
-                        existing.output = out;
                     }
                 } else if status == "failed" {
                     self.items.push(ChatItem::Notice(
@@ -621,6 +697,31 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_summary_counts_only_changed_lines_and_survives_completion() {
+        let mut chat = Chat::default();
+        for update in [
+            json!({"sessionUpdate":"tool_call", "kind":"edit", "toolCallId":"t"}),
+            json!({"sessionUpdate":"tool_call_update", "toolCallId":"t", "content":[
+                {"type":"diff","path":"src/lib.rs","oldText":"a\nb\nc","newText":"a\nè\nx\nc"}
+            ]}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
+        ] {
+            chat.handle(
+                json!({"method":"session/update","params":{"update":update}}),
+                Path::new("."),
+            )
+            .unwrap();
+        }
+        let ChatItem::Tool(tool) = &chat.items[0] else {
+            panic!("missing tool")
+        };
+        let file = tool.file.as_ref().unwrap();
+        assert_eq!(file.path, "src/lib.rs");
+        assert_eq!(file.counts, Some((2, 1)));
+        assert_eq!(tool.output, "diff src/lib.rs\n-b\n+è\n+x\n");
+    }
 
     #[test]
     fn sends_supported_settings_before_the_first_prompt() {
