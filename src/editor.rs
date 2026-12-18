@@ -237,6 +237,10 @@ impl Editor {
         self.search = FolderSearch::default();
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty() && self.diff_view.is_none()
+    }
+
     pub fn refresh(&mut self) {
         self.tree.clear();
         for tab in &mut self.tabs {
@@ -787,7 +791,7 @@ impl App {
         };
         ui.painter().rect_filled(area, 0, paper);
         let show_explorer = if split {
-            self.editor.split_explorer || (self.editor.tabs.is_empty() && self.editor.diff_view.is_none())
+            self.editor.split_explorer || self.editor.is_empty()
         } else {
             self.sidebar
         };
@@ -809,6 +813,87 @@ impl App {
             area.min.x += width;
         }
         let p = ui.painter().clone();
+        if self.editor.is_empty() {
+            let c = area.center();
+            snapicon::paint(
+                &p,
+                c - vec2(0., 56.),
+                snapicon::Icon::FileText,
+                28.,
+                theme::sub(),
+                0.,
+            );
+            p.text(
+                c - vec2(0., 18.),
+                Align2::CENTER_CENTER,
+                "No file open",
+                semi(18.),
+                theme::fg(),
+            );
+            let folder_name = self
+                .folder
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|n| !n.is_empty())
+                .unwrap_or("this folder");
+            let hint = if show_explorer {
+                format!("{folder_name} · Select a file in the sidebar or jump to one")
+            } else {
+                format!("{folder_name} · Show the file sidebar or jump to a file")
+            };
+            let mut job = text::LayoutJob::simple(
+                hint,
+                FontId::proportional(13.5),
+                theme::sub(),
+                (area.width() - 32.).max(1.),
+            );
+            job.halign = Align::Center;
+            let galley = p.layout_job(job);
+            let top = c + vec2(0., 2.);
+            let actions_top = top.y + galley.size().y + 18.;
+            p.galley(top, galley, theme::sub());
+            let row_w = (if show_explorer { 308.0_f32 } else { 412.0_f32 })
+                .min(area.width() - 32.)
+                .max(120.);
+            let actions_r = Rect::from_min_size(pos2(c.x - row_w * 0.5, actions_top), vec2(row_w, 80.));
+            let mut actions = child(ui, actions_r, "editor_empty_actions");
+            actions.vertical_centered(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                    if !show_explorer && ui.add(Button::new("Show files").min_size(vec2(96., 30.))).clicked() {
+                        self.sidebar = true;
+                    }
+                    let quick_tip = if cfg!(target_os = "macos") {
+                        "Quick open (Cmd+P)"
+                    } else {
+                        "Quick open (Ctrl+P)"
+                    };
+                    if ui
+                        .add(Button::new("Go to file").min_size(vec2(96., 30.)))
+                        .on_hover_text(quick_tip)
+                        .clicked()
+                    {
+                        self.editor.open_picker(&self.folder, false);
+                    }
+                    let term_tip = if cfg!(target_os = "macos") {
+                        "Toggle terminal (Cmd+J)"
+                    } else {
+                        "Toggle terminal (Ctrl+J)"
+                    };
+                    if ui
+                        .add(Button::new("Terminal").min_size(vec2(88., 30.)))
+                        .on_hover_text(term_tip)
+                        .clicked()
+                    {
+                        self.terminal.open = true;
+                    }
+                    if ui.add(Button::new("Open folder…").min_size(vec2(108., 30.))).clicked() {
+                        self.pick_folder();
+                    }
+                });
+            });
+            return;
+        }
         let compact_tabs = (split || desktop_editor)
             && self.editor.diff_view.is_none()
             && !self.editor.tabs.is_empty();
@@ -901,46 +986,6 @@ impl App {
                 theme::sub(),
                 200.,
             );
-            return;
-        }
-
-        if self.editor.tabs.is_empty() {
-            let c = area.center();
-            snapicon::paint(
-                &p,
-                c - vec2(0., 48.),
-                snapicon::Icon::FileText,
-                28.,
-                theme::sub(),
-                0.,
-            );
-            p.text(
-                c - vec2(0., 12.),
-                Align2::CENTER_CENTER,
-                "No file open",
-                semi(18.),
-                theme::fg(),
-            );
-            let hint = if show_explorer {
-                "Select a file in the sidebar"
-            } else {
-                "Show the sidebar to select a file"
-            };
-            let mut job = text::LayoutJob::simple(
-                hint.into(),
-                FontId::proportional(13.5),
-                theme::sub(),
-                (area.width() - 24.).max(1.),
-            );
-            job.halign = Align::Center;
-            let galley = p.layout_job(job);
-            let top = c + vec2(0., 6.);
-            let open_r =
-                Rect::from_center_size(top + vec2(0., galley.size().y + 32.), vec2(130., 32.));
-            p.galley(top, galley, theme::sub());
-            if ui.place(open_r, Button::new("Open folder…")).clicked() {
-                self.pick_folder();
-            }
             return;
         }
 

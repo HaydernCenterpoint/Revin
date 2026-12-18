@@ -100,14 +100,39 @@ pub fn parse_pr(p: &Value) -> Option<CloudPr> {
 const GRAPHQL_API: &str = "https://api.github.com/graphql";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GithubRepoCommit {
+    pub name: String,
+    pub full_name: String,
+    pub commits: u64,
+    pub language: String,
+    pub private: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GithubEventItem {
+    pub kind: String,
+    pub repo: String,
+    pub title: String,
+    pub time: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub changed_files: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GithubDayActivity {
     pub contributions: u64,
     pub level: u8,
     pub commits: u64,
     pub prs_opened: u64,
     pub prs_merged: u64,
+    pub reviews: u64,
+    pub issues: u64,
+    pub repos_created: u64,
     pub commit_repos: Vec<(String, u64)>,
+    pub repo_details: Vec<GithubRepoCommit>,
     pub pr_notes: Vec<String>,
+    pub events: Vec<GithubEventItem>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -119,6 +144,9 @@ pub struct GithubActivity {
     pub total_commits: u64,
     pub total_prs_opened: u64,
     pub total_prs_merged: u64,
+    pub total_reviews: u64,
+    pub total_issues: u64,
+    pub total_repos_created: u64,
     pub days: BTreeMap<NaiveDate, GithubDayActivity>,
 }
 
@@ -156,6 +184,23 @@ fn parse_local_day(ts: &str) -> Option<NaiveDate> {
     DateTime::parse_from_rfc3339(ts)
         .ok()
         .map(|dt| dt.with_timezone(&Local).date_naive())
+}
+
+fn parse_local_time(ts: &str) -> String {
+    DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|dt| dt.with_timezone(&Local).format("%-I:%M %p").to_string())
+        .unwrap_or_default()
+}
+
+fn push_event(entry: &mut GithubDayActivity, item: GithubEventItem) {
+    if !entry
+        .events
+        .iter()
+        .any(|e| e.kind == item.kind && e.repo == item.repo && e.title == item.title)
+    {
+        entry.events.push(item);
+    }
 }
 
 pub fn parse_activity_response(body: &Value) -> Result<GithubActivity, String> {
@@ -204,17 +249,22 @@ pub fn parse_activity_response(body: &Value) -> Result<GithubActivity, String> {
         }
     }
 
-    let mut repo_counts: HashMap<NaiveDate, HashMap<String, u64>> = HashMap::new();
+    let mut repo_counts: HashMap<NaiveDate, HashMap<String, GithubRepoCommit>> = HashMap::new();
     for by_repo in cc["commitContributionsByRepository"]
         .as_array()
         .into_iter()
         .flatten()
     {
-        let repo_name = short_repo(
-            by_repo["repository"]["nameWithOwner"]
-                .as_str()
-                .unwrap_or_default(),
-        );
+        let full_name = by_repo["repository"]["nameWithOwner"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let repo_name = short_repo(&full_name);
+        let language = by_repo["repository"]["primaryLanguage"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let private = by_repo["repository"]["isPrivate"].as_bool().unwrap_or(false);
         for node in by_repo["contributions"]["nodes"]
             .as_array()
             .into_iter()
@@ -229,18 +279,30 @@ pub fn parse_activity_response(body: &Value) -> Result<GithubActivity, String> {
             };
             days.entry(date).or_default().commits += count;
             if !repo_name.is_empty() {
-                *repo_counts
+                let repo_entry = repo_counts
                     .entry(date)
                     .or_default()
                     .entry(repo_name.clone())
-                    .or_insert(0) += count;
+                    .or_insert_with(|| GithubRepoCommit {
+                        name: repo_name.clone(),
+                        full_name: full_name.clone(),
+                        commits: 0,
+                        language: language.clone(),
+                        private,
+                    });
+                repo_entry.commits += count;
             }
         }
     }
     for (date, map) in repo_counts {
-        let mut pairs: Vec<(String, u64)> = map.into_iter().collect();
-        pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        days.entry(date).or_default().commit_repos = pairs;
+        let mut details: Vec<GithubRepoCommit> = map.into_values().collect();
+        details.sort_by(|a, b| b.commits.cmp(&a.commits).then_with(|| a.name.cmp(&b.name)));
+        let day = days.entry(date).or_default();
+        day.commit_repos = details
+            .iter()
+            .map(|r| (r.name.clone(), r.commits))
+            .collect();
+        day.repo_details = details;
     }
 
     let mut total_prs_merged = 0u64;
@@ -253,21 +315,45 @@ pub fn parse_activity_response(body: &Value) -> Result<GithubActivity, String> {
         let num = pr["number"].as_u64().unwrap_or(0);
         let title = pr["title"].as_str().unwrap_or_default();
         let repo = short_repo(pr["repository"]["nameWithOwner"].as_str().unwrap_or_default());
+        let is_draft = pr["isDraft"].as_bool().unwrap_or(false);
+        let additions = pr["additions"].as_u64().unwrap_or(0);
+        let deletions = pr["deletions"].as_u64().unwrap_or(0);
+        let changed_files = pr["changedFiles"].as_u64().unwrap_or(0);
+        let pr_title = format!("#{num} {title}");
         let tag = if repo.is_empty() {
             format!("#{num} {title}")
         } else {
             format!("#{num} {repo} — {title}")
         };
-        if let Some(date) = node["occurredAt"].as_str().and_then(parse_local_day) {
+        let occurred = node["occurredAt"].as_str().unwrap_or_default();
+        if let Some(date) = parse_local_day(occurred) {
             let entry = days.entry(date).or_default();
             entry.prs_opened += 1;
             let note = format!("Opened {tag}");
             if !entry.pr_notes.contains(&note) {
                 entry.pr_notes.push(note);
             }
+            push_event(
+                entry,
+                GithubEventItem {
+                    kind: if is_draft { "DRAFT" } else { "OPENED" }.to_owned(),
+                    repo: repo.clone(),
+                    title: pr_title.clone(),
+                    time: parse_local_time(
+                        pr["createdAt"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(occurred),
+                    ),
+                    additions,
+                    deletions,
+                    changed_files,
+                },
+            );
         }
         if pr["merged"].as_bool() == Some(true)
-            && let Some(date) = pr["mergedAt"].as_str().and_then(parse_local_day)
+            && let Some(merged_at) = pr["mergedAt"].as_str()
+            && let Some(date) = parse_local_day(merged_at)
         {
             let entry = days.entry(date).or_default();
             entry.prs_merged += 1;
@@ -276,7 +362,112 @@ pub fn parse_activity_response(body: &Value) -> Result<GithubActivity, String> {
             if !entry.pr_notes.contains(&note) {
                 entry.pr_notes.push(note);
             }
+            push_event(
+                entry,
+                GithubEventItem {
+                    kind: "MERGED".to_owned(),
+                    repo,
+                    title: pr_title,
+                    time: parse_local_time(merged_at),
+                    additions,
+                    deletions,
+                    changed_files,
+                },
+            );
         }
+    }
+
+    for node in cc["pullRequestReviewContributions"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let occurred = node["occurredAt"].as_str().unwrap_or_default();
+        let Some(date) = parse_local_day(occurred) else {
+            continue;
+        };
+        let pr = &node["pullRequest"];
+        let num = pr["number"].as_u64().unwrap_or(0);
+        let title = pr["title"].as_str().unwrap_or_default();
+        let repo = short_repo(pr["repository"]["nameWithOwner"].as_str().unwrap_or_default());
+        let state = node["pullRequestReview"]["state"]
+            .as_str()
+            .unwrap_or("REVIEWED");
+        let kind = match state {
+            "APPROVED" => "APPROVED",
+            "CHANGES_REQUESTED" => "CHANGES",
+            _ => "REVIEW",
+        };
+        let entry = days.entry(date).or_default();
+        entry.reviews += 1;
+        push_event(
+            entry,
+            GithubEventItem {
+                kind: kind.to_owned(),
+                repo,
+                title: format!("#{num} {title}"),
+                time: parse_local_time(occurred),
+                ..Default::default()
+            },
+        );
+    }
+
+    for node in cc["issueContributions"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let occurred = node["occurredAt"].as_str().unwrap_or_default();
+        let Some(date) = parse_local_day(occurred) else {
+            continue;
+        };
+        let issue = &node["issue"];
+        let num = issue["number"].as_u64().unwrap_or(0);
+        let title = issue["title"].as_str().unwrap_or_default();
+        let repo = short_repo(issue["repository"]["nameWithOwner"].as_str().unwrap_or_default());
+        let entry = days.entry(date).or_default();
+        entry.issues += 1;
+        push_event(
+            entry,
+            GithubEventItem {
+                kind: "ISSUE".to_owned(),
+                repo,
+                title: format!("#{num} {title}"),
+                time: parse_local_time(occurred),
+                ..Default::default()
+            },
+        );
+    }
+
+    for node in cc["repositoryContributions"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let occurred = node["occurredAt"].as_str().unwrap_or_default();
+        let Some(date) = parse_local_day(occurred) else {
+            continue;
+        };
+        let r = &node["repository"];
+        let full = r["nameWithOwner"].as_str().unwrap_or_default();
+        let lang = r["primaryLanguage"]["name"].as_str().unwrap_or_default();
+        let label = if lang.is_empty() {
+            full.to_owned()
+        } else {
+            format!("{full} · {lang}")
+        };
+        let entry = days.entry(date).or_default();
+        entry.repos_created += 1;
+        push_event(
+            entry,
+            GithubEventItem {
+                kind: "REPO".to_owned(),
+                repo: short_repo(full),
+                title: label,
+                time: parse_local_time(occurred),
+                ..Default::default()
+            },
+        );
     }
 
     Ok(GithubActivity {
@@ -287,6 +478,11 @@ pub fn parse_activity_response(body: &Value) -> Result<GithubActivity, String> {
         total_commits: cc["totalCommitContributions"].as_u64().unwrap_or(0),
         total_prs_opened: cc["totalPullRequestContributions"].as_u64().unwrap_or(0),
         total_prs_merged,
+        total_reviews: cc["totalPullRequestReviewContributions"]
+            .as_u64()
+            .unwrap_or(0),
+        total_issues: cc["totalIssueContributions"].as_u64().unwrap_or(0),
+        total_repos_created: cc["totalRepositoryContributions"].as_u64().unwrap_or(0),
         days,
     })
 }
@@ -301,6 +497,9 @@ fn fetch_activity(target: Option<&str>) -> Result<GithubActivity, String> {
         contributionsCollection(from: $from, to: $to) {
           totalCommitContributions
           totalPullRequestContributions
+          totalPullRequestReviewContributions
+          totalIssueContributions
+          totalRepositoryContributions
           contributionCalendar {
             totalContributions
             weeks {
@@ -312,7 +511,11 @@ fn fetch_activity(target: Option<&str>) -> Result<GithubActivity, String> {
             }
           }
           commitContributionsByRepository(maxRepositories: 30) {
-            repository { nameWithOwner }
+            repository {
+              nameWithOwner
+              isPrivate
+              primaryLanguage { name }
+            }
             contributions(first: 100) {
               nodes { occurredAt commitCount }
             }
@@ -323,9 +526,47 @@ fn fetch_activity(target: Option<&str>) -> Result<GithubActivity, String> {
               pullRequest {
                 number
                 title
+                state
+                isDraft
+                additions
+                deletions
+                changedFiles
+                createdAt
                 merged
                 mergedAt
                 repository { nameWithOwner }
+              }
+            }
+          }
+          pullRequestReviewContributions(first: 100) {
+            nodes {
+              occurredAt
+              pullRequestReview { state }
+              pullRequest {
+                number
+                title
+                repository { nameWithOwner }
+              }
+            }
+          }
+          issueContributions(first: 100) {
+            nodes {
+              occurredAt
+              issue {
+                number
+                title
+                state
+                repository { nameWithOwner }
+              }
+            }
+          }
+          repositoryContributions(first: 50) {
+            nodes {
+              occurredAt
+              repository {
+                nameWithOwner
+                isPrivate
+                primaryLanguage { name }
               }
             }
           }
@@ -605,7 +846,11 @@ mod tests {
                             }]
                         },
                         "commitContributionsByRepository": [{
-                            "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"},
+                            "repository": {
+                                "nameWithOwner": "HaydernCenterpoint/Devin-Rust",
+                                "isPrivate": true,
+                                "primaryLanguage": {"name": "Rust"}
+                            },
                             "contributions": {"nodes": [
                                 {"occurredAt": "2026-12-18T12:00:00Z", "commitCount": 10}
                             ]}
@@ -615,9 +860,44 @@ mod tests {
                             "pullRequest": {
                                 "number": 14,
                                 "title": "Desktop views",
+                                "state": "MERGED",
+                                "isDraft": false,
+                                "additions": 240,
+                                "deletions": 80,
+                                "changedFiles": 5,
+                                "createdAt": "2026-12-18T12:30:00Z",
                                 "merged": true,
                                 "mergedAt": "2026-12-18T13:00:00Z",
                                 "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"}
+                            }
+                        }]},
+                        "totalPullRequestReviewContributions": 1,
+                        "totalIssueContributions": 1,
+                        "totalRepositoryContributions": 1,
+                        "pullRequestReviewContributions": {"nodes": [{
+                            "occurredAt": "2026-12-18T13:15:00Z",
+                            "pullRequestReview": {"state": "APPROVED"},
+                            "pullRequest": {
+                                "number": 14,
+                                "title": "Desktop views",
+                                "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"}
+                            }
+                        }]},
+                        "issueContributions": {"nodes": [{
+                            "occurredAt": "2026-12-18T14:00:00Z",
+                            "issue": {
+                                "number": 3,
+                                "title": "Polish hover popup",
+                                "state": "OPEN",
+                                "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"}
+                            }
+                        }]},
+                        "repositoryContributions": {"nodes": [{
+                            "occurredAt": "2026-12-18T14:30:00Z",
+                            "repository": {
+                                "nameWithOwner": "HaydernCenterpoint/demo-rs",
+                                "isPrivate": false,
+                                "primaryLanguage": {"name": "Rust"}
                             }
                         }]}
                     }
@@ -630,9 +910,21 @@ mod tests {
         assert_eq!(act.total_commits, 12);
         assert_eq!(act.total_prs_opened, 2);
         assert_eq!(act.total_prs_merged, 1);
+        assert_eq!(act.total_reviews, 1);
+        assert_eq!(act.total_issues, 1);
+        assert_eq!(act.total_repos_created, 1);
         let d18 = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
         assert_eq!(act.days[&d18].contributions, 12);
         assert_eq!(act.days[&d18].level, 4);
+        assert_eq!(act.days[&d18].reviews, 1);
+        assert_eq!(act.days[&d18].issues, 1);
+        assert_eq!(act.days[&d18].repos_created, 1);
+        assert_eq!(act.days[&d18].repo_details[0].language, "Rust");
+        assert!(act.days[&d18].repo_details[0].private);
+        assert!(act.days[&d18].events.iter().any(|e| e.kind == "MERGED" && e.additions == 240 && e.deletions == 80 && e.changed_files == 5));
+        assert!(act.days[&d18].events.iter().any(|e| e.kind == "APPROVED"));
+        assert!(act.days[&d18].events.iter().any(|e| e.kind == "ISSUE"));
+        assert!(act.days[&d18].events.iter().any(|e| e.kind == "REPO"));
         let commit_sum: u64 = act.days.values().map(|d| d.commits).sum();
         assert_eq!(commit_sum, 10);
         assert_eq!(act.days.values().map(|d| d.prs_opened).sum::<u64>(), 1);

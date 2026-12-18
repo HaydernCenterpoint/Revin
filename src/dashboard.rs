@@ -676,7 +676,7 @@ impl App {
     pub(super) fn activity_card_height(&self, width: f32) -> f32 {
         let wide = width >= 480.;
         let base = if wide { 232. } else { 176. };
-        let panel = if !self.desktop.activity_panel {
+        let panel = if !self.desktop.activity_panel || self.github.login.is_empty() {
             0.
         } else if wide {
             78.
@@ -686,42 +686,80 @@ impl App {
         base + panel
     }
 
-    /// PR descriptions per local day for Devin-mode hover details.
-    fn pr_notes_by_day(&self, login_filter: Option<&str>) -> HashMap<NaiveDate, Vec<String>> {
-        let mut map: HashMap<NaiveDate, Vec<String>> = HashMap::new();
+    /// Structured PR events per local day for Devin-mode hover details.
+    fn pr_events_by_day(
+        &self,
+        login_filter: Option<&str>,
+    ) -> HashMap<NaiveDate, Vec<github::GithubEventItem>> {
+        let mut map: HashMap<NaiveDate, Vec<github::GithubEventItem>> = HashMap::new();
         let mut seen = HashSet::new();
-        let all = self.cloud.snap.prs.iter().chain(&self.github.prs);
-        for pr in all {
-            if !seen.insert(pr.url.as_str()) {
+        let all = self
+            .cloud
+            .snap
+            .prs
+            .iter()
+            .map(|pr| (pr, false))
+            .chain(self.github.prs.iter().map(|pr| (pr, true)));
+        for (pr, filter_author) in all {
+            if !pr.url.is_empty() && !seen.insert(pr.url.as_str()) {
                 continue;
             }
-            if let Some(login) = login_filter
+            if filter_author
+                && let Some(login) = login_filter
                 && !login.is_empty()
                 && !pr.author.eq_ignore_ascii_case(login)
             {
                 continue;
             }
-            let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
-            let tag = if repo.is_empty() {
-                format!("#{} {}", pr.number, pr.title)
-            } else {
-                format!("#{} {} — {}", pr.number, repo, pr.title)
-            };
+            let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo).to_owned();
+            let title = format!("#{} {}", pr.number, pr.title);
             if let Some(dt) = cloud::parse_time(&pr.created_at) {
-                let day = dt.with_timezone(&Local).date_naive();
-                let list = map.entry(day).or_default();
-                let note = format!("Opened {tag}");
-                if !list.contains(&note) {
-                    list.push(note);
+                let local = dt.with_timezone(&Local);
+                let list = map.entry(local.date_naive()).or_default();
+                let item = github::GithubEventItem {
+                    kind: "OPENED".to_owned(),
+                    repo: repo.clone(),
+                    title: title.clone(),
+                    time: local.format("%-I:%M %p").to_string(),
+                    ..Default::default()
+                };
+                if !list
+                    .iter()
+                    .any(|e| e.kind == item.kind && e.repo == item.repo && e.title == item.title)
+                {
+                    list.push(item);
                 }
             }
             if let Some(dt) = cloud::parse_time(&pr.merged_at) {
-                let day = dt.with_timezone(&Local).date_naive();
-                let list = map.entry(day).or_default();
-                let note = format!("Merged {tag}");
-                if !list.contains(&note) {
-                    list.push(note);
+                let local = dt.with_timezone(&Local);
+                let list = map.entry(local.date_naive()).or_default();
+                let item = github::GithubEventItem {
+                    kind: "MERGED".to_owned(),
+                    repo,
+                    title,
+                    time: local.format("%-I:%M %p").to_string(),
+                    ..Default::default()
+                };
+                if !list
+                    .iter()
+                    .any(|e| e.kind == item.kind && e.repo == item.repo && e.title == item.title)
+                {
+                    list.push(item);
                 }
+            }
+        }
+        map
+    }
+
+    /// Local CLI sessions grouped by start day with their local start time.
+    fn local_session_items_by_day(&self) -> HashMap<NaiveDate, Vec<(String, String)>> {
+        let mut map: HashMap<NaiveDate, Vec<(String, String)>> = HashMap::new();
+        for s in &self.hub.sessions {
+            if let Some(dt) = cloud::parse_time(&s.created_at) {
+                let local = dt.with_timezone(&Local);
+                map.entry(local.date_naive())
+                    .or_default()
+                    .push((local.format("%-I:%M %p").to_string(), s.title.clone()));
             }
         }
         map
@@ -736,14 +774,31 @@ impl App {
         let source = self.prefs.desktop.activity_source;
 
         // Header controls: source toggle (Devin | GitHub) and loader/account panel trigger.
-        let panel_btn_w = if wide { 96. } else { 28. };
+        let github_connected = !self.github.login.is_empty();
+        if !github_connected {
+            self.desktop.activity_panel = false;
+        }
+        let seg_w = 114.;
+        let github_label = format!("@{}", self.github.login);
+        let panel_btn_w = if !github_connected {
+            0.
+        } else if wide {
+            let max_w = (r.width() - 14. - seg_w - 8. - 110.).max(64.);
+            (text_width(ui, &github_label, FontId::proportional(11.5)) + 36.).min(max_w)
+        } else {
+            28.
+        };
         let panel_btn_r = rect(
             pos2(r.right() - 14. - panel_btn_w, r.top() + 9.),
             panel_btn_w,
             24.,
         );
-        let seg_w = 114.;
-        let seg_r = rect(pos2(panel_btn_r.left() - seg_w - 8., r.top() + 9.), seg_w, 24.);
+        let seg_right = if github_connected {
+            panel_btn_r.left() - 8.
+        } else {
+            r.right() - 14.
+        };
+        let seg_r = rect(pos2(seg_right - seg_w, r.top() + 9.), seg_w, 24.);
 
         // Segmented source pill: Devin | GitHub.
         ui.painter().rect_filled(seg_r, 7, theme::surface_alt());
@@ -754,38 +809,35 @@ impl App {
             StrokeKind::Inside,
         );
         let mut next_source = None;
-        for (choice, label, salt, x_off, w) in [
-            (ActivitySource::Devin, "Devin", "act_src_devin", 2., 52.),
-            (ActivitySource::Github, "GitHub", "act_src_github", 54., 58.),
-        ] {
+        let segments = [
+            (
+                ActivitySource::Devin,
+                "Devin",
+                "act_src_devin",
+                2.,
+                52.,
+                "Show Devin sessions, PRs, and local activity",
+            ),
+            (
+                ActivitySource::Github,
+                "GitHub",
+                "act_src_github",
+                54.,
+                58.,
+                "Show your daily GitHub contributions, commits, and PRs",
+            ),
+        ]
+        .map(|(choice, label, salt, x_off, w, tip)| {
             let btn_r = rect(pos2(seg_r.left() + x_off, seg_r.top() + 2.), w, 20.);
-            let active = source == choice;
-            let resp = hit(ui, btn_r, salt).on_hover_text(match choice {
-                ActivitySource::Devin => "Show Devin sessions, PRs, and local activity",
-                ActivitySource::Github => "Show your daily GitHub contributions, commits, and PRs",
-            });
-            if active {
-                ui.painter().rect_filled(btn_r, 5, theme::surface());
-                ui.painter().rect_stroke(
-                    btn_r,
-                    5,
-                    Stroke::new(1., theme::border_subtle()),
-                    StrokeKind::Inside,
-                );
-            } else if resp.hovered() {
-                ui.painter().rect_filled(btn_r, 5, theme::tint(10));
-            }
-            ui.painter().text(
-                btn_r.center(),
-                Align2::CENTER_CENTER,
-                label,
-                if active { semi(11.5) } else { FontId::proportional(11.5) },
-                if active { theme::fg() } else { theme::fg2() },
-            );
-            if resp.clicked() && !active {
+            let resp = ui
+                .interact(btn_r, ui.scope_id().with(salt), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            if resp.clicked() && source != choice {
                 next_source = Some(choice);
             }
-        }
+            (choice, label, btn_r, resp)
+        });
         if let Some(choice) = next_source {
             self.prefs.desktop.activity_source = choice;
             self.save_prefs();
@@ -795,78 +847,118 @@ impl App {
             {
                 self.refresh_github_activity();
             }
+            ui.ctx().request_repaint();
         }
-
-        // Loader / GitHub switcher panel toggle button.
-        let panel_resp = hit(ui, panel_btn_r, "act_panel_btn")
-            .on_hover_text("Open GitHub activity loader and account switcher");
-        let panel_fill = if self.desktop.activity_panel {
-            theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 })
-        } else if panel_resp.hovered() {
-            theme::tint(14)
-        } else {
-            theme::surface_alt()
-        };
-        ui.painter().rect_filled(panel_btn_r, 7, panel_fill);
+        let source = self.prefs.desktop.activity_source;
+        let slide_t = ui.ctx().animate_bool_with_time_and_easing(
+            ui.scope_id().with("act_src_slide"),
+            source == ActivitySource::Github,
+            0.22,
+            emath::easing::cubic_out,
+        );
+        for (choice, _, btn_r, resp) in &segments {
+            if *choice != source {
+                ui.painter()
+                    .rect_filled(*btn_r, 5, motion::hover_fill(ui.ctx(), resp, 10));
+            }
+        }
+        let pill_r = rect(
+            pos2(seg_r.left() + 2. + 52. * slide_t, seg_r.top() + 2.),
+            52. + 6. * slide_t,
+            20.,
+        );
+        ui.painter().rect_filled(pill_r, 5, theme::surface());
         ui.painter().rect_stroke(
-            panel_btn_r,
-            7,
-            Stroke::new(
-                1.,
-                if self.desktop.activity_panel {
-                    theme::primary().gamma_multiply(0.45)
-                } else {
-                    theme::border_subtle()
-                },
-            ),
+            pill_r,
+            5,
+            Stroke::new(1., theme::border_subtle()),
             StrokeKind::Inside,
         );
-        let icon_x = panel_btn_r.left() + if wide { 14. } else { panel_btn_w * 0.5 };
-        if self.github.activity_loading {
-            let spin_r = Rect::from_center_size(pos2(icon_x, panel_btn_r.center().y), vec2(12., 12.));
-            let mut sp = child(ui, spin_r, "act_hdr_spin");
-            sp.add(Spinner::new().size(11.));
-        } else {
-            art::icon_resp(
-                ui,
-                pos2(icon_x, panel_btn_r.center().y),
-                snapicon::Icon::Sliders,
-                12.,
-                if self.desktop.activity_panel {
-                    theme::primary()
-                } else {
-                    theme::fg2()
-                },
-                &panel_resp,
-            );
-        }
-        if wide {
-            let btn_label = if self.github.activity_loading {
-                "Loading".to_owned()
-            } else if let Some(act) = &self.github.activity {
-                format!("@{}", short(&act.login, 9))
-            } else if !self.github.login.is_empty() {
-                format!("@{}", short(&self.github.login, 9))
+        for (choice, label, btn_r, resp) in &segments {
+            let active = *choice == source;
+            let active_t = if *choice == ActivitySource::Github {
+                slide_t
             } else {
-                "GitHub".to_owned()
+                1. - slide_t
             };
-            centered_label(
-                ui,
-                pos2(panel_btn_r.left() + 24., panel_btn_r.center().y),
-                &btn_label,
-                FontId::proportional(11.5),
-                if self.desktop.activity_panel {
-                    theme::primary()
+            ui.painter().text(
+                btn_r.center(),
+                Align2::CENTER_CENTER,
+                *label,
+                if active {
+                    semi(11.5)
                 } else {
-                    theme::fg2()
+                    FontId::proportional(11.5)
                 },
-                panel_btn_w - 28.,
+                theme::fg2().lerp_to_gamma(theme::fg(), active_t),
             );
+            focus_outline(ui.painter(), *btn_r, 5, resp);
         }
-        if panel_resp.clicked() {
-            self.desktop.activity_panel = !self.desktop.activity_panel;
-            if self.desktop.activity_panel {
-                self.desktop.github_user_draft = self.prefs.desktop.github_activity_user.clone();
+
+        // Loader / GitHub switcher panel toggle button (shown only when logged into GitHub).
+        if github_connected {
+            let panel_resp = hit(ui, panel_btn_r, "act_panel_btn")
+                .on_hover_text("Open GitHub activity loader and account switcher");
+            let panel_fill = if self.desktop.activity_panel {
+                theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 })
+            } else if panel_resp.hovered() {
+                theme::tint(14)
+            } else {
+                theme::surface_alt()
+            };
+            ui.painter().rect_filled(panel_btn_r, 7, panel_fill);
+            ui.painter().rect_stroke(
+                panel_btn_r,
+                7,
+                Stroke::new(
+                    1.,
+                    if self.desktop.activity_panel {
+                        theme::primary().gamma_multiply(0.45)
+                    } else {
+                        theme::border_subtle()
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            let icon_x = panel_btn_r.left() + if wide { 14. } else { panel_btn_w * 0.5 };
+            if self.github.activity_loading {
+                let spin_r = Rect::from_center_size(pos2(icon_x, panel_btn_r.center().y), vec2(12., 12.));
+                let mut sp = child(ui, spin_r, "act_hdr_spin");
+                sp.add(Spinner::new().size(11.));
+            } else {
+                art::icon_resp(
+                    ui,
+                    pos2(icon_x, panel_btn_r.center().y),
+                    snapicon::Icon::Sliders,
+                    12.,
+                    if self.desktop.activity_panel {
+                        theme::primary()
+                    } else {
+                        theme::fg2()
+                    },
+                    &panel_resp,
+                );
+            }
+            if wide {
+                centered_label(
+                    ui,
+                    pos2(panel_btn_r.left() + 24., panel_btn_r.center().y),
+                    &github_label,
+                    FontId::proportional(11.5),
+                    if self.desktop.activity_panel {
+                        theme::primary()
+                    } else {
+                        theme::fg2()
+                    },
+                    (panel_btn_w - 32.).max(10.),
+                );
+            }
+            if panel_resp.clicked() {
+                self.desktop.activity_panel = !self.desktop.activity_panel;
+                if self.desktop.activity_panel {
+                    self.desktop.github_user_draft =
+                        self.prefs.desktop.github_activity_user.clone();
+                }
             }
         }
 
@@ -989,7 +1081,8 @@ impl App {
             Devin {
                 day: cloud::ActivityDay,
                 local: u64,
-                pr_notes: Vec<String>,
+                events: Vec<github::GithubEventItem>,
+                sessions: Vec<(String, String)>,
             },
             Github(github::GithubDayActivity),
         }
@@ -1029,6 +1122,11 @@ impl App {
                     pos2(r.right() - 16., grid_bottom),
                 );
                 let mut mid = child(ui, mid_r, "gh_act_state");
+                mid.multiply_opacity(motion::appear(
+                    ui.ctx(),
+                    ui.scope_id().with("gh_act_state_in"),
+                    0.22,
+                ));
                 mid.vertical_centered(|ui| {
                     ui.add_space(((mid_r.height() - 48.) * 0.45).max(8.));
                     if self.github.activity_loading {
@@ -1065,7 +1163,8 @@ impl App {
                     let repo = pr.repo.rsplit('/').next().unwrap_or(&pr.repo);
                     let tag = format!("#{} {} — {}", pr.number, repo, pr.title);
                     if let Some(dt) = cloud::parse_time(&pr.created_at) {
-                        let d = dt.with_timezone(&Local).date_naive();
+                        let local = dt.with_timezone(&Local);
+                        let d = local.date_naive();
                         if (start..=end).contains(&d) {
                             let entry = merged_days.entry(d).or_default();
                             let note = format!("Opened {tag}");
@@ -1073,16 +1172,41 @@ impl App {
                                 entry.prs_opened += 1;
                                 entry.pr_notes.push(note);
                             }
+                            let ev = github::GithubEventItem {
+                                kind: "OPENED".to_owned(),
+                                repo: repo.to_owned(),
+                                title: format!("#{} {}", pr.number, pr.title),
+                                time: local.format("%-I:%M %p").to_string(),
+                                ..Default::default()
+                            };
+                            if !entry.events.iter().any(|e| {
+                                e.kind == ev.kind && e.repo == ev.repo && e.title == ev.title
+                            }) {
+                                entry.events.push(ev);
+                            }
                         }
                     }
                     if let Some(dt) = cloud::parse_time(&pr.merged_at) {
-                        let d = dt.with_timezone(&Local).date_naive();
+                        let local = dt.with_timezone(&Local);
+                        let d = local.date_naive();
                         if (start..=end).contains(&d) {
                             let entry = merged_days.entry(d).or_default();
                             let note = format!("Merged {tag}");
                             if !entry.pr_notes.contains(&note) {
                                 entry.prs_merged += 1;
                                 entry.pr_notes.push(note);
+                            }
+                            let ev = github::GithubEventItem {
+                                kind: "MERGED".to_owned(),
+                                repo: repo.to_owned(),
+                                title: format!("#{} {}", pr.number, pr.title),
+                                time: local.format("%-I:%M %p").to_string(),
+                                ..Default::default()
+                            };
+                            if !entry.events.iter().any(|e| {
+                                e.kind == ev.kind && e.repo == ev.repo && e.title == ev.title
+                            }) {
+                                entry.events.push(ev);
                             }
                         }
                     }
@@ -1098,13 +1222,31 @@ impl App {
                 lvl_map.insert(date, (day.level as usize).min(4));
                 det_map.insert(date, DayDetail::Github(day));
             }
-            let footer = format!(
+            let mut footer = format!(
                 "{} · {} · {} · {}",
                 count_label(gh.total_contributions, "contribution", "contributions"),
                 count_label(gh.total_commits, "commit", "commits"),
                 count_label(gh.total_prs_opened, "PR", "PRs"),
                 count_label(total_merged.max(gh.total_prs_merged), "PR merged", "PRs merged"),
             );
+            if gh.total_reviews > 0 {
+                footer.push_str(&format!(
+                    " · {}",
+                    count_label(gh.total_reviews, "review", "reviews")
+                ));
+            }
+            if gh.total_issues > 0 {
+                footer.push_str(&format!(
+                    " · {}",
+                    count_label(gh.total_issues, "issue", "issues")
+                ));
+            }
+            if gh.total_repos_created > 0 {
+                footer.push_str(&format!(
+                    " · {}",
+                    count_label(gh.total_repos_created, "repo", "repos")
+                ));
+            }
             (
                 start,
                 end,
@@ -1130,7 +1272,11 @@ impl App {
                     Align2::LEFT_CENTER,
                     message,
                     FontId::proportional(13.),
-                    theme::sub(),
+                    theme::sub().gamma_multiply(motion::appear(
+                        ui.ctx(),
+                        ui.scope_id().with("devin_act_empty_in"),
+                        0.22,
+                    )),
                 );
                 return;
             }
@@ -1159,9 +1305,10 @@ impl App {
             for (date, n) in &merged_days {
                 days.entry(*date).or_default().0.prs_merged += n;
             }
-            let pr_notes = self.pr_notes_by_day(
+            let pr_events = self.pr_events_by_day(
                 (!self.github.login.is_empty()).then_some(self.github.login.as_str()),
             );
+            let local_sessions = self.local_session_items_by_day();
             let score = |d: &cloud::ActivityDay| d.sessions + d.prs_opened + d.prs_merged;
             let busiest = days
                 .iter()
@@ -1198,7 +1345,8 @@ impl App {
                     DayDetail::Devin {
                         day: d,
                         local,
-                        pr_notes: pr_notes.get(&date).cloned().unwrap_or_default(),
+                        events: pr_events.get(&date).cloned().unwrap_or_default(),
+                        sessions: local_sessions.get(&date).cloned().unwrap_or_default(),
                     },
                 );
             }
@@ -1223,13 +1371,20 @@ impl App {
         };
         let sub_left = r.left() + 104.;
         let sub_avail = seg_r.left() - sub_left - 8.;
+        let grid_id = ui.scope_id().with(("act_grid", source as u8));
+        let switch_t = motion::appear(ui.ctx(), grid_id, 0.24);
+        let switch_dir = if source == ActivitySource::Github {
+            1.
+        } else {
+            -1.
+        };
         if sub_avail >= 52. {
             centered_label(
                 ui,
-                pos2(sub_left, r.top() + 21.),
+                pos2(sub_left + (1. - switch_t) * 6. * switch_dir, r.top() + 21.),
                 &subtitle,
                 FontId::proportional(11.5),
-                theme::sub(),
+                theme::sub().gamma_multiply(switch_t),
                 sub_avail,
             );
         }
@@ -1297,148 +1452,477 @@ impl App {
             }
         }
 
+        let col_t: Vec<f32> = (0..cols)
+            .map(|col| {
+                let wave = if source == ActivitySource::Github {
+                    col
+                } else {
+                    cols.saturating_sub(1 + col)
+                };
+                motion::appear_after(ui.ctx(), grid_id.with(wave), wave as f32 * 0.008, 0.24)
+            })
+            .collect();
+        let mut hovered_cell = None;
         for i in 0..day_count {
             let date = start + Days::new(i as u64);
             let level = day_levels.get(&date).copied().unwrap_or(0);
             let (col, row_i) = (i / 7, i % 7);
-            // Columns light up left to right when the screen opens.
-            let t = self.reveal(ui, 0.15 + col as f32 * 0.015);
-            let cell_r = Rect::from_center_size(
-                pos2(
-                    x0 + col as f32 * (cell + gap) + cell / 2.,
-                    y0 + row_i as f32 * (cell + gap) + cell / 2.,
-                ),
-                vec2(cell, cell) * (0.6 + 0.4 * t),
+            // Columns light up on screen open and ripple across on source toggle.
+            let t = self.reveal(ui, 0.15 + col as f32 * 0.015) * col_t[col];
+            let center = pos2(
+                x0 + col as f32 * (cell + gap) + cell / 2.,
+                y0 + row_i as f32 * (cell + gap) + cell / 2.,
             );
+            let cell_r = Rect::from_center_size(center, vec2(cell, cell) * (0.6 + 0.4 * t));
             ui.painter()
                 .rect_filled(cell_r, rounding, levels[level].gamma_multiply(t));
-            let hit_r = cell_r.expand(gap * 0.45);
+            let hit_r = Rect::from_center_size(center, vec2(cell, cell)).expand(gap * 0.45);
             if ui.rect_contains_pointer(hit_r) {
-                ui.painter().rect_stroke(
-                    cell_r.expand(0.5),
-                    rounding,
-                    Stroke::new(1.5, theme::fg()),
-                    StrokeKind::Outside,
-                );
-                let detail = day_details.get(&date);
-                let date_title = date.format("%a, %b %-d, %Y").to_string();
-                ui.interact(
-                    hit_r,
-                    ui.scope_id().with(("heat", source as u8, i)),
-                    Sense::hover(),
-                )
-                .on_hover_ui(|ui| {
-                    ui.set_max_width(290.);
-                    ui.spacing_mut().item_spacing.y = 4.;
-                    ui.label(RichText::new(&date_title).font(semi(12.5)).color(theme::fg()));
+                hovered_cell = Some((i, date, cell_r, hit_r));
+            }
+        }
+        let popup_open = Popup::is_any_open(ui.ctx());
+        if let Some((i, date, cell_r, hit_r)) = hovered_cell
+            && !popup_open
+        {
+            ui.painter().rect_stroke(
+                cell_r.expand(0.5),
+                rounding,
+                Stroke::new(1.5, theme::fg()),
+                StrokeKind::Outside,
+            );
+            let detail = day_details.get(&date);
+            let date_title = date.format("%a, %b %-d, %Y").to_string();
+            let resp = ui.interact(
+                hit_r,
+                ui.scope_id().with(("heat", source as u8, i)),
+                Sense::hover(),
+            );
+            // Show immediately without waiting for Tooltip::for_enabled prev_pass hover state.
+            let tip_w = (ui.ctx().content_rect().width() - 24.).clamp(240., 430.);
+            let local_repo = git::remote_repo_name(&self.git.info.remote).map(str::to_owned);
+            let day_commits = self.git.info.commits_by_day.get(&date);
+            Popup::from_response(&resp)
+                .kind(PopupKind::Tooltip)
+                .gap(6.)
+                .width(tip_w)
+                .sense(Sense::hover())
+                .show(|ui| {
+                    let content_w = (tip_w - 20.).max(200.);
+                    ui.set_max_width(content_w);
+                    ui.spacing_mut().item_spacing = vec2(6., 5.);
+                    let day_level = day_levels.get(&date).copied().unwrap_or(0);
+                    let section_head = |ui: &mut Ui, label: &str| {
+                        ui.add_space(3.);
+                        ui.label(RichText::new(label).font(semi(10.)).color(theme::sub()));
+                    };
+                    let pill = |ui: &mut Ui, text: &str, color: Color32| {
+                        Frame::new()
+                            .fill(color.gamma_multiply(if theme::is_light() { 0.14 } else { 0.20 }))
+                            .stroke(Stroke::new(1., color.gamma_multiply(0.35)))
+                            .corner_radius(4)
+                            .inner_margin(Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(text).font(semi(9.5)).color(color));
+                            });
+                    };
+                    let metric = |ui: &mut Ui, value: String, label: &str, accent: Color32| {
+                        Frame::new()
+                            .fill(theme::surface_alt())
+                            .stroke(Stroke::new(1., theme::border_subtle()))
+                            .corner_radius(6)
+                            .inner_margin(Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                ui.label(RichText::new(value).font(semi(13.)).color(accent));
+                                ui.label(RichText::new(label).size(10.).color(theme::sub()));
+                            });
+                    };
+                    let render_events = |ui: &mut Ui, events: &[github::GithubEventItem]| {
+                        for ev in events.iter().take(8) {
+                            let badge_color = match ev.kind.as_str() {
+                                "MERGED" => Color32::from_rgb(163, 113, 247),
+                                "OPENED" => theme::green(),
+                                "APPROVED" => theme::green(),
+                                "CHANGES" => theme::amber(),
+                                "REVIEW" => theme::accent(),
+                                "ISSUE" => Color32::from_rgb(88, 166, 255),
+                                "REPO" => Color32::from_rgb(56, 189, 248),
+                                _ => theme::sub(),
+                            };
+                            ui.horizontal(|ui| {
+                                pill(ui, &ev.kind, badge_color);
+                                if !ev.repo.is_empty() {
+                                    ui.label(
+                                        RichText::new(&ev.repo)
+                                            .font(semi(11.))
+                                            .color(theme::fg()),
+                                    );
+                                }
+                                if !ev.time.is_empty() {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(&ev.time)
+                                                .size(10.5)
+                                                .color(theme::sub()),
+                                        );
+                                    });
+                                }
+                            });
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&ev.title).size(11.5).color(theme::fg2()),
+                                )
+                                .wrap(),
+                            );
+                            if ev.additions > 0 || ev.deletions > 0 || ev.changed_files > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("+{}", ev.additions))
+                                            .font(FontId::monospace(10.5))
+                                            .color(theme::green()),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("-{}", ev.deletions))
+                                            .font(FontId::monospace(10.5))
+                                            .color(theme::red()),
+                                    );
+                                    if ev.changed_files > 0 {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "· {}",
+                                                count_label(ev.changed_files, "file", "files")
+                                            ))
+                                            .size(10.5)
+                                            .color(theme::sub()),
+                                        );
+                                    }
+                                });
+                            }
+                        }
+                        if events.len() > 8 {
+                            ui.label(
+                                RichText::new(format!("+{} more events", events.len() - 8))
+                                    .size(10.5)
+                                    .color(theme::sub()),
+                            );
+                        }
+                    };
+                    let render_commits = |ui: &mut Ui, repo: &str, commits: &[git::DayCommit]| {
+                        section_head(
+                            ui,
+                            &format!(
+                                "LOCAL COMMITS · {} ({})",
+                                repo.to_uppercase(),
+                                commits.len()
+                            ),
+                        );
+                        for c in commits.iter().take(6) {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&c.hash)
+                                        .font(FontId::monospace(10.5))
+                                        .color(theme::accent()),
+                                );
+                                ui.label(RichText::new(&c.time).size(10.5).color(theme::sub()));
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&c.subject).size(11.5).color(theme::fg2()),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        }
+                        if commits.len() > 6 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "+{} more commits in local repo",
+                                    commits.len() - 6
+                                ))
+                                .size(10.5)
+                                .color(theme::sub()),
+                            );
+                        }
+                    };
                     match detail {
                         Some(DayDetail::Github(g))
                             if g.contributions > 0
                                 || g.commits > 0
                                 || g.prs_opened > 0
-                                || g.prs_merged > 0 =>
+                                || g.prs_merged > 0
+                                || g.reviews > 0
+                                || g.issues > 0
+                                || g.repos_created > 0
+                                || !g.commit_repos.is_empty()
+                                || !g.events.is_empty() =>
                         {
-                            ui.label(
-                                RichText::new(count_label(
-                                    g.contributions,
-                                    "GitHub contribution",
-                                    "GitHub contributions",
-                                ))
-                                .font(semi(12.))
-                                .color(levels[4]),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} pushed · {} · {}",
-                                    count_label(g.commits, "commit", "commits"),
-                                    count_label(g.prs_opened, "PR opened", "PRs opened"),
-                                    count_label(g.prs_merged, "PR merged", "PRs merged"),
-                                ))
-                                .size(12.)
-                                .color(theme::fg2()),
-                            );
-                            if !g.commit_repos.is_empty() {
-                                let repos = g
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&date_title).font(semi(13.)).color(theme::fg()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let tag = if day_level >= 4 {
+                                        format!(
+                                            "{} · Peak",
+                                            count_label(g.contributions, "contrib", "contribs")
+                                        )
+                                    } else {
+                                        count_label(
+                                            g.contributions,
+                                            "contribution",
+                                            "contributions",
+                                        )
+                                    };
+                                    pill(ui, &tag, levels[4]);
+                                });
+                            });
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6., 6.);
+                                metric(ui, g.commits.to_string(), "Commits", levels[4]);
+                                if g.prs_opened > 0 {
+                                    metric(
+                                        ui,
+                                        g.prs_opened.to_string(),
+                                        "PR opened",
+                                        theme::green(),
+                                    );
+                                }
+                                if g.prs_merged > 0 {
+                                    metric(
+                                        ui,
+                                        g.prs_merged.to_string(),
+                                        "PR merged",
+                                        Color32::from_rgb(163, 113, 247),
+                                    );
+                                }
+                                if g.reviews > 0 {
+                                    metric(ui, g.reviews.to_string(), "Reviews", theme::accent());
+                                }
+                                if g.issues > 0 {
+                                    metric(
+                                        ui,
+                                        g.issues.to_string(),
+                                        "Issues",
+                                        Color32::from_rgb(88, 166, 255),
+                                    );
+                                }
+                                if g.repos_created > 0 {
+                                    metric(
+                                        ui,
+                                        g.repos_created.to_string(),
+                                        "New repos",
+                                        Color32::from_rgb(56, 189, 248),
+                                    );
+                                }
+                            });
+                            if !g.repo_details.is_empty() {
+                                section_head(ui, "REPOSITORIES");
+                                let max_c = g
+                                    .repo_details
+                                    .iter()
+                                    .map(|r| r.commits)
+                                    .max()
+                                    .unwrap_or(1)
+                                    .max(1);
+                                let total_c: u64 = g.repo_details.iter().map(|r| r.commits).sum();
+                                for rd in g.repo_details.iter().take(6) {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(&rd.name)
+                                                .font(semi(11.5))
+                                                .color(theme::fg()),
+                                        );
+                                        if !rd.language.is_empty() {
+                                            pill(ui, &rd.language, theme::sub());
+                                        }
+                                        if rd.private {
+                                            pill(ui, "Private", theme::amber());
+                                        }
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let share =
+                                                    if g.repo_details.len() > 1 && total_c > 0 {
+                                                        format!(
+                                                            " ({:.0}%)",
+                                                            rd.commits as f32 * 100.
+                                                                / total_c as f32
+                                                        )
+                                                    } else {
+                                                        String::new()
+                                                    };
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{}{share}",
+                                                        count_label(
+                                                            rd.commits,
+                                                            "commit",
+                                                            "commits"
+                                                        )
+                                                    ))
+                                                    .size(11.)
+                                                    .color(theme::fg2()),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    let (bar_r, _) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 4.),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(bar_r, 2, theme::tint(18));
+                                    let frac = (rd.commits as f32 / max_c as f32).clamp(0.06, 1.);
+                                    ui.painter().rect_filled(
+                                        rect(bar_r.min, bar_r.width() * frac, bar_r.height()),
+                                        2,
+                                        levels[4],
+                                    );
+                                }
+                                if g.repo_details.len() > 6 {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "+{} more repositories",
+                                            g.repo_details.len() - 6
+                                        ))
+                                        .size(10.5)
+                                        .color(theme::sub()),
+                                    );
+                                }
+                            }
+                            if !g.events.is_empty() {
+                                section_head(ui, "PULL REQUESTS & ACTIVITY");
+                                render_events(ui, &g.events);
+                            }
+                            if let Some(repo) = local_repo.as_deref()
+                                && let Some(commits) = day_commits
+                                && !commits.is_empty()
+                                && (g
                                     .commit_repos
                                     .iter()
-                                    .take(3)
-                                    .map(|(name, n)| format!("{name} ({n})"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                ui.label(
-                                    RichText::new(format!("Pushed to {repos}"))
-                                        .size(11.5)
-                                        .color(theme::sub()),
-                                );
-                            }
-                            for note in g.pr_notes.iter().take(3) {
-                                ui.label(
-                                    RichText::new(short(note, 48))
-                                        .size(11.5)
-                                        .color(theme::fg2()),
-                                );
-                            }
-                            if g.pr_notes.len() > 3 {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "+{} more PR events",
-                                        g.pr_notes.len() - 3
-                                    ))
-                                    .size(11.)
-                                    .color(theme::sub()),
-                                );
+                                    .any(|(n, _)| n.eq_ignore_ascii_case(repo))
+                                    || g.events.iter().any(|e| e.repo.eq_ignore_ascii_case(repo)))
+                            {
+                                render_commits(ui, repo, commits);
                             }
                         }
                         Some(DayDetail::Devin {
                             day: d,
                             local,
-                            pr_notes,
-                        }) if d.sessions + d.prs_opened + d.prs_merged + d.lines > 0 => {
-                            let local_note = if *local > 0 {
-                                format!(" ({local} local)")
-                            } else {
-                                String::new()
-                            };
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}{local_note}",
-                                    count_label(d.sessions, "session", "sessions"),
-                                ))
-                                .font(semi(12.))
-                                .color(theme::primary()),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {} · {}",
-                                    count_label(d.prs_opened, "PR opened", "PRs opened"),
-                                    count_label(d.prs_merged, "PR merged", "PRs merged"),
-                                    count_label(d.lines, "line changed", "lines changed"),
-                                ))
-                                .size(12.)
-                                .color(theme::fg2()),
-                            );
-                            for note in pr_notes.iter().take(3) {
+                            events,
+                            sessions,
+                        }) if d.sessions + d.prs_opened + d.prs_merged + d.lines > 0
+                            || !events.is_empty()
+                            || !sessions.is_empty() =>
+                        {
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(short(note, 48))
-                                        .size(11.5)
-                                        .color(theme::fg2()),
+                                    RichText::new(&date_title).font(semi(13.)).color(theme::fg()),
                                 );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let tag = if day_level >= 4 {
+                                        format!(
+                                            "{} · Peak",
+                                            count_label(d.sessions, "session", "sessions")
+                                        )
+                                    } else {
+                                        count_label(d.sessions, "session", "sessions")
+                                    };
+                                    pill(ui, &tag, theme::primary());
+                                });
+                            });
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6., 6.);
+                                let sess_label = if *local > 0 {
+                                    format!("Sessions ({local} local)")
+                                } else {
+                                    "Sessions".to_owned()
+                                };
+                                metric(
+                                    ui,
+                                    d.sessions.to_string(),
+                                    &sess_label,
+                                    theme::primary(),
+                                );
+                                if d.prs_opened > 0 {
+                                    metric(
+                                        ui,
+                                        d.prs_opened.to_string(),
+                                        "PR opened",
+                                        theme::green(),
+                                    );
+                                }
+                                if d.prs_merged > 0 {
+                                    metric(
+                                        ui,
+                                        d.prs_merged.to_string(),
+                                        "PR merged",
+                                        Color32::from_rgb(163, 113, 247),
+                                    );
+                                }
+                                if d.lines > 0 {
+                                    metric(
+                                        ui,
+                                        d.lines.to_string(),
+                                        "Lines changed",
+                                        theme::accent(),
+                                    );
+                                }
+                            });
+                            if !events.is_empty() {
+                                section_head(ui, "PULL REQUESTS");
+                                render_events(ui, events);
+                            }
+                            if !sessions.is_empty() {
+                                section_head(ui, &format!("LOCAL SESSIONS ({})", sessions.len()));
+                                for (time, title) in sessions.iter().take(6) {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(time).size(10.5).color(theme::sub()),
+                                        );
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(title).size(11.5).color(theme::fg2()),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                }
+                                if sessions.len() > 6 {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "+{} more local sessions",
+                                            sessions.len() - 6
+                                        ))
+                                        .size(10.5)
+                                        .color(theme::sub()),
+                                    );
+                                }
+                            }
+                            if let Some(repo) = local_repo.as_deref()
+                                && let Some(commits) = day_commits
+                                && !commits.is_empty()
+                            {
+                                render_commits(ui, repo, commits);
                             }
                         }
                         _ => {
                             ui.label(
+                                RichText::new(&date_title).font(semi(13.)).color(theme::fg()),
+                            );
+                            ui.label(
                                 RichText::new(if source == ActivitySource::Github {
-                                    "No GitHub activity"
+                                    "No GitHub activity recorded on this day."
                                 } else {
-                                    "No activity"
+                                    "No Devin activity recorded on this day."
                                 })
-                                .size(12.)
+                                .size(11.5)
                                 .color(theme::sub()),
                             );
                         }
                     }
                 });
-            }
         }
 
         let legend_w = if wide { 126. } else { 0. };
@@ -1447,7 +1931,7 @@ impl App {
             pos2(r.left() + 16., r.bottom() - 25.),
             &footer_text,
             12.,
-            theme::sub(),
+            theme::sub().gamma_multiply(switch_t),
             (r.width() - 32. - legend_w).max(60.),
         );
         if wide {
@@ -1463,7 +1947,7 @@ impl App {
             lx -= 32.;
             for &color in levels.iter().rev() {
                 let sq = Rect::from_center_size(pos2(lx - 5., ly), vec2(10., 10.));
-                ui.painter().rect_filled(sq, 2, color);
+                ui.painter().rect_filled(sq, 2, color.gamma_multiply(switch_t));
                 lx -= 13.;
             }
             ui.painter().text(

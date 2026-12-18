@@ -263,6 +263,9 @@ impl App {
         // The native editor shares tabs and unsaved buffers with Split.
         self.ide.engine = engine;
         self.ide.ai_open = engine == ide::IdeEngine::RsCode;
+        if engine == ide::IdeEngine::BuiltIn && self.editor.is_empty() {
+            self.sidebar = true;
+        }
         self.goto_view(View::Editor);
     }
 

@@ -1,5 +1,7 @@
+use chrono::{DateTime, Local, NaiveDate};
 use eframe::egui::Context;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -20,6 +22,14 @@ pub struct CommitInfo {
     pub subject: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DayCommit {
+    pub hash: String,
+    pub time: String,
+    pub author: String,
+    pub subject: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RepoInfo {
     pub worktrees: Vec<(PathBuf, String)>,
@@ -28,6 +38,7 @@ pub struct RepoInfo {
     pub remote: String,
     pub changed: Vec<ChangedFile>,
     pub commits: Vec<CommitInfo>,
+    pub commits_by_day: HashMap<NaiveDate, Vec<DayCommit>>,
 }
 
 #[derive(Default)]
@@ -84,6 +95,43 @@ pub fn parse_log(raw: &str) -> Vec<CommitInfo> {
             })
         })
         .collect()
+}
+
+pub fn remote_repo_name(remote: &str) -> Option<&str> {
+    let trimmed = remote.trim().trim_end_matches('/');
+    let without_git = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    let name = without_git.rsplit(['/', ':']).next()?.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+pub fn parse_commits_by_day(raw: &str) -> HashMap<NaiveDate, Vec<DayCommit>> {
+    let mut map: HashMap<NaiveDate, Vec<DayCommit>> = HashMap::new();
+    for line in raw.lines() {
+        let mut parts = line.split('\x1f');
+        let Some(hash) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(iso) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(author) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(subject) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
+            continue;
+        };
+        let local = dt.with_timezone(&Local);
+        map.entry(local.date_naive()).or_default().push(DayCommit {
+            hash: hash.to_owned(),
+            time: local.format("%-I:%M %p").to_string(),
+            author: author.to_owned(),
+            subject: subject.to_owned(),
+        });
+    }
+    map
 }
 
 pub fn diff_file(folder: &Path, rel: &str) -> String {
@@ -160,6 +208,18 @@ impl GitState {
                 {
                     info.commits = parse_log(&log);
                 }
+                if let Some(history) = run_cmd(
+                    "git",
+                    &[
+                        "log",
+                        "--no-merges",
+                        "--since=190.days.ago",
+                        "--format=%h%x1f%aI%x1f%an%x1f%s",
+                    ],
+                    &dir,
+                ) {
+                    info.commits_by_day = parse_commits_by_day(&history);
+                }
             }
             let _ = tx.send(info);
             ctx.request_repaint();
@@ -206,5 +266,18 @@ mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].hash, "a1b2c3d");
         assert_eq!(log[0].subject, "Add git panel");
+
+        assert_eq!(
+            remote_repo_name("https://user@github.com/org/Devin-Rust.git"),
+            Some("Devin-Rust")
+        );
+        assert_eq!(
+            remote_repo_name("git@github.com:org/repo.git"),
+            Some("repo")
+        );
+        let grouped = parse_commits_by_day(
+            "abc1234\x1f2026-12-18T12:00:00Z\x1fAlice\x1fFix hover tooltip\n",
+        );
+        assert_eq!(grouped.values().map(Vec::len).sum::<usize>(), 1);
     }
 }

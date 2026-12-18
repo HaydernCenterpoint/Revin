@@ -684,20 +684,33 @@ fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool, indent: f32) -> bool {
 impl App {
     fn desktop_session_groups(&self, ui: &mut Ui, entries: &[Entry]) -> Option<Entry> {
         // Use the resolved order from matching_sessions within each group.
-        let mut folders = std::collections::BTreeMap::new();
+        let mut folders: Vec<(&str, Vec<&Entry>)> = Vec::new();
+        let mut folder_pos: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
         let mut pinned = Vec::new();
         let mut recent = Vec::new();
         let mut done = Vec::new();
         for entry in entries {
+            let project = if !entry.space.is_empty() {
+                Some(entry.space.as_str())
+            } else {
+                entry
+                    .cwd
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| !n.is_empty())
+            };
             if entry.pinned {
                 pinned.push(entry);
-            } else if !entry.space.is_empty() && !entry.done {
-                folders
-                    .entry(entry.space.as_str())
-                    .or_insert_with(Vec::new)
-                    .push(entry);
             } else if entry.done {
                 done.push(entry);
+            } else if let Some(name) = project {
+                let idx = *folder_pos.entry(name).or_insert_with(|| {
+                    let i = folders.len();
+                    folders.push((name, Vec::new()));
+                    i
+                });
+                folders[idx].1.push(entry);
             } else {
                 recent.push(entry);
             }
@@ -721,12 +734,7 @@ impl App {
             let (head, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
             let collapsed = ui.data_mut(|data| {
-                let active = rows
-                    .iter()
-                    .any(|entry| self.selected.as_ref() == Some(&entry.sel));
-                let mut collapsed = data
-                    .get_temp::<bool>(id)
-                    .unwrap_or(icon == Icon::Folder && !active);
+                let mut collapsed = data.get_temp::<bool>(id).unwrap_or(false);
                 if response.clicked() {
                     collapsed = !collapsed;
                     data.insert_temp(id, collapsed);
@@ -761,8 +769,9 @@ impl App {
                 theme::sub(),
             );
             if !collapsed {
+                let indent = if icon == Icon::Folder { 10. } else { 0. };
                 for entry in rows {
-                    if sidebar_row(ui, entry, self.selected.as_ref() == Some(&entry.sel), 0.) {
+                    if sidebar_row(ui, entry, self.selected.as_ref() == Some(&entry.sel), indent) {
                         open = Some(entry.clone());
                     }
                 }
