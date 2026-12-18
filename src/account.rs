@@ -322,18 +322,7 @@ impl App {
         let card = Rect::from_center_size(area.center(), vec2(width, 348.));
         let logo = pos2(cx, center - 141.);
         let ink = theme::fg();
-        for offset in [-15., 15.] {
-            p.line_segment(
-                [logo + vec2(-13., offset), logo + vec2(13., 0.)],
-                Stroke::new(9., ink),
-            );
-        }
-        for node in [logo + vec2(-13., -15.), logo + vec2(-13., 15.), logo + vec2(13., 0.)] {
-            let vertices = (0..6).map(|i| {
-                node + Vec2::angled(std::f32::consts::TAU * i as f32 / 6. - std::f32::consts::FRAC_PI_2) * 12.7
-            }).collect();
-            p.add(Shape::convex_polygon(vertices, ink, Stroke::NONE));
-        }
+        art::devin_logo_sized(&p, logo, 54., ink);
         p.text(pos2(cx, center - 77.), Align2::CENTER_CENTER, "Welcome to Devin", semi(17.), ink);
         p.text(pos2(cx, center - 55.), Align2::CENTER_CENTER, "Sign in or create an account",
             FontId::proportional(14.), theme::fg2());

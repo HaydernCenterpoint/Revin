@@ -286,6 +286,7 @@ impl App {
         let mut top = area.top() + 8.;
         for (icon, label) in [
             (Icon::Plus, "New session"),
+            (Icon::Bot, "Bots"),
             (Icon::Clock, "Automations"),
             (Icon::ShieldCheck, "Security"),
             (Icon::GitPr, "Review"),
@@ -319,6 +320,7 @@ impl App {
                         self.open_new();
                         self.goto_view(View::Sessions);
                     }
+                    Icon::Bot => self.open_bots_page(),
                     Icon::Clock => self.open_settings(SettingsTab::Automations),
                     Icon::ShieldCheck => self.browse(&format!("{DEVIN_WEB}/settings/security")),
                     Icon::GitPr => self.show_panel(rail::SidePanel::Review),

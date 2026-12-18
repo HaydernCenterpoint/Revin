@@ -1244,7 +1244,7 @@ impl App {
             // Devin mark button right beside the search bar (toggles / focuses Devin AI).
             let dr = Rect::from_center_size(pos2(sr.right() + 16., y), vec2(24., 24.));
             let dresp = hit(ui, dr, "ide_tb_devin").on_hover_text("Toggle Devin AI panel");
-            art::devin_logo(&p, dr.center(), if self.ide.ai_open || dresp.hovered() { theme::fg() } else { theme::sub() });
+            art::devin_logo_sized(&p, dr.center(), 16., if self.ide.ai_open || dresp.hovered() { theme::fg() } else { theme::sub() });
             if dresp.clicked() {
                 self.ide.ai_open = !self.ide.ai_open;
                 if self.ide.ai_open {
@@ -1522,7 +1522,7 @@ impl App {
         let tab_max_w = (hist_r.left() - hdr.left() - 44.).max(60.);
         let tab_text_w = text_width(ui, &tab_title, semi(12.5)).min(tab_max_w - 30.);
         let tab_w = (tab_text_w + 36.).min(tab_max_w);
-        art::devin_logo(&p, pos2(hdr.left() + 16., cy), theme::fg());
+        art::devin_logo_sized(&p, pos2(hdr.left() + 16., cy), 15., theme::fg());
         text_fit(ui, pos2(hdr.left() + 30., cy - 8.), &tab_title, 12.5, theme::fg(), tab_w - 30.);
         let new_r = Rect::from_center_size(pos2(hdr.left() + tab_w + 14., cy), vec2(22., 22.));
         let new_btn = hit(ui, new_r, "ide_ai_new").on_hover_text("New Devin session");
@@ -1548,12 +1548,12 @@ impl App {
             let ec = empty_r.center();
             let w_devin = text_width(ui, "Devin", semi(20.));
             let w_mode = text_width(ui, target_word, FontId::proportional(20.));
-            let total_w = 22. + w_devin + 6. + w_mode;
+            let total_w = 26. + w_devin + 6. + w_mode;
             let start_x = ec.x - total_w * 0.5;
-            art::devin_logo(&p, pos2(start_x + 8., ec.y - 10.), theme::fg());
-            p.text(pos2(start_x + 22., ec.y - 10.), Align2::LEFT_CENTER, "Devin", semi(20.), theme::fg());
+            art::devin_logo_sized(&p, pos2(start_x + 10., ec.y - 10.), 20., theme::fg());
+            p.text(pos2(start_x + 26., ec.y - 10.), Align2::LEFT_CENTER, "Devin", semi(20.), theme::fg());
             p.text(
-                pos2(start_x + 22. + w_devin + 6., ec.y - 10.),
+                pos2(start_x + 26. + w_devin + 6., ec.y - 10.),
                 Align2::LEFT_CENTER,
                 target_word,
                 FontId::proportional(20.),
@@ -1662,7 +1662,7 @@ impl App {
 
             if foot.right() - fx >= 82. {
                 let badge = format!("Devin {target_word}");
-                art::devin_logo(&p, pos2(fx + 6., fy), theme::sub());
+                art::devin_logo_sized(&p, pos2(fx + 7., fy), 13., theme::sub());
                 text_fit(
                     ui,
                     pos2(fx + 18., fy - 7.5),

@@ -20,6 +20,16 @@ impl App {
         id: Option<String>,
         title: String,
     ) -> Result<(Chat, Transport), String> {
+        self.prepare_session_in_org(backend, None, id, title)
+    }
+
+    fn prepare_session_in_org(
+        &self,
+        backend: Backend,
+        org: Option<String>,
+        id: Option<String>,
+        title: String,
+    ) -> Result<(Chat, Transport), String> {
         let mut chat = Chat::new(backend, id, title);
         let ctx = self.ctx.clone();
         let transport = match &chat.backend {
@@ -29,13 +39,11 @@ impl App {
                 chat.desired_thought = self.thought_for();
                 chat.desired_speed = self.speed_for();
                 if chat.is_cloud() {
-                    let org = &self.cloud.snap.billing.org_id;
-                    let org = if org.is_empty() {
-                        &self.cloud.org_pref
-                    } else {
-                        org
-                    };
-                    Transport::connect_cloud(ctx, org.clone())
+                    let mut org_id = org.unwrap_or_else(|| self.cloud.snap.billing.org_id.clone());
+                    if org_id.is_empty() {
+                        org_id.clone_from(&self.cloud.org_pref);
+                    }
+                    Transport::connect_cloud(ctx, org_id)
                 } else {
                     let model = chat.id.is_none().then_some(chat.desired_model.as_str());
                     Transport::start(ctx, &self.folder, model)
@@ -110,13 +118,23 @@ impl App {
     }
 
     pub fn open_saved(&mut self, selected: Selection, cwd: PathBuf, title: String) {
+        self.open_saved_in_view(selected, cwd, title, false);
+    }
+
+    pub fn open_saved_in_view(
+        &mut self,
+        selected: Selection,
+        cwd: PathBuf,
+        title: String,
+        keep_view: bool,
+    ) {
         let (backend, id) = match &selected {
             Selection::Remote(id) => (Backend::Local, id.clone()),
             Selection::Cloud(id) => (Backend::Cloud, id.clone()),
             Selection::Aicore(id) => (Backend::Aicore, id.clone()),
             Selection::Draft(i) => return self.open_draft(*i),
         };
-        if self.resume_tab(&selected) {
+        if self.resume_tab_in(&selected, keep_view) {
             return;
         }
         if !cwd.as_os_str().is_empty() && cwd.is_dir() {
@@ -125,6 +143,25 @@ impl App {
         self.selected = Some(selected);
         match self.prepare_session(backend, Some(id), title) {
             Ok((chat, transport)) => self.activate_session(chat, transport),
+            Err(error) => self.notice = error,
+        }
+    }
+
+    pub fn connect_cloud_session_in_org(
+        &mut self,
+        org: Option<String>,
+        session_id: Option<String>,
+        title: String,
+        pending: String,
+        attachments: Vec<crate::attachments::Attachment>,
+    ) {
+        match self.prepare_session_in_org(Backend::Cloud, org, session_id, title) {
+            Ok((mut chat, transport)) => {
+                chat.pending = pending;
+                chat.pending_attachments = attachments;
+                self.draft.clear();
+                self.activate_session(chat, transport);
+            }
             Err(error) => self.notice = error,
         }
     }
@@ -169,7 +206,9 @@ impl App {
                     self.selected = None;
                 }
                 self.activate_session(chat, transport);
-                self.goto_view(View::Sessions);
+                if self.view != View::Bots {
+                    self.goto_view(View::Sessions);
+                }
             }
             Err(error) => self.notice = error,
         }

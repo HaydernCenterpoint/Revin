@@ -395,7 +395,9 @@ impl Chat {
                     .or_else(|| err["data"].as_str())
                     .or_else(|| err["message"].as_str())
                     .unwrap_or("Could not update session setting");
-                self.items.push(ChatItem::Notice(detail.to_string()));
+                if !detail.starts_with("Unknown configId:") {
+                    self.items.push(ChatItem::Notice(detail.to_string()));
+                }
                 return Ok(vec![]);
             }
             // A failed prompt ends that turn; the session stays usable for a retry.

@@ -311,6 +311,7 @@ impl App {
 
         self.poll_tabs();
         self.poll_call();
+        self.poll_bots_page();
     }
 
     /// Starts a requested call once the session is ready, and feeds local speech to Devin.
@@ -323,7 +324,22 @@ impl App {
             self.want_call = false;
             self.call = Some(match (self.chat.is_cloud(), self.chat.id.clone()) {
                 (true, Some(id)) => {
-                    voice::Call::cloud(self.ctx.clone(), id, self.cloud.snap.billing.org_id.clone())
+                    let bot_org = if self.view == View::Bots {
+                        self.bots_page.active_cloud_bot_id().and_then(|bot_id| {
+                            self.cloud
+                                .snap
+                                .bots
+                                .iter()
+                                .find(|b| b.id == bot_id)
+                                .map(|b| b.org_id.clone())
+                        })
+                    } else {
+                        None
+                    };
+                    let org = bot_org
+                        .filter(|o| !o.is_empty())
+                        .unwrap_or_else(|| self.cloud.snap.billing.org_id.clone());
+                    voice::Call::cloud(self.ctx.clone(), id, org)
                 }
                 _ => voice::Call::local(self.ctx.clone()),
             });
@@ -351,7 +367,29 @@ impl App {
         }
     }
 
-    fn stop(&mut self) {
+    /// Sends a follow-up through the active ACP transport, queueing it while Devin is busy.
+    pub fn send_chat_prompt(&mut self, text: String, files: Vec<crate::attachments::Attachment>) {
+        if text.trim().is_empty() && files.is_empty() {
+            return;
+        }
+        if !self.chat.connected || self.chat.waiting || !self.chat.permissions.is_empty() {
+            self.chat.queue.push_back(sessions::FollowUp { text, files });
+            return;
+        }
+        if !self.chat.supports_images && crate::attachments::has_image(&files) {
+            self.attachments.extend(files);
+            self.notice = "This agent cannot accept images.".into();
+            return;
+        }
+        let request = self.chat.prompt(text, &files);
+        if let Some(t) = &self.transport {
+            t.send(request);
+        } else {
+            self.notice = "The bot is not connected yet.".into();
+        }
+    }
+
+    pub fn stop(&mut self) {
         self.chat.pause_queue();
         if self.chat.stopped || !self.chat.connected {
             self.disconnect("Stopped by you.".into());
@@ -810,9 +848,10 @@ impl Chat {
                                     vec2(ui.available_width(), 22.),
                                     Sense::hover(),
                                 );
-                                art::devin_logo(
+                                art::devin_logo_sized(
                                     ui.painter(),
-                                    pos2(head.left() + 9., head.center().y),
+                                    pos2(head.left() + 8., head.center().y),
+                                    15.,
                                     theme::primary(),
                                 );
                                 ui.painter().text(

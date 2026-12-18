@@ -149,6 +149,40 @@ enum Action {
     Theme(theme::ThemeId),
 }
 
+fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>) {
+    match action {
+        Action::New => (snapicon::Icon::Plus, "Ctrl+N", None),
+        Action::View(View::Editor) => (snapicon::Icon::Code, "Ctrl+E", None),
+        Action::View(View::Split) => (snapicon::Icon::PanelLeft, "View", None),
+        Action::View(View::Bots) => (snapicon::Icon::Bot, "View", None),
+        Action::View(_) => (snapicon::Icon::Home, "View", None),
+        Action::Folder => (snapicon::Icon::Folder, "Workspace", None),
+        Action::Workspaces => (snapicon::Icon::GitBranch, "Remote", None),
+        Action::Sidebar => (snapicon::Icon::PanelLeft, "Ctrl+B", None),
+        Action::Terminal => (snapicon::Icon::Terminal, "Ctrl+J", None),
+        Action::Panel(rail::SidePanel::Bots) => (snapicon::Icon::Bot, "Panel", None),
+        Action::Panel(rail::SidePanel::Review) => (snapicon::Icon::GitPr, "Panel", None),
+        Action::Panel(_) => (snapicon::Icon::Home, "Panel", None),
+        Action::Inbox => (snapicon::Icon::Inbox, "Inbox", None),
+        Action::Settings(SettingsTab::Desktop) => (snapicon::Icon::Settings, "Ctrl+,", None),
+        Action::Settings(_) => (snapicon::Icon::Settings, "Settings", None),
+        Action::Tools(_) => (snapicon::Icon::Wrench, "Tools", None),
+        Action::Session(_) => (snapicon::Icon::MessageCircle, "Session", None),
+        Action::Tab(_) => (snapicon::Icon::History, "Open tab", None),
+        Action::Child => (snapicon::Icon::GitBranch, "Session", None),
+        Action::Export => (snapicon::Icon::FileText, "Export", None),
+        Action::Analysis(_) => (snapicon::Icon::Search, "Analyze", None),
+        Action::Hosted(_) => (snapicon::Icon::Globe, "Web", None),
+        Action::Theme(id) => (snapicon::Icon::Sparkles, "Theme", Some(id.palette().primary)),
+    }
+}
+
+fn paint_keycap_pill(ui: &Ui, r: Rect, label: &str) {
+    ui.painter().rect_filled(r, 5, theme::surface_alt());
+    ui.painter().rect_stroke(r, 5, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.), theme::sub());
+}
+
 impl App {
     pub fn desktop_settings(&mut self, ui: &mut Ui) {
         let mut picked_theme = None;
@@ -502,7 +536,7 @@ impl App {
             ("Toggle terminal", Action::Terminal),
             ("IDE view (RSCode + Devin AI)", Action::View(View::Editor)),
             ("Split editor", Action::View(View::Split)),
-            ("Bots", Action::Panel(SidePanel::Bots)),
+            ("Bots", Action::View(View::Bots)),
             (
                 "Create or manage local bots",
                 Action::Settings(SettingsTab::Bots),
@@ -569,8 +603,28 @@ impl App {
         }
         let mut picked = None;
         let d = &mut self.desktop;
-        let dialog = Modal::new(Id::unique("command_palette")).show(ctx, |ui| {
-            ui.set_width(480.);
+        let scrim = if theme::is_light() {
+            Color32::from_rgba_unmultiplied(13, 27, 42, 72)
+        } else {
+            Color32::from_black_alpha(150)
+        };
+        let frame = Frame::new()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1., theme::border()))
+            .corner_radius(14)
+            .inner_margin(Margin::same(0))
+            .shadow(epaint::Shadow {
+                offset: [0, 12],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_black_alpha(if theme::is_light() { 48 } else { 140 }),
+            });
+        let dialog = Modal::new(Id::unique("command_palette"))
+            .frame(frame)
+            .backdrop_color(scrim)
+            .show(ctx, |ui| {
+            let w = 540.;
+            ui.set_width(w);
             let (down, up, enter) = ui.input_mut(|i| {
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -578,12 +632,42 @@ impl App {
                     i.consume_key(Modifiers::NONE, Key::Enter),
                 )
             });
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
-            let field = search_field(ui, r, &mut d.query, "Search commands and sessions");
+
+            // Top integrated search bar with leading icon and Esc keycap.
+            let (hdr_r, _) = ui.allocate_exact_size(vec2(w, 48.), Sense::hover());
+            snapicon::paint(
+                ui.painter(),
+                pos2(hdr_r.left() + 22., hdr_r.center().y),
+                snapicon::Icon::Search,
+                14.5,
+                theme::primary(),
+                0.,
+            );
+            let esc_r = rect(pos2(hdr_r.right() - 44., hdr_r.center().y - 10.), 30., 20.);
+            paint_keycap_pill(ui, esc_r, "Esc");
+            let field = ui.place(
+                Rect::from_min_max(
+                    pos2(hdr_r.left() + 40., hdr_r.top() + 11.),
+                    pos2(esc_r.left() - 10., hdr_r.bottom() - 11.),
+                ),
+                TextEdit::singleline(&mut d.query)
+                    .frame(Frame::NONE)
+                    .font(FontId::proportional(15.))
+                    .text_color(theme::fg())
+                    .hint_text(
+                        RichText::new("Search commands, themes, and sessions...")
+                            .color(theme::sub()),
+                    ),
+            );
             field.request_focus();
             if field.changed() {
                 d.cursor = 0;
             }
+            ui.painter().line_segment(
+                [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
+                Stroke::new(1., theme::border_subtle()),
+            );
+
             let q = d.query.trim().to_lowercase();
             choices.retain(|(name, _)| name.to_lowercase().contains(&q));
             let last = choices.len().saturating_sub(1);
@@ -597,20 +681,128 @@ impl App {
             if enter {
                 picked = choices.get(d.cursor).map(|c| c.1);
             }
-            if choices.is_empty() {
-                ui.label("No matches");
-            }
-            ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                for (i, (label, action)) in choices.iter().enumerate() {
-                    let row = ui.selectable_label(i == d.cursor, *label);
-                    if row.clicked() {
-                        picked = Some(*action);
+
+            let total = choices.len();
+            Frame::new()
+                .inner_margin(Margin::symmetric(8, 8))
+                .show(ui, |ui| {
+                    ui.set_width(w - 16.);
+                    if choices.is_empty() {
+                        let (er, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.), Sense::hover());
+                        ui.painter().text(
+                            er.center(),
+                            Align2::CENTER_CENTER,
+                            "No matching commands or sessions",
+                            FontId::proportional(13.5),
+                            theme::sub(),
+                        );
+                    } else {
+                        ScrollArea::vertical().max_height(340.).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            for (i, (label, action)) in choices.iter().enumerate() {
+                                let selected = i == d.cursor;
+                                let (row_r, resp) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 34.),
+                                    Sense::click(),
+                                );
+                                let fill = if selected {
+                                    theme::primary().gamma_multiply(if theme::is_light() { 0.13 } else { 0.22 })
+                                } else {
+                                    motion::hover_fill(ui.ctx(), &resp, 11)
+                                };
+                                ui.painter().rect_filled(row_r, 8, fill);
+                                if selected {
+                                    ui.painter().rect_filled(
+                                        rect(
+                                            pos2(row_r.left() + 2., row_r.top() + 7.),
+                                            3.,
+                                            row_r.height() - 14.,
+                                        ),
+                                        2,
+                                        theme::primary(),
+                                    );
+                                }
+                                let (icon, tag, swatch) = action_meta(*action);
+                                let icon_col = if selected { theme::primary() } else { theme::sub() };
+                                if let Some(col) = swatch {
+                                    ui.painter().circle_filled(
+                                        pos2(row_r.left() + 19., row_r.center().y),
+                                        5.5,
+                                        col,
+                                    );
+                                    ui.painter().circle_stroke(
+                                        pos2(row_r.left() + 19., row_r.center().y),
+                                        5.5,
+                                        Stroke::new(1., theme::border()),
+                                    );
+                                } else {
+                                    snapicon::paint_resp(
+                                        ui,
+                                        pos2(row_r.left() + 19., row_r.center().y),
+                                        icon,
+                                        13.5,
+                                        icon_col,
+                                        &resp,
+                                    );
+                                }
+                                let tag_txt = tag.replace("Ctrl+", platform::SHORTCUT);
+                                let tag_w = text_width(ui, &tag_txt, FontId::proportional(11.)) + 14.;
+                                let tag_r = rect(
+                                    pos2(row_r.right() - tag_w - 8., row_r.center().y - 9.5),
+                                    tag_w,
+                                    19.,
+                                );
+                                paint_keycap_pill(ui, tag_r, &tag_txt);
+                                let text_col = if selected { theme::primary() } else { theme::fg() };
+                                let font = if selected { semi(13.5) } else { FontId::proportional(13.5) };
+                                text_fit_font(
+                                    ui,
+                                    pos2(row_r.left() + 36., row_r.center().y - 8.5),
+                                    label,
+                                    font,
+                                    text_col,
+                                    (tag_r.left() - row_r.left() - 44.).max(80.),
+                                );
+                                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                                if resp.hovered() && !down && !up {
+                                    d.cursor = i;
+                                }
+                                if resp.clicked() {
+                                    picked = Some(*action);
+                                }
+                                if selected && (down || up || field.changed()) {
+                                    resp.scroll_to_me(None);
+                                }
+                            }
+                        });
                     }
-                    if i == d.cursor && (down || up || field.changed()) {
-                        row.scroll_to_me(None);
-                    }
-                }
-            });
+                });
+
+            // Subtle bottom keyboard hints bar.
+            let (foot_r, _) = ui.allocate_exact_size(vec2(w, 30.), Sense::hover());
+            ui.painter().rect_filled(
+                foot_r,
+                CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 },
+                theme::chrome(),
+            );
+            ui.painter().line_segment(
+                [pos2(foot_r.left(), foot_r.top()), pos2(foot_r.right(), foot_r.top())],
+                Stroke::new(1., theme::border_subtle()),
+            );
+            ui.painter().text(
+                pos2(foot_r.left() + 14., foot_r.center().y),
+                Align2::LEFT_CENTER,
+                "Up/Down Navigate   ·   Enter Select   ·   Esc Close",
+                FontId::proportional(11.),
+                theme::sub(),
+            );
+            ui.painter().text(
+                pos2(foot_r.right() - 14., foot_r.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{total} results"),
+                FontId::proportional(11.),
+                theme::sub(),
+            );
         });
         if dialog.should_close() || picked.is_some() {
             d.palette = false;
@@ -622,6 +814,7 @@ impl App {
             }
             Some(Action::Folder) => self.pick_folder(),
             Some(Action::Workspaces) => self.desktop.workspaces.open = true,
+            Some(Action::View(View::Bots)) => self.open_bots_page(),
             Some(Action::View(v)) => self.goto_view(v),
             Some(Action::Settings(t)) => self.open_settings(t),
             Some(Action::Tools(t)) => self.open_tools(t),

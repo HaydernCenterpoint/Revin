@@ -10,6 +10,7 @@ mod audio;
 mod automations;
 mod board;
 mod bots;
+mod bots_page;
 #[cfg_attr(target_os = "linux", path = "browser_linux.rs")]
 mod browser;
 mod byom;
@@ -58,6 +59,7 @@ pub enum View {
     Editor,
     Split,
     Browser,
+    Bots,
     Tools,
     Settings,
 }
@@ -451,6 +453,7 @@ struct App {
     catalog: agent::ModelCatalog,
     git: git::GitState,
     github: github::GithubPrs,
+    bots_page: bots_page::BotsPageState,
     transport: Option<agent::Transport>,
     chat: agent::Chat,
     chatting: bool,
@@ -970,6 +973,7 @@ impl App {
                 (View::Editor, "IDE view (RSCode)"),
                 (View::Split, "Split view"),
                 (View::Browser, "Browser"),
+                (View::Bots, "Bots"),
                 (View::Tools, "Tools & billing"),
             ] {
                 if ui.selectable_label(self.view == view, label).clicked() {
@@ -1560,6 +1564,7 @@ impl eframe::App for App {
                     }
                     self.workspace(ui, right_r);
                 }
+                View::Bots => self.bots_screen(ui, area),
                 View::Tools => self.tools_screen(ui, area),
                 View::Settings => self.settings_screen(ui, area),
             }
@@ -1645,6 +1650,7 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let viewport = ViewportBuilder::default()
         .with_title("Devin Rust")
+        .with_icon(art::window_icon())
         .with_inner_size([1460., 900.])
         .with_min_inner_size([960., 660.]);
     // macOS: native window with a transparent title bar, so the traffic lights sit on the app's own bar.
@@ -1766,6 +1772,7 @@ fn main() -> eframe::Result {
                 catalog,
                 git,
                 github: Default::default(),
+                bots_page: Default::default(),
                 chat: Default::default(),
                 transport: None,
                 chatting: false,

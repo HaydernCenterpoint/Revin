@@ -118,11 +118,123 @@ pub struct OrgMember {
 }
 
 /// A Devin bot of the selected organization.
+#[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct Bot {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub org_id: String,
+    pub devin_id: String,
+    pub avatar_url: String,
+    pub chat_id: String,
+    pub latest_message: String,
+    pub latest_message_at: String,
+    pub is_unread: bool,
+    pub message_count: u64,
+    pub enabled: bool,
+    pub archived: bool,
+    pub pinned: bool,
+    pub hidden: bool,
+    pub shared: bool,
+    pub is_home: bool,
+    pub can_configure: bool,
+    pub can_manage: bool,
+    pub spawned_session_count: u64,
+    pub open_inbox_count: u64,
+    pub ask_count: u64,
+    pub has_unseen_asks: bool,
+    pub inbox_board_id: String,
+    pub member_user_ids: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BotInboxTicket {
+    pub ticket_id: String,
+    pub title: String,
+    pub status_id: String,
+    pub status_label: String,
+    pub status_category: String,
+    pub priority: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub linked_devin_id: Option<String>,
+    pub request_id: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BotInboxBoard {
+    pub board_id: String,
+    pub org_id: String,
+    pub tickets: Vec<BotInboxTicket>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BotMemoryFile {
+    pub path: String,
+    pub content: String,
+    pub is_binary: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BotBudget {
+    pub usage_acus: f64,
+    pub projected_usage_acus: f64,
+    pub acu_limit: Option<f64>,
+    pub effective_acu_limit: Option<f64>,
+    pub window_start: String,
+    pub window_end: String,
+    pub enforced: bool,
+    pub owner_pays: bool,
+    pub payer_name: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BotModes {
+    pub default_devin_mode: String,
+    pub orchestrator_devin_mode: Option<String>,
+    pub unset_devin_mode: String,
+    pub unavailable_modes: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BotTemplate {
+    pub template_id: String,
+    pub name: String,
+    pub description: String,
+    pub tier: String,
+    pub icon: String,
+    pub avatar_url: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct BotDetail {
+    pub bot_id: String,
+    pub org_id: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub archived: bool,
+    pub can_configure: bool,
+    pub can_manage: bool,
+    pub can_share: bool,
+    pub shared: bool,
+    pub spawned_session_count: u64,
+    pub slack_dm_scope: String,
+    pub teams_message_access: String,
+    pub auto_approve_automations: bool,
+    pub inbox: Option<BotInboxBoard>,
+    pub memory_files: Vec<BotMemoryFile>,
+    pub budget: Option<BotBudget>,
+    pub modes: Option<BotModes>,
+    pub working_summary: Option<String>,
+    pub working_count: u64,
+    pub session_status: String,
 }
 
 /// One day of /personal-analytics/activity.
@@ -239,6 +351,34 @@ pub fn curl_json(
         return Err(format!("HTTP {code}: {err_snippet}"));
     }
     serde_json::from_str(resp_body).map_err(|e| format!("Invalid JSON: {e}"))
+}
+
+/// Downloads binary content with the same stdin curl config used for API JSON, keeping tokens off the command line.
+pub fn curl_bytes(url: &str) -> Result<Vec<u8>, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || url.chars().any(|c| c.is_control() || matches!(c, '"' | '\\'))
+    {
+        return Err("Refused unsafe avatar URL".into());
+    }
+    let cfg = format!("url = \"{}\"
+connect-timeout = 8
+max-time = 15
+", url);
+    let mut child = crate::platform::curl()
+        .args(["-fsSL", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("curl failed: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(cfg.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("curl failed: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(out.stdout)
 }
 
 pub fn exchange_devin_token(creds: &Credentials) -> Result<String, String> {
@@ -618,19 +758,475 @@ pub fn parse_bots(v: &Value) -> Vec<Bot> {
         .flatten()
         .filter_map(|b| {
             Some(Bot {
-                id: b["bot_id"]
-                    .as_str()
-                    .or_else(|| b["id"].as_str())?
-                    .to_string(),
-                name: b["name"]
-                    .as_str()
-                    .or_else(|| b["display_name"].as_str())
-                    .unwrap_or("Bot")
-                    .to_string(),
+                id: b["bot_id"].as_str().or_else(|| b["id"].as_str())?.to_string(),
+                org_id: b["org_id"].as_str().unwrap_or_default().to_string(),
+                name: b["name"].as_str().or_else(|| b["display_name"].as_str()).unwrap_or("Bot").to_string(),
                 description: b["description"].as_str().unwrap_or_default().to_string(),
+                devin_id: b["devin_id"].as_str().unwrap_or_default().to_string(),
+                avatar_url: b["avatar_url"].as_str().unwrap_or_default().to_string(),
+                enabled: b["enabled"].as_bool().unwrap_or(true),
+                archived: b["archived"].as_bool().unwrap_or(false),
+                pinned: b["pinned"].as_bool().unwrap_or(false),
+                hidden: b["hidden"].as_bool().unwrap_or(false),
+                shared: b["shared"].as_bool().unwrap_or(false),
+                is_home: b["is_home"].as_bool().unwrap_or(false),
+                can_configure: b["can_configure"].as_bool().unwrap_or(false),
+                can_manage: b["can_manage"].as_bool().unwrap_or(false),
+                spawned_session_count: b["spawned_session_count"].as_u64().unwrap_or(0),
+                ..Default::default()
             })
         })
         .collect()
+}
+
+pub fn merge_poke_chats(bots: &mut [Bot], v: &Value) {
+    let Some(chats) = v["chats"].as_array().or_else(|| v.as_array()) else { return };
+    for chat in chats {
+        let bot_id = chat["main_chat_of"].as_str().or_else(|| chat["bot_id"].as_str()).unwrap_or_default();
+        if bot_id.is_empty() { continue; }
+        let Some(bot) = bots.iter_mut().find(|b| b.id == bot_id) else { continue };
+        bot.chat_id = chat["chat_id"].as_str().unwrap_or_default().to_string();
+        bot.latest_message = chat["latest_message"].as_str().unwrap_or_default().to_string();
+        bot.latest_message_at = chat["latest_message_at"].as_str().unwrap_or_default().to_string();
+        bot.is_unread = chat["is_unread"].as_bool().unwrap_or(false);
+        bot.message_count = chat["message_count"].as_u64().unwrap_or(0);
+        bot.member_user_ids = chat["member_user_ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+    }
+}
+
+pub fn merge_inbox_summaries(bots: &mut [Bot], v: &Value) {
+    let Some(inboxes) = v["inboxes"].as_array().or_else(|| v.as_array()) else { return };
+    for inbox in inboxes {
+        let bot_id = inbox["agent_bot_id"].as_str().unwrap_or_default();
+        let Some(bot) = bots.iter_mut().find(|b| b.id == bot_id) else { continue };
+        bot.inbox_board_id = inbox["board_id"].as_str().unwrap_or_default().to_string();
+        bot.open_inbox_count = inbox["open_count"].as_u64().unwrap_or(0);
+        bot.ask_count = inbox["ask_count"].as_u64().unwrap_or(0);
+        bot.has_unseen_asks = inbox["has_unseen_asks"].as_bool().unwrap_or(false) || inbox["unseen_count"].as_u64().unwrap_or(0) > 0;
+    }
+}
+
+pub fn parse_bot_inbox(board_val: &Value, item_sessions_val: Option<&Value>) -> Option<BotInboxBoard> {
+    let board = &board_val["board"];
+    let board_id = board["board_id"].as_str().or_else(|| board_val["board_id"].as_str())?.to_string();
+    let mut labels = std::collections::HashMap::new();
+    let mut categories = std::collections::HashMap::new();
+    for st in board["statuses"].as_array().into_iter().flatten() {
+        if let Some(id) = st["status_id"].as_str() {
+            labels.insert(id.to_string(), st["label"].as_str().unwrap_or_default().to_string());
+            categories.insert(id.to_string(), st["category"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    let mut links = std::collections::HashMap::new();
+    let mut requests = std::collections::HashMap::new();
+    if let Some(items) = item_sessions_val.and_then(|v| v["items"].as_array()) {
+        for item in items {
+            if let Some(tid) = item["ticket_id"].as_str() {
+                if let Some(devin_id) = item["devin_id"].as_str().filter(|s| !s.is_empty()) {
+                    links.insert(tid.to_string(), devin_id.to_string());
+                }
+                if let Some(request_id) = item["request_id"].as_str().filter(|s| !s.is_empty()) {
+                    requests.insert(tid.to_string(), request_id.to_string());
+                }
+            }
+        }
+    }
+    let tickets = board_val["tickets"].as_array().into_iter().flatten().filter_map(|t| {
+        let ticket_id = t["ticket_id"].as_str()?.to_string();
+        let status_id = t["status_id"].as_str().unwrap_or_default().to_string();
+        Some(BotInboxTicket {
+            linked_devin_id: links.get(&ticket_id).cloned(),
+            request_id: requests.get(&ticket_id).cloned(),
+            status_label: labels.get(&status_id).cloned().unwrap_or_else(|| status_id.clone()),
+            status_category: categories.get(&status_id).cloned().unwrap_or_default(),
+            ticket_id,
+            title: t["title"].as_str().unwrap_or("Untitled").to_string(),
+            status_id,
+            priority: t["priority"].as_i64().unwrap_or(0),
+            created_at: t["created_at"].as_str().unwrap_or_default().to_string(),
+            updated_at: t["updated_at"].as_str().unwrap_or_default().to_string(),
+        })
+    }).collect();
+    Some(BotInboxBoard { board_id, org_id: board["org_id"].as_str().unwrap_or_default().to_string(), tickets })
+}
+
+pub fn parse_bot_memory(v: &Value) -> Vec<BotMemoryFile> {
+    v["files"].as_array().into_iter().flatten().map(|f| BotMemoryFile {
+        path: f["path"].as_str().unwrap_or_default().to_string(),
+        content: f["content"].as_str().unwrap_or_default().to_string(),
+        is_binary: f["isBinary"].as_bool().or_else(|| f["is_binary"].as_bool()).unwrap_or(false),
+    }).collect()
+}
+
+pub fn parse_bot_budget(v: &Value) -> BotBudget {
+    BotBudget {
+        usage_acus: v["usage_acus"].as_f64().unwrap_or(0.),
+        projected_usage_acus: v["projected_usage_acus"].as_f64().unwrap_or(0.),
+        acu_limit: v["acu_limit"].as_f64(),
+        effective_acu_limit: v["effective_acu_limit"].as_f64(),
+        window_start: v["window_start"].as_str().unwrap_or_default().to_string(),
+        window_end: v["window_end"].as_str().unwrap_or_default().to_string(),
+        enforced: v["enforced"].as_bool().unwrap_or(false),
+        owner_pays: v["owner_pays"].as_bool().unwrap_or(false),
+        payer_name: v["payer_user_name"].as_str().or_else(|| v["payer_name"].as_str()).unwrap_or_default().to_string(),
+    }
+}
+
+pub fn parse_bot_modes(default_val: Option<&Value>, orch_val: Option<&Value>) -> BotModes {
+    let mode_from = |v: Option<&Value>, keys: &[&str]| -> String {
+        v.and_then(|v| keys.iter().find_map(|k| v[k].as_str()).or_else(|| v.as_str())).unwrap_or_default().to_string()
+    };
+    let modes_from = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(|v| v["unavailable_modes"].as_array().or_else(|| v["unavailableModes"].as_array()))
+            .into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect()
+    };
+    BotModes {
+        default_devin_mode: mode_from(default_val, &["default_devin_mode", "mode"]),
+        orchestrator_devin_mode: orch_val.and_then(|v| v["orchestrator_devin_mode"].as_str().or_else(|| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned)),
+        unset_devin_mode: mode_from(orch_val.or(default_val), &["unset_devin_mode"]),
+        unavailable_modes: modes_from(orch_val).into_iter().chain(modes_from(default_val)).collect(),
+    }
+}
+
+pub fn parse_bot_templates(v: &Value) -> Vec<BotTemplate> {
+    v["templates"].as_array().or_else(|| v.as_array()).into_iter().flatten().map(|t| BotTemplate {
+        template_id: t["template_id"].as_str().or_else(|| t["id"].as_str()).unwrap_or_default().to_string(),
+        name: t["name"].as_str().unwrap_or_default().to_string(),
+        description: t["description"].as_str().unwrap_or_default().to_string(),
+        tier: t["tier"].as_str().unwrap_or_default().to_string(),
+        icon: t["icon"].as_str().unwrap_or_default().to_string(),
+        avatar_url: t["avatar_url"].as_str().unwrap_or_default().to_string(),
+    }).filter(|t| !t.template_id.is_empty()).collect()
+}
+
+#[allow(dead_code)]
+pub fn parse_session_info(v: &Value) -> Option<CloudSession> {
+    let id = v["devin_id"].as_str().or_else(|| v["session_id"].as_str()).or_else(|| v["id"].as_str())?;
+    Some(CloudSession {
+        id: id.to_string(),
+        title: v["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id).to_string(),
+        updated_at: v["updated_at"].as_str().or_else(|| v["created_at"].as_str()).unwrap_or_default().to_string(),
+        done: v["is_done"].as_bool().unwrap_or_else(|| v["status"].as_str().is_some_and(|s| matches!(s, "done" | "finished" | "completed"))),
+        acus: v["acu_usage"].as_f64().or_else(|| v["acus"].as_f64()).unwrap_or(0.),
+        status: v["status_enum"].as_str().or_else(|| v["status"].as_str()).unwrap_or_default().to_string(),
+        pull_request: None,
+        space: String::new(),
+        unread: v["is_unread"].as_bool().unwrap_or(false),
+    })
+}
+
+pub fn extract_bot_accent_rgb(avatar_url: &str) -> Option<[u8; 3]> {
+    let lower = avatar_url.to_ascii_lowercase();
+    let pos = lower.find("hex2-")? + 5;
+    let hex = lower.get(pos..pos + 6)?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+pub fn format_devin_mode(raw: &str) -> String {
+    match raw {
+        "" | "normal" => return "Normal".into(),
+        "fast" => return "Fast".into(),
+        "max" => return "Max".into(),
+        "lite" => return "Lite".into(),
+        "gpt-6-3-astra" => return "GPT-6.3 Astra".into(),
+        _ => {}
+    }
+    let mut out = Vec::new();
+    let mut it = raw.split('-').peekable();
+    while let Some(part) = it.next() {
+        if part.is_empty() { continue; }
+        let lower = part.to_ascii_lowercase();
+        let mut word = match lower.as_str() {
+            "gpt" => "GPT".into(),
+            "swe" => "SWE".into(),
+            _ => {
+                let mut chars = lower.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => lower.clone(),
+                }
+            }
+        };
+        if matches!(lower.as_str(), "gpt" | "claude" | "swe") {
+            let mut version = Vec::new();
+            while it.peek().is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())) {
+                version.push(it.next().unwrap());
+            }
+            if !version.is_empty() {
+                word.push('-');
+                word.push_str(&version.join("."));
+            }
+        }
+        out.push(word);
+    }
+    out.join(" ")
+}
+
+fn api_headers<'a>(token: &'a str, org_id: &'a str) -> Vec<(&'a str, &'a str)> {
+    let mut h = vec![("Authorization", token), ("Accept", "application/json"), ("Content-Type", "application/json")];
+    if !org_id.is_empty() { h.push(("x-cog-org-id", org_id)); }
+    h
+}
+
+fn api_json(method: &str, url: &str, org_id: &str, body: Option<&Value>) -> Result<Value, String> {
+    let creds = Credentials::load().ok_or("No Devin credentials found")?;
+    let tok = exchange_devin_token(&creds)?;
+    let org = if org_id.is_empty() { creds.org_id.clone() } else { org_id.to_string() };
+    let auth = format!("Bearer {tok}");
+    let headers = api_headers(&auth, &org);
+    curl_json(method, &format!("{}{url}", creds.devin_api_url), &headers, body)
+}
+
+pub fn fetch_bot_detail(bot_id: &str, org_id: &str, inbox_board_id: &str) -> Result<BotDetail, String> {
+    let creds = Credentials::load().ok_or("No Devin credentials found")?;
+    let token = exchange_devin_token(&creds)?;
+    let effective_org = if org_id.is_empty() { creds.org_id.clone() } else { org_id.to_string() };
+    let auth = format!("Bearer {token}");
+    let headers = api_headers(&auth, &effective_org);
+    let base = creds.devin_api_url.as_str();
+    let hdrs = headers.as_slice();
+
+    let (
+        bot,
+        session,
+        working,
+        memory,
+        budget,
+        default_mode,
+        orch_mode,
+        board,
+        item_sessions,
+    ) = thread::scope(|scope| {
+        let bot_h = scope.spawn(|| {
+            curl_json("GET", &format!("{base}/poke/bots/{bot_id}"), hdrs, None)
+        });
+        let session_h = scope.spawn(|| {
+            curl_json("GET", &format!("{base}/poke/bots/{bot_id}/session"), hdrs, None)
+        });
+        let working_h = scope.spawn(|| {
+            curl_json(
+                "GET",
+                &format!("{base}/poke/bots/{bot_id}/session/working-summary"),
+                hdrs,
+                None,
+            )
+        });
+        let memory_h = scope.spawn(|| {
+            curl_json("GET", &format!("{base}/poke/bots/{bot_id}/memory/files"), hdrs, None)
+        });
+        let budget_h = scope.spawn(|| {
+            curl_json("GET", &format!("{base}/poke/bots/{bot_id}/budget"), hdrs, None)
+        });
+        let default_h = scope.spawn(|| {
+            curl_json(
+                "GET",
+                &format!("{base}/poke/bots/{bot_id}/default-devin-mode"),
+                hdrs,
+                None,
+            )
+        });
+        let orch_h = scope.spawn(|| {
+            curl_json(
+                "GET",
+                &format!("{base}/poke/bots/{bot_id}/orchestrator-devin-mode"),
+                hdrs,
+                None,
+            )
+        });
+        let inbox_h = scope.spawn(|| {
+            let mut board_id = inbox_board_id.to_string();
+            if board_id.is_empty() {
+                if let Ok(v) = curl_json(
+                    "GET",
+                    &format!("{base}/{effective_org}/boards/inbox?agent_bot_id={bot_id}"),
+                    hdrs,
+                    None,
+                ) {
+                    board_id = v["board"]["board_id"]
+                        .as_str()
+                        .or_else(|| v["board_id"].as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                }
+            }
+            if board_id.is_empty() {
+                return (None, None);
+            }
+            let results = parallel_gets(
+                base,
+                hdrs,
+                vec![
+                    ("board", format!("/{effective_org}/boards/{board_id}")),
+                    ("items", format!("/{effective_org}/boards/{board_id}/inbox/item-sessions")),
+                ],
+            );
+            let mut board = None;
+            let mut items = None;
+            for (key, result) in results {
+                match (key, result) {
+                    ("board", Ok(value)) => board = Some(value),
+                    ("items", Ok(value)) => items = Some(value),
+                    _ => {}
+                }
+            }
+            (board, items)
+        });
+        let join_err = || Err("parallel request worker panicked".to_string());
+        let bot = bot_h.join().unwrap_or_else(|_| join_err());
+        let session = session_h.join().unwrap_or_else(|_| join_err());
+        let working = working_h.join().unwrap_or_else(|_| join_err());
+        let memory = memory_h.join().unwrap_or_else(|_| join_err());
+        let budget = budget_h.join().unwrap_or_else(|_| join_err());
+        let default_mode = default_h.join().unwrap_or_else(|_| join_err());
+        let orch_mode = orch_h.join().unwrap_or_else(|_| join_err());
+        let (board, item_sessions) = inbox_h.join().unwrap_or((None, None));
+        (
+            bot,
+            session,
+            working,
+            memory,
+            budget,
+            default_mode,
+            orch_mode,
+            board,
+            item_sessions,
+        )
+    });
+
+    let mut detail = BotDetail {
+        bot_id: bot_id.to_string(),
+        org_id: effective_org.clone(),
+        ..Default::default()
+    };
+    let bot = bot?;
+    let b = if bot["bot"].is_object() { &bot["bot"] } else { &bot };
+    detail.name = b["name"].as_str().unwrap_or_default().to_string();
+    detail.avatar_url = b["avatar_url"].as_str().unwrap_or_default().to_string();
+    detail.archived = b["archived"].as_bool().unwrap_or(false);
+    detail.can_configure = b["can_configure"].as_bool().unwrap_or(false);
+    detail.can_manage = b["can_manage"].as_bool().unwrap_or(false);
+    detail.can_share = b["can_share"].as_bool().unwrap_or(false);
+    detail.shared = b["shared"].as_bool().unwrap_or(false);
+    detail.spawned_session_count = b["spawned_session_count"].as_u64().unwrap_or(0);
+    detail.slack_dm_scope = b["slack_dm_scope"].as_str().unwrap_or_default().to_string();
+    detail.teams_message_access = b["teams_message_access"].as_str().unwrap_or_default().to_string();
+    detail.auto_approve_automations = b["auto_approve_automations"].as_bool().unwrap_or(false);
+    if detail.org_id.is_empty() {
+        detail.org_id = b["org_id"].as_str().unwrap_or_default().to_string();
+    }
+    if let Ok(sess) = session {
+        detail.session_status = sess["status"]
+            .as_str()
+            .or_else(|| sess["session"]["status"].as_str())
+            .unwrap_or_default()
+            .to_string();
+        if let Some(count) = sess["working_count"]
+            .as_u64()
+            .or_else(|| sess["session"]["working_count"].as_u64())
+        {
+            detail.working_count = count;
+        }
+    }
+    if let Ok(ws) = working {
+        detail.working_summary = ws["summary"]
+            .as_str()
+            .or_else(|| ws["working_summary"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if let Some(count) = ws["working_count"].as_u64() {
+            detail.working_count = count;
+        }
+    }
+    if let Ok(memory) = memory {
+        detail.memory_files = parse_bot_memory(&memory);
+    }
+    if let Ok(budget) = budget {
+        detail.budget = Some(parse_bot_budget(&budget));
+    }
+    let default_mode = default_mode.ok();
+    let orch_mode = orch_mode.ok();
+    if default_mode.is_some() || orch_mode.is_some() {
+        detail.modes = Some(parse_bot_modes(default_mode.as_ref(), orch_mode.as_ref()));
+    }
+    if let Some(board) = board.as_ref() {
+        detail.inbox = parse_bot_inbox(board, item_sessions.as_ref());
+    }
+    Ok(detail)
+}
+
+
+pub fn fetch_bot_templates(org_id: &str) -> Result<Vec<BotTemplate>, String> {
+    let v = api_json("GET", &format!("/poke/{org_id}/bot-templates"), org_id, None)?;
+    Ok(parse_bot_templates(&v))
+}
+
+pub fn create_cloud_bot(org_id: &str, name: &str, template_id: Option<&str>) -> Result<Bot, String> {
+    let mut body = json!({ "name": name });
+    if let Some(template_id) = template_id.filter(|s| !s.is_empty()) { body["template_id"] = json!(template_id); }
+    let v = api_json("POST", &format!("/poke/{org_id}/bots"), org_id, Some(&body))?;
+    let bot_val = if v["bot"].is_object() { &v["bot"] } else { &v };
+    parse_bots(&json!([bot_val.clone()])).into_iter().next().ok_or_else(|| "Create bot response did not include a bot".to_string())
+}
+
+pub fn ensure_bot_session(bot_id: &str, org_id: &str, initial_message: Option<&str>) -> Result<String, String> {
+    let body = initial_message.map(|m| json!({ "initial_message": m }));
+    let v = api_json("POST", &format!("/poke/bots/{bot_id}/session"), org_id, body.as_ref())?;
+    v["devin_id"].as_str().or_else(|| v["session"]["devin_id"].as_str()).map(str::to_owned).ok_or_else(|| "Bot session response missing devin_id".to_string())
+}
+
+pub fn patch_bot(bot_id: &str, org_id: &str, body: Value) -> Result<(), String> {
+    api_json("PATCH", &format!("/poke/bots/{bot_id}"), org_id, Some(&body)).map(|_| ())
+}
+
+pub fn set_bot_archived(bot_id: &str, org_id: &str, archived: bool) -> Result<(), String> {
+    api_json("PUT", &format!("/poke/bots/{bot_id}/archived"), org_id, Some(&json!({"archived": archived}))).map(|_| ())
+}
+
+pub fn set_bot_default_mode(bot_id: &str, org_id: &str, mode: &str) -> Result<(), String> {
+    api_json("PUT", &format!("/poke/bots/{bot_id}/default-devin-mode"), org_id, Some(&json!({"default_devin_mode": mode}))).map(|_| ())
+}
+
+pub fn set_bot_orchestrator_mode(bot_id: &str, org_id: &str, mode: Option<&str>) -> Result<(), String> {
+    api_json("PUT", &format!("/poke/bots/{bot_id}/orchestrator-devin-mode"), org_id, Some(&json!({"orchestrator_devin_mode": mode}))).map(|_| ())
+}
+
+pub fn set_bot_budget_limit(bot_id: &str, org_id: &str, acu_limit: Option<f64>) -> Result<(), String> {
+    api_json("PUT", &format!("/poke/bots/{bot_id}/budget"), org_id, Some(&json!({"acu_limit": acu_limit, "kind": "permanent"}))).map(|_| ())
+}
+
+pub fn mark_bot_chat_read(chat_id: &str, org_id: &str) -> Result<(), String> {
+    api_json("PUT", &format!("/poke/chats/{chat_id}/read"), org_id, None).map(|_| ())
+}
+
+pub fn inbox_ticket_action(org_id: &str, board_id: &str, ticket_id: &str, action: &str, body: Option<Value>) -> Result<(), String> {
+    api_json("POST", &format!("/{org_id}/boards/{board_id}/tickets/{ticket_id}/{action}"), org_id, body.as_ref()).map(|_| ())
+}
+fn parallel_gets(
+    base: &str,
+    headers: &[(&str, &str)],
+    requests: Vec<(&'static str, String)>,
+) -> Vec<(&'static str, Result<Value, String>)> {
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (key, path) in requests {
+            handles.push((key, scope.spawn(move || {
+                curl_json("GET", &format!("{base}{path}"), headers, None)
+            })));
+        }
+        handles
+            .into_iter()
+            .map(|(key, handle)| {
+                (
+                    key,
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err("parallel request worker panicked".to_string())),
+                )
+            })
+            .collect()
+    })
 }
 
 /// Loads everything the dashboard, account menu and settings show. `org_pref` picks the
@@ -721,86 +1317,105 @@ pub fn fetch_snapshot(org_pref: &str) -> CloudSnapshot {
         &hdrs_owned
     };
 
-    if let Ok(sub) = curl_json(
-        "GET",
-        &format!("{}/billing/subscription", creds.devin_api_url),
-        hdrs,
-        None,
-    ) {
-        snap.billing.subscription_slug = sub["slug"].as_str().unwrap_or_default().to_string();
-        snap.billing.subscription_status = sub["status"].as_str().unwrap_or_default().to_string();
-        snap.billing.credit_balance = sub["credit_balance"].as_f64().unwrap_or(0.0);
-    }
-
     let today = Local::now().date_naive();
     let start_date = (today - chrono::Days::new(182)).to_string();
     let end_date = today.to_string();
-    if !org_id.is_empty() {
-        if let Ok(usage) = curl_json(
-            "GET",
-            &format!(
-                "{}/organizations/{org_id}/metrics/usage?start_date={start_date}&end_date={end_date}",
-                creds.devin_api_url
-            ),
-            hdrs,
-            None,
-        ) {
-            let sm = &usage["sessions_metrics"];
-            snap.billing.total_acus = sm["total_acus"].as_f64().unwrap_or(0.0);
-            snap.billing.total_dollars = sm["total_dollars"].as_f64().unwrap_or(0.0);
-        }
-    }
-
-    // The same personal analytics the Devin home widgets read.
-    let personal = |path: &str| {
-        curl_json(
-            "GET",
-            &format!("{}/personal-analytics/{path}", creds.devin_api_url),
-            hdrs,
-            None,
-        )
-    };
     let weeks = format!(
         "activity?weeks=26&timezone={}",
         crate::ws::percent_encode(&local_timezone())
     );
-    snap.activity = personal(&weeks).ok().as_ref().and_then(parse_activity);
-    if let Ok(usage) = personal("usage-limit?include_unlimited_usage=true") {
-        parse_usage_limit(&usage, &mut snap.billing);
-    }
-    if let Ok(stats) = personal("pr-stats") {
-        snap.pr_cycles = parse_pr_cycles(&stats);
-    }
-    if !org_id.is_empty() {
-        let org_get =
-            |path: String| curl_json("GET", &format!("{}{path}", creds.devin_api_url), hdrs, None);
-        if let Ok(members) = org_get(format!("/organizations/{org_id}/members")) {
-            snap.members = parse_members(&members);
-        }
-        if let Ok(bots) = org_get(format!("/{org_id}/bots")) {
-            snap.bots = parse_bots(&bots);
-        }
-    }
-
-    if let Ok(sf) = curl_json(
-        "GET",
-        &format!("{}/sessions/folder?view=saved", creds.devin_api_url),
-        hdrs,
-        None,
-    ) {
-        snap.sessions = parse_cloud_sessions(&sf);
-    }
-
-    if let Ok(prs) = curl_json(
-        "GET",
-        &format!(
-            "{}/pr-review/user-prs?provider=github&host=github.com",
-            creds.devin_api_url
+    let mut requests = vec![
+        ("subscription", "/billing/subscription".to_string()),
+        ("activity", format!("/personal-analytics/{weeks}")),
+        (
+            "usage_limit",
+            "/personal-analytics/usage-limit?include_unlimited_usage=true".to_string(),
         ),
-        hdrs,
-        None,
-    ) {
-        snap.prs = parse_cloud_prs(&prs);
+        ("pr_stats", "/personal-analytics/pr-stats".to_string()),
+        ("bots", "/poke/bots".to_string()),
+        ("chats", "/poke/chats".to_string()),
+        ("sessions", "/sessions/folder?view=contents".to_string()),
+        (
+            "prs",
+            "/pr-review/user-prs?provider=github&host=github.com".to_string(),
+        ),
+    ];
+    if !org_id.is_empty() {
+        requests.push((
+            "usage",
+            format!("/organizations/{org_id}/metrics/usage?start_date={start_date}&end_date={end_date}"),
+        ));
+        requests.push(("members", format!("/organizations/{org_id}/members")));
+        requests.push(("inbox", format!("/{org_id}/boards/inbox/summaries")));
+    }
+
+    let results = parallel_gets(&creds.devin_api_url, hdrs, requests);
+    let response = |key: &str| {
+        results
+            .iter()
+            .find(|(name, _)| *name == key)
+            .and_then(|(_, result)| result.as_ref().ok())
+    };
+
+    if let Some(sub) = response("subscription") {
+        snap.billing.subscription_slug = sub["slug"].as_str().unwrap_or_default().to_string();
+        snap.billing.subscription_status = sub["status"].as_str().unwrap_or_default().to_string();
+        snap.billing.credit_balance = sub["credit_balance"].as_f64().unwrap_or(0.0);
+    }
+    if let Some(usage) = response("usage") {
+        let sm = &usage["sessions_metrics"];
+        snap.billing.total_acus = sm["total_acus"].as_f64().unwrap_or(0.0);
+        snap.billing.total_dollars = sm["total_dollars"].as_f64().unwrap_or(0.0);
+    }
+    snap.activity = response("activity").and_then(parse_activity);
+    if let Some(usage) = response("usage_limit") {
+        parse_usage_limit(usage, &mut snap.billing);
+    }
+    if let Some(stats) = response("pr_stats") {
+        snap.pr_cycles = parse_pr_cycles(stats);
+    }
+    if let Some(members) = response("members") {
+        snap.members = parse_members(members);
+    }
+
+    let mut bots_val = response("bots").cloned();
+    if !org_id.is_empty() && bots_val.as_ref().is_none_or(|v| parse_bots(v).is_empty()) {
+        bots_val = curl_json(
+            "GET",
+            &format!("{}/poke/{org_id}/bots", creds.devin_api_url),
+            hdrs,
+            None,
+        )
+        .ok();
+    }
+    if !org_id.is_empty() && bots_val.as_ref().is_none_or(|v| parse_bots(v).is_empty()) {
+        bots_val = curl_json(
+            "GET",
+            &format!("{}/{org_id}/bots", creds.devin_api_url),
+            hdrs,
+            None,
+        )
+        .ok();
+    }
+    if let Some(bots) = bots_val {
+        snap.bots = parse_bots(&bots);
+    }
+    for bot in &mut snap.bots {
+        if bot.org_id.is_empty() {
+            bot.org_id = org_id.clone();
+        }
+    }
+    if let Some(chats) = response("chats") {
+        merge_poke_chats(&mut snap.bots, chats);
+    }
+    if let Some(summaries) = response("inbox") {
+        merge_inbox_summaries(&mut snap.bots, summaries);
+    }
+    if let Some(sf) = response("sessions") {
+        snap.sessions = parse_cloud_sessions(sf);
+    }
+    if let Some(prs) = response("prs") {
+        snap.prs = parse_cloud_prs(prs);
     }
 
     snap
@@ -1059,4 +1674,87 @@ mod tests {
             -177
         );
     }
+    #[test]
+    fn parses_rich_bots_chats_and_inbox_summaries() {
+        let bots = parse_bots(&json!([
+            {"bot_id":"bot-1","org_id":"org-1","name":"Vera","avatar_url":"https://x/devin-avatar-led-d3r308-hex2-c40075.png","devin_id":"devin-1","enabled":true,"pinned":true,"hidden":false,"can_configure":true,"can_manage":true,"shared":true,"is_home":true}
+        ]));
+        assert_eq!(bots[0].id, "bot-1");
+        assert!(bots[0].can_configure);
+        assert_eq!(bots[0].avatar_url, "https://x/devin-avatar-led-d3r308-hex2-c40075.png");
+        let legacy = parse_bots(&json!({"bots":[{"id":"b2","display_name":"Factory","description":"Builds"}]}));
+        assert_eq!(legacy[0].name, "Factory");
+
+        let mut bots = bots;
+        merge_poke_chats(&mut bots, &json!({"chats":[{"chat_id":"chat-1","main_chat_of":"bot-1","latest_message":"**That** track","latest_message_at":"2026-01-01T00:00:00Z","is_unread":true,"message_count":19,"member_user_ids":["u1","u2"]}]}));
+        assert_eq!(bots[0].chat_id, "chat-1");
+        assert!(bots[0].is_unread);
+        assert_eq!(bots[0].member_user_ids, vec!["u1", "u2"]);
+        merge_inbox_summaries(&mut bots, &json!({"inboxes":[{"board_id":"board-1","agent_bot_id":"bot-1","open_count":2,"ask_count":1,"unseen_count":1,"has_unseen_asks":true}]}));
+        assert_eq!(bots[0].inbox_board_id, "board-1");
+        assert_eq!(bots[0].open_inbox_count, 2);
+        assert!(bots[0].has_unseen_asks);
+    }
+
+    #[test]
+    fn parses_bot_detail_payloads() {
+        let board = json!({
+            "board":{"board_id":"board-1","org_id":"org-1","statuses":[
+                {"status_id":"s1","category":"started","label":"Active"},
+                {"status_id":"s2","category":"backlog","label":"On hold"},
+                {"status_id":"s3","category":"completed","label":"Done"}
+            ]},
+            "tickets":[
+                {"ticket_id":"t1","title":"Question","status_id":"s1","priority":1,"created_at":"c","updated_at":"u"},
+                {"ticket_id":"t2","title":"Later","status_id":"s2","priority":2,"created_at":"c","updated_at":"u"},
+                {"ticket_id":"t3","title":"Finished","status_id":"s3","priority":3,"created_at":"c","updated_at":"u"}
+            ]
+        });
+        let items = json!({"items":[{"ticket_id":"t1","devin_id":"devin-child","request_id":"req-1"}]});
+        let parsed = parse_bot_inbox(&board, Some(&items)).unwrap();
+        assert_eq!(parsed.tickets.len(), 3);
+        assert_eq!(parsed.tickets[0].status_category, "started");
+        assert_eq!(parsed.tickets[1].status_label, "On hold");
+        assert_eq!(parsed.tickets[0].linked_devin_id.as_deref(), Some("devin-child"));
+        assert_eq!(parsed.tickets[0].request_id.as_deref(), Some("req-1"));
+
+        let files = parse_bot_memory(&json!({"files":[{"path":"MEMORY.md","content":"remember","isBinary":false}]}));
+        assert_eq!(files[0].path, "MEMORY.md");
+        assert!(!files[0].is_binary);
+        let budget = parse_bot_budget(&json!({"usage_acus":3.375,"projected_usage_acus":4.0,"acu_limit":10.0,"effective_acu_limit":8.0,"window_start":"2026-01-01","window_end":"2026-02-01","enforced":true,"owner_pays":true,"payer_user_name":"Ada"}));
+        assert_eq!(budget.usage_acus, 3.375);
+        assert_eq!(budget.effective_acu_limit, Some(8.0));
+        assert_eq!(budget.payer_name, "Ada");
+        let modes = parse_bot_modes(Some(&json!({"default_devin_mode":"gpt-6-3-astra"})), Some(&json!({"orchestrator_devin_mode":"normal","unavailable_modes":["max"]})));
+        assert_eq!(modes.default_devin_mode, "gpt-6-3-astra");
+        assert_eq!(modes.orchestrator_devin_mode.as_deref(), Some("normal"));
+        assert_eq!(modes.unavailable_modes, vec!["max"]);
+        let templates = parse_bot_templates(&json!({"templates":[{"template_id":"tpl","tier":"core","name":"Software Factory","description":"Build software","icon":"bot","avatar_url":"a"}]}));
+        assert_eq!(templates[0].name, "Software Factory");
+        let sess = parse_session_info(&json!({"devin_id":"devin-x","title":"Child","created_at":"c","updated_at":"u","is_done":true,"status":"done"})).unwrap();
+        assert_eq!(sess.id, "devin-x");
+        assert!(sess.done);
+    }
+
+    #[test]
+    fn extracts_bot_accent_and_formats_modes() {
+        assert_eq!(extract_bot_accent_rgb("https://cdn/x/devin-avatar-led-d3r308-hex2-c40075.png"), Some([0xc4, 0x00, 0x75]));
+        assert_eq!(extract_bot_accent_rgb("https://cdn/x/hex2-A0B1C2.png"), Some([0xa0, 0xb1, 0xc2]));
+        assert_eq!(extract_bot_accent_rgb("avatar.png"), None);
+        assert_eq!(format_devin_mode(""), "Normal");
+        assert_eq!(format_devin_mode("normal"), "Normal");
+        assert_eq!(format_devin_mode("gpt-6-3-astra"), "GPT-6.3 Astra");
+        assert_eq!(format_devin_mode("fast"), "Fast");
+        assert_eq!(format_devin_mode("max"), "Max");
+        assert_eq!(format_devin_mode("lite"), "Lite");
+        assert_eq!(format_devin_mode("claude-4-5-sonnet"), "Claude-4.5 Sonnet");
+        assert_eq!(format_devin_mode("swe-2-1-medium"), "SWE-2.1 Medium");
+    }
+
+    #[test]
+    fn curl_bytes_rejects_non_http_and_injected_urls() {
+        assert!(curl_bytes("file:///etc/passwd").is_err());
+        assert!(curl_bytes("https://example.com/a\"\noutput = \"pwn").is_err());
+    }
+
 }

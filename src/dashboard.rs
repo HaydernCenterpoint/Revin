@@ -163,7 +163,7 @@ impl App {
     fn home_header(&self, ui: &Ui, composer: Rect) {
         let y = composer.top() - 32.;
         let p = ui.painter();
-        art::devin_logo(p, pos2(composer.left() + 10., y), theme::primary());
+        art::devin_logo_sized(p, pos2(composer.left() + 11., y), 22., theme::primary());
         let draft = matches!(self.selected, Some(Selection::Draft(_)));
         p.text(
             pos2(composer.left() + 30., y),
