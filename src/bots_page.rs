@@ -302,127 +302,6 @@ impl BotsPageState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InlineSegment {
-    pub text: String,
-    pub url: Option<String>,
-    pub bold: bool,
-    pub italic: bool,
-    pub code: bool,
-}
-
-impl InlineSegment {
-    fn text(text: &str) -> Self {
-        Self { text: text.to_string(), url: None, bold: false, italic: false, code: false }
-    }
-}
-
-/// Parses markdown-style links, bare URLs, bold spans and inline code into clickable/styled runs.
-pub fn parse_inline_segments(input: &str) -> Vec<InlineSegment> {
-    let mut out = Vec::new();
-    let mut rest = input;
-    while !rest.is_empty() {
-        let markdown_link = rest.find('[').and_then(|at| {
-            let close_rel = rest[at..].find("](")?;
-            let close = at + close_rel;
-            let end_rel = rest[close + 2..].find(')')?;
-            let end = close + 2 + end_rel;
-            let label = &rest[at + 1..close];
-            let url = &rest[close + 2..end];
-            (url.starts_with("http://") || url.starts_with("https://"))
-                .then_some((at, end + 1, label.to_string(), url.to_string()))
-        });
-        let bare = rest
-            .find("https://")
-            .or_else(|| rest.find("http://"))
-            .map(|at| {
-                let len = rest[at..]
-                    .chars()
-                    .take_while(|c| !c.is_whitespace() && !matches!(c, ')' | ']' | ',' | ';'))
-                    .map(char::len_utf8)
-                    .sum::<usize>();
-                (at, at + len)
-            });
-        let bold = rest.find("**").and_then(|at| {
-            rest[at + 2..]
-                .find("**")
-                .map(|inner| (at, at + 2 + inner + 2))
-        });
-        let italic = rest.find('*').and_then(|at| {
-            if rest[at..].starts_with("**") {
-                return None;
-            }
-            let inner_start = at + 1;
-            let close_rel = rest[inner_start..].find('*')?;
-            let close = inner_start + close_rel;
-            if rest[close + 1..].starts_with('*') {
-                return None;
-            }
-            let inner = &rest[inner_start..close];
-            (!inner.is_empty() && inner.trim() == inner).then_some((at, close + 1))
-        });
-        let code = rest.find('`').and_then(|at| {
-            rest[at + 1..]
-                .find('`')
-                .map(|inner| (at, at + 1 + inner + 1))
-        });
-        let mut choice: Option<(usize, usize, usize)> = None;
-        if let Some((at, end, _, _)) = &markdown_link {
-            choice = Some((*at, *end, 0));
-        }
-        for (kind, span) in [(1, bare), (2, bold), (3, code), (4, italic)] {
-            if let Some((at, end)) = span
-                && choice.is_none_or(|(old_at, _, old_kind)| (at, kind) < (old_at, old_kind))
-            {
-                choice = Some((at, end, kind));
-            }
-        }
-        let Some((at, end, kind)) = choice else {
-            out.push(InlineSegment::text(rest));
-            break;
-        };
-        if at > 0 {
-            out.push(InlineSegment::text(&rest[..at]));
-        }
-        match kind {
-            0 => {
-                let (_, _, label, url) = markdown_link.expect("markdown link selected");
-                out.push(InlineSegment { text: label, url: Some(url), bold: false, italic: false, code: false });
-            }
-            1 => out.push(InlineSegment {
-                text: rest[at..end].to_string(),
-                url: Some(rest[at..end].to_string()),
-                bold: false,
-                italic: false,
-                code: false,
-            }),
-            2 => out.push(InlineSegment {
-                text: rest[at + 2..end - 2].to_string(),
-                url: None,
-                bold: true,
-                italic: false,
-                code: false,
-            }),
-            4 => out.push(InlineSegment {
-                text: rest[at + 1..end - 1].to_string(),
-                url: None,
-                bold: false,
-                italic: true,
-                code: false,
-            }),
-            _ => out.push(InlineSegment {
-                text: rest[at + 1..end - 1].to_string(),
-                url: None,
-                bold: false,
-                italic: false,
-                code: true,
-            }),
-        }
-        rest = &rest[end..];
-    }
-    out
-}
-
 /// Flattens markdown enough for one clean sidebar preview line.
 pub fn strip_markdown_preview(input: &str) -> String {
     let mut s = input.replace('\r', " ");
@@ -467,146 +346,6 @@ fn bot_accent(bot: Option<&cloud::Bot>) -> Color32 {
     bot.and_then(|b| cloud::extract_bot_accent_rgb(&b.avatar_url))
         .map(|[r, g, b]| Color32::from_rgb(r, g, b))
         .unwrap_or_else(theme::primary)
-}
-
-fn link_color() -> Color32 {
-    if theme::is_light() { theme::primary() } else { Color32::from_rgb(56, 189, 248) }
-}
-
-fn push_text_piece(ui: &mut Ui, text: &str, color: Color32, bold: bool, italic: bool, code: bool) {
-    if text.is_empty() {
-        return;
-    }
-    let mut rt = RichText::new(text).size(13.5).color(color);
-    if bold {
-        rt = rt.strong();
-    }
-    if italic {
-        rt = rt.italics();
-    }
-    if code {
-        rt = rt.monospace().background_color(theme::surface_alt());
-    }
-    ui.add(Label::new(rt).wrap());
-}
-
-fn push_wrapped_text(ui: &mut Ui, text: &str, color: Color32, bold: bool, italic: bool, code: bool) {
-    if text.is_empty() {
-        return;
-    }
-    let mut start = 0usize;
-    let mut in_ws = text.chars().next().is_some_and(char::is_whitespace);
-    for (i, ch) in text.char_indices().skip(1) {
-        if ch.is_whitespace() != in_ws {
-            push_text_piece(ui, &text[start..i], color, bold, italic, code);
-            start = i;
-            in_ws = ch.is_whitespace();
-        }
-    }
-    push_text_piece(ui, &text[start..], color, bold, italic, code);
-}
-
-fn render_inline_runs(ui: &mut Ui, line: &str, color: Color32) {
-    let segs = parse_inline_segments(line);
-    if segs.iter().all(|seg| seg.url.is_none()) {
-        let mut job = text::LayoutJob::default();
-        for seg in segs {
-            let format = TextFormat {
-                font_id: if seg.code {
-                    FontId::monospace(12.5)
-                } else if seg.bold {
-                    semi(13.5)
-                } else {
-                    FontId::proportional(13.5)
-                },
-                color,
-                background: if seg.code { theme::surface_alt() } else { Color32::TRANSPARENT },
-                italics: seg.italic,
-                ..Default::default()
-            };
-            job.append(&seg.text, 0., format);
-        }
-        ui.add(Label::new(job).wrap().selectable(true));
-        return;
-    }
-    ui.with_layout(Layout::left_to_right(Align::Min).with_main_wrap(true), |ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for seg in segs {
-            if let Some(url) = seg.url {
-                let resp = ui.add(
-                    Label::new(RichText::new(&seg.text).size(13.5).color(link_color()).underline())
-                        .sense(Sense::click()),
-                );
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                resp.clone().on_hover_text(&url);
-                if resp.clicked() {
-                    cloud::open_url(&url);
-                }
-            } else {
-                push_wrapped_text(ui, &seg.text, color, seg.bold, seg.italic, seg.code);
-            }
-        }
-    });
-}
-
-pub fn render_bubble_markdown(ui: &mut Ui, text: &str, color: Color32) {
-    let mut in_code = false;
-    let mut code_lang = String::new();
-    let mut code = String::new();
-    for line in text.lines() {
-        if let Some(lang) = line.strip_prefix("```") {
-            if in_code {
-                let copy_text = code.clone();
-                Frame::new()
-                    .fill(theme::surface_alt())
-                    .stroke(Stroke::new(1., theme::border_subtle()))
-                    .corner_radius(8)
-                    .inner_margin(Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(if code_lang.is_empty() { "code" } else { &code_lang }).size(10.5).color(theme::sub()));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("Copy").clicked() {
-                                    ui.ctx().copy_text(copy_text.clone());
-                                }
-                            });
-                        });
-                        ui.add(Label::new(RichText::new(code.trim_end()).monospace().size(12.).color(color)).wrap());
-                    });
-                code.clear();
-                code_lang.clear();
-                in_code = false;
-            } else {
-                in_code = true;
-                code_lang = lang.trim().to_string();
-            }
-            continue;
-        }
-        if in_code {
-            code.push_str(line);
-            code.push('\n');
-            continue;
-        }
-        if line.trim().is_empty() {
-            ui.add_space(5.);
-        } else if let Some(head) = line.strip_prefix("### ") {
-            ui.label(RichText::new(head).font(semi(14.)).color(color));
-        } else if let Some(head) = line.strip_prefix("## ") {
-            ui.label(RichText::new(head).font(semi(14.5)).color(color));
-        } else if let Some(head) = line.strip_prefix("# ") {
-            ui.label(RichText::new(head).font(semi(15.)).color(color));
-        } else if line.trim_start().starts_with("- ") || line.trim_start().starts_with("* ") {
-            let body = line.trim_start()[2..].to_string();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("•").color(theme::sub()));
-                render_inline_runs(ui, &body, color);
-            });
-        } else {
-            render_inline_runs(ui, line, color);
-        }
-    }
 }
 
 fn icon_button(ui: &mut Ui, r: Rect, icon: Icon, tip: &str, salt: &str) -> Response {
@@ -1433,7 +1172,7 @@ impl App {
                                     .show(ui, |ui| {
                                         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                                             ui.set_max_width(col_w * 0.66);
-                                            render_bubble_markdown(ui, &body, Color32::WHITE);
+                                            chat_markdown::show(ui, &body, Color32::WHITE);
                                         });
                                     });
                             });
@@ -1452,7 +1191,7 @@ impl App {
                                         .inner_margin(Margin::symmetric(13, 9))
                                         .show(ui, |ui| {
                                             ui.set_max_width(col_w * 0.72);
-                                            render_bubble_markdown(ui, &body, theme::fg());
+                                            chat_markdown::show(ui, &body, theme::fg());
                                         });
                                 });
                             });
@@ -2132,19 +1871,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn inline_segments_parse_links_bold_code_and_plain_text() {
-        let s = "Open [YouTube](https://youtube.com/watch?v=1) then https://open.spotify.com/track/1 with **bold** and `code` plain";
-        let segs = parse_inline_segments(s);
-        assert!(segs.iter().any(|seg| seg.text == "YouTube" && seg.url.as_deref() == Some("https://youtube.com/watch?v=1")));
-        assert!(segs.iter().any(|seg| seg.text == "https://open.spotify.com/track/1" && seg.url.as_deref() == Some("https://open.spotify.com/track/1")));
-        assert!(segs.iter().any(|seg| seg.bold && seg.text.contains("bold")));
-        assert!(segs.iter().any(|seg| seg.code && seg.text == "code"));
-        assert!(segs.iter().any(|seg| !seg.bold && !seg.code && seg.url.is_none() && seg.text.contains("plain")));
-        let italics = parse_inline_segments("Use *Overgeared* carefully");
-        assert!(italics.iter().any(|seg| seg.italic && seg.text == "Overgeared"));
-    }
 
     #[test]
     fn strip_markdown_preview_makes_one_clean_line() {

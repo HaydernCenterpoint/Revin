@@ -41,132 +41,6 @@ impl RowSize {
     }
 }
 
-/// Light markdown for reply text: headings, bullets, **bold** and `code`.
-fn markdown_job(text: &str) -> text::LayoutJob {
-    let mut job = text::LayoutJob::default();
-    let body = FontId::proportional(if theme::desktop() { 13. } else { 14. });
-    for (i, raw) in text.lines().enumerate() {
-        if i > 0 {
-            job.append("\n", 0., TextFormat::simple(body.clone(), theme::fg()));
-        }
-        let trimmed = raw.trim_start();
-        let indent = (raw.len() - trimmed.len()) as f32 * 4.;
-        let heading = trimmed.starts_with('#');
-        let mut line = trimmed.trim_start_matches('#').trim_start();
-        if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            job.append("\u{2022}  ", indent, TextFormat::simple(body.clone(), theme::fg2()));
-            line = item;
-        }
-        for (ci, part) in line.split('`').enumerate() {
-            if ci % 2 == 1 {
-                let code = TextFormat {
-                    font_id: FontId::monospace(12.5),
-                    color: theme::fg(),
-                    background: theme::tint(14),
-                    ..Default::default()
-                };
-                job.append(part, 0., code);
-                continue;
-            }
-            for (bi, piece) in part.split("**").enumerate() {
-                let font = if heading {
-                    semi(16.)
-                } else if bi % 2 == 1 {
-                    semi(14.)
-                } else {
-                    body.clone()
-                };
-                job.append(piece, 0., TextFormat::simple(font, theme::fg()));
-            }
-        }
-    }
-    if theme::desktop() {
-        for section in &mut job.sections {
-            section.format.line_height = Some(20.);
-        }
-    }
-    job
-}
-
-fn render_assistant_body(ui: &mut Ui, body: &str) {
-    let mut in_code = false;
-    let mut text_buf = String::new();
-    let mut code_buf = String::new();
-    let mut code_lang = String::new();
-
-    let flush_text = |ui: &mut Ui, buf: &mut String| {
-        let trimmed = buf.trim();
-        if !trimmed.is_empty() {
-            ui.add(Label::new(markdown_job(trimmed)).wrap().selectable(true));
-            ui.add_space(if theme::desktop() { 4. } else { 6. });
-        }
-        buf.clear();
-    };
-
-    let flush_code = |ui: &mut Ui, lang: &mut String, buf: &mut String| {
-        let code = buf.trim_end_matches('\n').to_string();
-        if !code.is_empty() {
-            Frame::new()
-                .fill(theme::surface_alt())
-                .stroke(Stroke::new(1., theme::border_subtle()))
-                .corner_radius(8)
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(if lang.is_empty() {
-                                "code"
-                            } else {
-                                lang.as_str()
-                            })
-                            .color(theme::sub())
-                            .size(11.5),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Copy").clicked() {
-                                ui.ctx().copy_text(code.clone());
-                            }
-                        });
-                    });
-                    ui.add_space(2.);
-                    ui.add(
-                        Label::new(RichText::new(&code).monospace().size(12.5).color(theme::fg()))
-                            .wrap()
-                            .selectable(true),
-                    );
-                });
-            ui.add_space(8.);
-        }
-        buf.clear();
-        lang.clear();
-    };
-
-    for line in body.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("```") {
-            if in_code {
-                flush_code(ui, &mut code_lang, &mut code_buf);
-                in_code = false;
-            } else {
-                flush_text(ui, &mut text_buf);
-                code_lang = rest.trim().to_string();
-                in_code = true;
-            }
-        } else if in_code {
-            code_buf.push_str(line);
-            code_buf.push('\n');
-        } else {
-            text_buf.push_str(line);
-            text_buf.push('\n');
-        }
-    }
-    if in_code {
-        flush_code(ui, &mut code_lang, &mut code_buf);
-    } else {
-        flush_text(ui, &mut text_buf);
-    }
-}
-
 /// Chevron direction that turns smoothly from right (closed) to down (open).
 fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
     let t = ui
@@ -998,7 +872,7 @@ impl Chat {
                                 _ => false,
                             };
                             if !structured {
-                                render_assistant_body(ui, body);
+                                chat_markdown::show(ui, body, theme::fg());
                             }
                             if can_apply
                                 && let Some(edit) = &self.inline_edit

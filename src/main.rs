@@ -15,6 +15,7 @@ mod bots_page;
 mod browser;
 mod byom;
 mod chat;
+mod chat_markdown;
 mod cloud;
 mod composer;
 mod dashboard;

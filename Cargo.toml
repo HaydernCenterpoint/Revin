@@ -5,7 +5,8 @@ edition = "2024"
 
 [dependencies]
 aicore = { path = "core" }
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "links", "clipboard"] }
+markdown = "1.0"
 chrono = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 rfd = "0.17"
