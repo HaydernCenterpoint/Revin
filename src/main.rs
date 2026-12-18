@@ -43,7 +43,7 @@ use std::{env, fs, path::PathBuf};
 use store::{Prefs, Session};
 
 const TOP_BAR: f32 = 44.;
-const SIDEBAR_W: f32 = 214.;
+const SIDEBAR_W: f32 = 236.;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy, Hash, Debug)]
 pub enum View {
@@ -73,7 +73,6 @@ pub struct Entry {
     pub when: String,
     pub hint: String,
     pub stamp: i64,
-    pub cloud: bool,
     pub cwd: PathBuf,
     pub done: bool,
 }
@@ -89,14 +88,31 @@ fn text_fit(ui: &Ui, pos: Pos2, s: &str, size: f32, color: Color32, max_w: f32) 
     text_fit_font(ui, pos, s, FontId::proportional(size), color, max_w)
 }
 fn text_fit_font(ui: &Ui, pos: Pos2, s: &str, font: FontId, color: Color32, max_w: f32) -> Rect {
+    paint_label(ui, pos, s, font, color, max_w, Align2::LEFT_TOP)
+}
+
+/// Center a single-line label on its adjacent icon, including when truncated.
+fn centered_label(ui: &Ui, pos: Pos2, s: &str, font: FontId, color: Color32, max_w: f32) -> Rect {
+    paint_label(ui, pos, s, font, color, max_w, Align2::LEFT_CENTER)
+}
+
+fn paint_label(
+    ui: &Ui,
+    pos: Pos2,
+    s: &str,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+    anchor: Align2,
+) -> Rect {
     let mut job = eframe::egui::text::LayoutJob::single_section(
         s.lines().next().unwrap_or_default().to_owned(),
         TextFormat::simple(font, color),
     );
     job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w.max(10.));
     let galley = ui.painter().layout_job(job);
-    let painted = Rect::from_min_size(pos, galley.size());
-    ui.painter().galley(pos, galley, color);
+    let painted = anchor.anchor_size(pos, galley.size());
+    ui.painter().galley(painted.min, galley, color);
     painted
 }
 fn text_width(ui: &Ui, s: &str, font: FontId) -> f32 {
@@ -107,7 +123,20 @@ fn hit(ui: &mut Ui, r: Rect, salt: &str) -> Response {
     let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
     ui.painter()
         .rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 16));
+    focus_outline(ui.painter(), r, 6, &resp);
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Selection stays visible after the pointer leaves a row or tab.
+fn selection_fill(ui: &Ui, r: Rect, response: &Response, active: bool) {
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("active"), active, 0.15);
+    let fill = theme::primary().gamma_multiply(if theme::is_light() { 0.10 } else { 0.18 });
+    ui.painter()
+        .rect_filled(r, 8, motion::hover_fill(ui.ctx(), response, 14));
+    ui.painter().rect_filled(r, 8, fill.gamma_multiply(t));
+    focus_outline(ui.painter(), r, 8, response);
 }
 fn pill(ui: &Ui, r: Rect) {
     ui.painter().rect_filled(r, 8, theme::surface());
@@ -140,27 +169,95 @@ fn card_frame() -> Frame {
         .corner_radius(12)
         .inner_margin(Margin::symmetric(18, 15))
 }
-/// Search box in a pill with a magnifier icon.
 fn search_field(ui: &mut Ui, r: Rect, value: &mut String, hint: &str) -> Response {
+    search_with_trailing_space(ui, r, value, hint, 12.)
+}
+
+/// Keep the icon, placeholder, cursor and trailing actions on the same centerline.
+fn search_with_trailing_space(
+    ui: &mut Ui,
+    r: Rect,
+    value: &mut String,
+    hint: &str,
+    trailing: f32,
+) -> Response {
     pill(ui, r);
-    art::glyph(
-        ui.painter(),
-        pos2(r.left() + 15., r.center().y),
-        '\u{e721}',
-        11.5,
-        theme::sub(),
-    );
-    ui.place(
-        Rect::from_min_max(
-            pos2(r.left() + 28., r.center().y - 10.),
-            pos2(r.right() - 10., r.center().y + 10.),
-        ),
+    let input = r.shrink2(vec2(0., 2.));
+    let input = Rect::from_min_max(input.min + vec2(30., 0.), input.max - vec2(trailing, 0.));
+    let font = FontId::proportional(13.5);
+    let lens = Rect::from_min_max(r.min, pos2(input.left(), r.bottom()));
+    let lens_clicked = ui
+        .interact(
+            lens,
+            ui.scope_id().with(("search_icon", hint)),
+            Sense::CLICK,
+        )
+        .clicked();
+    let response = ui.place(
+        input,
         TextEdit::singleline(value)
             .frame(Frame::NONE)
-            .font(FontId::proportional(13.))
-            .hint_text(RichText::new(hint).color(theme::sub())),
-    )
+            .align(Align2::LEFT_CENTER)
+            .desired_width(input.width())
+            .min_size(input.size())
+            .font(font.clone())
+            .hint_text(RichText::new(hint).font(font).color(theme::sub())),
+    );
+    if lens_clicked {
+        response.request_focus();
+    }
+    art::glyph(
+        ui.painter(),
+        pos2(r.left() + 16., r.center().y),
+        '\u{e721}',
+        13.,
+        if response.has_focus() {
+            theme::primary()
+        } else {
+            theme::sub()
+        },
+    );
+    focus_outline(ui.painter(), r, 8, &response);
+    response
 }
+
+fn composer_toolbar_top(r: Rect) -> f32 {
+    r.bottom() - 44. - model_picker::extra_height(r.width())
+}
+
+fn composer_frame(ui: &Ui, r: Rect, radius: u8) {
+    let p = ui.painter();
+    p.rect_filled(r, radius, theme::surface());
+    let toolbar = Rect::from_min_max(pos2(r.left(), composer_toolbar_top(r)), r.max);
+    let corners = CornerRadius {
+        sw: radius,
+        se: radius,
+        ..CornerRadius::ZERO
+    };
+    p.rect_filled(toolbar, corners, theme::surface_alt());
+    p.line_segment(
+        [toolbar.left_top(), toolbar.right_top()],
+        Stroke::new(1., theme::border_subtle()),
+    );
+    p.rect_stroke(
+        r,
+        radius,
+        Stroke::new(1., theme::border()),
+        StrokeKind::Inside,
+    );
+}
+
+fn focus_outline(p: &Painter, r: Rect, radius: u8, response: &Response) {
+    if response.has_focus() {
+        p.rect_stroke(
+            r,
+            radius,
+            Stroke::new(1.5, theme::primary()),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 /// Pill-shaped segmented control whose highlight slides to the active tab; returns the index that was clicked.
 fn segmented(
     ui: &mut Ui,
@@ -223,8 +320,15 @@ fn label_w(ui: &Ui, label: &str, max_w: f32) -> f32 {
 fn label_button(ui: &mut Ui, r: Rect, label: &str, salt: &str) -> Response {
     let resp = hit(ui, r, salt);
     let t = motion::appear(ui.ctx(), ui.scope_id().with((salt, label)), motion::OPEN);
-    let pos = pos2(r.left() + 7., r.center().y - 9. + (1. - t) * 5.);
-    text_fit(ui, pos, label, 13.5, theme::fg2().gamma_multiply(t), r.width() - 12.);
+    let pos = pos2(r.left() + 7., r.center().y + (1. - t) * 5.);
+    centered_label(
+        ui,
+        pos,
+        label,
+        FontId::proportional(13.5),
+        theme::fg2().gamma_multiply(t),
+        r.width() - 12.,
+    );
     resp
 }
 /// "1,204".
@@ -260,45 +364,50 @@ fn stamp(s: &str) -> i64 {
     cloud::parse_time(s).map(|t| t.timestamp()).unwrap_or(0)
 }
 
-/// Session list row: grey bullet, title, relative time and a globe for Devin Cloud sessions.
+/// Show the source icon and title, wrapping the timestamp below them in narrow lists.
 fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
     let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    let pad = (height - 38.) / 2.;
-    let selected = ui
-        .ctx()
-        .animate_bool_with_time(res.id.with("active"), active, 0.15);
-    let alpha = (selected * 18.).max(motion::hover(ui.ctx(), &res) * 11.);
-    ui.painter()
-        .rect_filled(r, 7, theme::tint(alpha as u8));
-    ui.painter().circle_filled(
-        r.min + vec2(14., pad + 9.5),
-        2.,
-        if active { theme::fg() } else { Color32::from_gray(100) },
-    );
-    let max_w = r.width() - 34.;
-    text_fit(ui, r.min + vec2(26., pad), &e.title, 13.5, theme::fg(), max_w);
-    let sub = if e.cloud {
-        format!("{} ·", e.when)
-    } else {
-        e.when.clone()
+    selection_fill(ui, r, &res, active);
+    let wide = r.width() >= 460.;
+    let y = r.center().y - if wide { 0. } else { 9. };
+    let icon = match e.sel {
+        Selection::Draft(_) => snapicon::Icon::Edit,
+        Selection::Cloud(_) => snapicon::Icon::Globe,
+        Selection::Aicore(_) => snapicon::Icon::Bot,
+        Selection::Remote(_) => snapicon::Icon::MessageCircle,
     };
-    let sub_r = text_fit(
+    let color = if active {
+        theme::primary()
+    } else {
+        theme::sub()
+    };
+    snapicon::paint(ui.painter(), pos2(r.left() + 16., y), icon, 13., color, 0.);
+    let x = r.left() + 32.;
+    let time_font = FontId::proportional(12.);
+    let mut title_width = r.right() - x - 12.;
+    let time_pos = if wide {
+        let width = text_width(ui, &e.when, time_font.clone()).min(title_width * 0.4);
+        title_width -= width + 18.;
+        pos2(r.right() - width - 12., y)
+    } else {
+        pos2(x, y + 19.)
+    };
+    centered_label(
         ui,
-        r.min + vec2(26., pad + 19.),
-        &sub,
-        12.,
-        theme::sub(),
-        max_w - 18.,
+        pos2(x, y),
+        &e.title,
+        FontId::proportional(14.),
+        theme::fg(),
+        title_width,
     );
-    if e.cloud {
-        art::glyph(
-            ui.painter(),
-            pos2(sub_r.right() + 9., sub_r.center().y + 0.5),
-            '\u{e774}',
-            11.,
-            theme::sub(),
-        );
-    }
+    centered_label(
+        ui,
+        time_pos,
+        &e.when,
+        time_font,
+        theme::sub(),
+        r.right() - time_pos.x - 10.,
+    );
     res.on_hover_text(format!("{}\n{}", e.title, e.hint))
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked()
@@ -520,6 +629,9 @@ impl App {
     }
 
     pub fn set_folder(&mut self, dir: PathBuf) {
+        if self.folder != dir {
+            self.editor.reset_search();
+        }
         self.folder = dir.clone();
         self.ide.open_folder(&dir);
         self.prefs.recent_folders.retain(|f| f != &dir);
@@ -579,7 +691,6 @@ impl App {
                 when: cloud::format_relative_time(&cs.updated_at),
                 hint: format!("Devin Cloud · {:.2} ACUs", cs.acus),
                 stamp: stamp(&cs.updated_at),
-                cloud: true,
                 cwd: PathBuf::new(),
                 done: cs.done || self.prefs.done_ids.contains(&cs.id),
             });
@@ -596,7 +707,6 @@ impl App {
                 },
                 hint: s.cwd.display().to_string(),
                 stamp: stamp(&s.updated_at),
-                cloud: false,
                 cwd: s.cwd.clone(),
                 done: self.prefs.done_ids.contains(&s.id),
             });
@@ -612,7 +722,6 @@ impl App {
                 when: format!("{} · aicore", cloud::format_relative_time(&iso)),
                 hint: format!("aicore · {} · {}", a.model, a.workspace.display()),
                 stamp: a.updated,
-                cloud: false,
                 cwd: a.workspace.clone(),
                 done: self.prefs.done_ids.contains(&a.id),
             });
@@ -627,7 +736,6 @@ impl App {
                 when: format!("{} · Draft", cloud::format_relative_time(&d.day)),
                 hint: d.folder.display().to_string(),
                 stamp: stamp(&d.day),
-                cloud: false,
                 cwd: d.folder.clone(),
                 done: d.done,
             });
@@ -875,13 +983,10 @@ impl App {
         let y = bar.center().y;
         let p = ui.painter().clone();
         let in_ide = self.view == View::Editor;
-        if in_ide {
-            p.rect_filled(bar, 0, theme::chrome());
-            p.line_segment(
-                [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
-                Stroke::new(1., theme::border_subtle()),
-            );
-        }
+        p.line_segment(
+            [bar.left_bottom(), bar.right_bottom()],
+            Stroke::new(1., theme::border()),
+        );
 
         // Caption buttons at the top right (minimize, maximize / restore, close) on Windows and Linux.
         // macOS keeps its native traffic lights at the top left, drawn over the title bar.
@@ -935,9 +1040,6 @@ impl App {
             if in_ide { 28. } else { 54. },
             28.,
         );
-        if !in_ide {
-            pill(ui, sb);
-        }
         let panel_r = rect(sb.min, if in_ide { 28. } else { 30. }, 28.);
         let panel = hit(ui, panel_r, "tb_panel").on_hover_text("Toggle sidebar");
         if panel.clicked() {
@@ -965,9 +1067,6 @@ impl App {
 
         // Back / forward through visited views.
         let nav = rect(pos2(sb.right() + if in_ide { 2. } else { 6. }, y - 14.), 52., 28.);
-        if !in_ide {
-            pill(ui, nav);
-        }
         let back_ok = self.nav_pos > 0;
         let fwd_ok = self.nav_pos + 1 < self.nav_history.len();
         let back_r = rect(nav.min, 26., 28.);
@@ -1108,18 +1207,8 @@ impl App {
                 .x
                 .clamp(search_min_left + search_w * 0.5, search_max_right - search_w * 0.5);
             let search = Rect::from_center_size(pos2(search_cx, y), vec2(search_w, 28.));
-            pill(ui, search);
-            art::glyph(&p, pos2(search.left() + 16., y), '\u{e721}', 12., theme::sub());
-            let search_resp = ui.place(
-                Rect::from_min_max(
-                    pos2(search.left() + 30., y - 10.),
-                    pos2(search.right() - 34., y + 10.),
-                ),
-                TextEdit::singleline(&mut self.search)
-                    .frame(Frame::NONE)
-                    .font(FontId::proportional(13.))
-                    .hint_text(RichText::new("Search sessions").color(theme::sub())),
-            );
+            let search_resp =
+                search_with_trailing_space(ui, search, &mut self.search, "Search sessions", 34.);
             if std::mem::take(&mut self.focus_search) {
                 search_resp.request_focus();
             }
@@ -1147,7 +1236,6 @@ impl App {
 
             // Share, new session, split editor.
             let actions = rect(pos2(bar.right() - caption_w - 100., y - 14.), 92., 28.);
-            pill(ui, actions);
             let share_r = Rect::from_center_size(pos2(actions.left() + 16., y), vec2(26., 24.));
             let share = hit(ui, share_r, "tb_share").on_hover_text("Share session");
             if share.clicked() {
@@ -1162,7 +1250,15 @@ impl App {
             }
             art::glyph_resp(ui, new_r.center(), '\u{e710}', 12., theme::fg2(), &new_btn);
             let split_r = Rect::from_center_size(pos2(actions.left() + 76., y), vec2(26., 24.));
-            let split = hit(ui, split_r, "tb_split").on_hover_text("Split editor");
+            let split_active = self.view == View::Split;
+            let split = hit(ui, split_r, "tb_split").on_hover_text(if split_active {
+                "Close split editor"
+            } else {
+                "Split editor"
+            });
+            if split_active {
+                p.rect_filled(split_r, 6, theme::primary().gamma_multiply(0.14));
+            }
             if split.clicked() {
                 let next = if self.view == View::Split {
                     View::Sessions
@@ -1171,7 +1267,18 @@ impl App {
                 };
                 self.goto_view(next);
             }
-            art::glyph_resp(ui, split_r.center(), '\u{e8c8}', 12.5, theme::fg2(), &split);
+            art::icon_resp(
+                ui,
+                split_r.center(),
+                snapicon::Icon::PanelLeft,
+                14.,
+                if split_active {
+                    theme::primary()
+                } else {
+                    theme::fg2()
+                },
+                &split,
+            );
         }
     }
 
@@ -1217,7 +1324,7 @@ impl App {
         }
         art::icon_resp(ui, hide_r.center(), snapicon::Icon::PanelLeft, 13.5, theme::fg2(), &hide);
 
-        let new = rect(pos2(r.left() + 10., r.top() + 40.), r.width() - 20., 30.);
+        let new = rect(pos2(r.left() + 10., r.top() + 44.), r.width() - 20., 34.);
         p.rect_filled(new, 7, theme::surface());
         p.rect_stroke(new, 7, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
         let new_resp = ui
@@ -1236,9 +1343,17 @@ impl App {
             pos2(new.left() + 32., new.center().y),
             Align2::LEFT_CENTER,
             "New session",
-            FontId::proportional(13.5),
+            semi(14.),
             theme::fg(),
         );
+        p.text(
+            pos2(new.right() - 12., new.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{}N", platform::SHORTCUT),
+            FontId::proportional(12.),
+            theme::sub(),
+        );
+        focus_outline(&p, new, 7, &new_resp);
         if new_resp.clicked() {
             self.open_new();
             self.goto_view(View::Sessions);
@@ -1266,23 +1381,39 @@ impl App {
         let mut open = None;
         ScrollArea::vertical().show(&mut list, |ui| {
             self.tab_list(ui);
-            for (done, icon, label) in [(false, '\u{e823}', "Recent"), (true, '\u{e930}', "Done")] {
+            if entries.is_empty() && self.background.is_empty() {
+                let message = if !query.is_empty() {
+                    "No matching sessions"
+                } else if self.hub.loading || self.cloud.loading {
+                    "Loading sessions…"
+                } else {
+                    "No saved sessions"
+                };
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.);
+                    ui.label(RichText::new(message).color(theme::sub()));
+                });
+            }
+            for (done, label) in [(false, "Recent"), (true, "Done")] {
+                let count = entries.iter().filter(|e| e.done == done).count();
+                if count == 0 {
+                    continue;
+                }
                 let (head, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-                art::glyph(
-                    ui.painter(),
-                    pos2(head.left() + 14., head.center().y),
-                    icon,
-                    12.,
-                    theme::sub(),
-                );
-                ui.painter().text(
-                    pos2(head.left() + 30., head.center().y),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(13.),
-                    theme::sub(),
-                );
+                for (x, align, text) in [
+                    (head.left() + 10., Align2::LEFT_CENTER, label.to_owned()),
+                    (head.right() - 12., Align2::RIGHT_CENTER, count.to_string()),
+                ] {
+                    ui.painter().text(
+                        pos2(x, head.center().y),
+                        align,
+                        text,
+                        semi(13.),
+                        theme::sub(),
+                    );
+                }
                 for (n, e) in entries.iter().filter(|e| e.done == done).enumerate() {
                     let active = self.selected.as_ref() == Some(&e.sel);
                     // Rows cascade in when the sidebar opens or a new session appears.
@@ -1309,16 +1440,18 @@ impl App {
         }
 
         let online = self.cloud.snap.connected || self.hub.ready;
-        let base = pos2(r.left() + 24., r.bottom() - 14.);
-        art::status_mark(
-            &p,
-            base,
-            if online {
-                Color32::from_rgb(80, 225, 95)
-            } else {
-                theme::sub()
-            },
-        );
+        let footer = rect(pos2(r.left() + 8., r.bottom() - 40.), r.width() - 16., 32.);
+        let label = if self.cloud.snap.connected {
+            "Devin Cloud"
+        } else if self.hub.ready {
+            "Devin ACP"
+        } else if self.prefs.aicore_only {
+            "aicore"
+        } else if self.hub.loading || self.cloud.loading {
+            "Connecting…"
+        } else {
+            "Offline"
+        };
         let status = if self.cloud.snap.connected && !self.cloud.snap.billing.org_name.is_empty() {
             format!(
                 "{} · {} local sessions",
@@ -1328,16 +1461,19 @@ impl App {
         } else if self.hub.ready {
             format!("Devin ACP {} connected", self.hub.agent_version)
         } else {
-            "Connecting to Devin...".into()
+            label.into()
         };
-        if hit(
-            ui,
-            Rect::from_center_size(base + vec2(0., -8.), vec2(22., 26.)),
-            "nav_status",
-        )
-        .on_hover_text(status)
-        .clicked()
-        {
+        let account = hit(ui, footer, "nav_status").on_hover_text(status);
+        let dot = pos2(footer.left() + 14., footer.center().y);
+        p.circle_filled(dot, 3.5, if online { theme::green() } else { theme::sub() });
+        p.text(
+            dot + vec2(13., 0.),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(13.),
+            theme::fg2(),
+        );
+        if account.clicked() {
             self.open_tools(tools_view::ToolsTab::Account);
         }
     }
@@ -1749,4 +1885,51 @@ fn main() -> eframe::Result {
             }))
         }),
     )
+}
+
+#[test]
+fn search_icon_focuses_input_and_typing_preserves_alignment() {
+    let field = rect(pos2(20., 8.), 260., 28.);
+    let lens = pos2(field.left() + 16., field.center().y);
+    let click = |pressed| Event::PointerButton {
+        pos: lens,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for scale in [1., 1.2, 1.65] {
+        let ctx = Context::default();
+        ctx.set_zoom_factor(scale);
+        let mut query = String::new();
+        let mut frame = |events| {
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                search_with_trailing_space(ui, field, &mut query, "Search sessions", 34.);
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let check_center = |output: FullOutput, expected: &str| {
+            let label = output
+                .shapes
+                .iter()
+                .find_map(|item| match &item.shape {
+                    Shape::Text(text) if text.galley.text() == expected => Some(text),
+                    _ => None,
+                })
+                .expect("expected the placeholder or typed search query");
+            let center = label.pos.y + label.galley.size().y / 2.;
+            assert!(
+                (center - lens.y).abs() * scale <= 1.,
+                "{expected} at {scale}x"
+            );
+        };
+        check_center(frame(vec![]), "Search sessions");
+        let _ = frame(vec![Event::PointerMoved(lens), click(true), click(false)]);
+        let _ = frame(vec![Event::Text("editor".into())]);
+        check_center(frame(vec![]), "editor");
+    }
 }

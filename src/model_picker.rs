@@ -583,17 +583,13 @@ pub fn mode_button(ui: &mut Ui, r: Rect, salt: &str, choice: &ConfigChoice) -> R
     let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
     let icon = mode_icon(choice);
     snapicon::paint_resp(ui, pos2(r.left() + 14., r.center().y), icon, 13.5, color, &resp);
-    let max_w = (r.width() - 32.).max(32.);
-    let mut job = eframe::egui::text::LayoutJob::single_section(
-        choice.name.clone(),
-        TextFormat::simple(FontId::proportional(13.5), color),
-    );
-    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w);
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(
-        pos2(r.left() + 28., r.center().y - galley.size().y * 0.5),
-        galley,
+    centered_label(
+        ui,
+        pos2(r.left() + 28., r.center().y),
+        &choice.name,
+        FontId::proportional(13.5),
         color,
+        r.width() - 32.,
     );
     resp
 }
@@ -747,17 +743,13 @@ pub fn folder_button(
     };
     snapicon::paint_resp(ui, icon_c, snapicon::Icon::Folder, 13.5, color, &resp);
     if !icon_only {
-        let max_w = (r.width() - 32.).max(24.);
-        let mut job = eframe::egui::text::LayoutJob::single_section(
-            name,
-            TextFormat::simple(FontId::proportional(13.5), color),
-        );
-        job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w);
-        let galley = ui.painter().layout_job(job);
-        ui.painter().galley(
-            pos2(r.left() + 28., r.center().y - galley.size().y * 0.5),
-            galley,
+        centered_label(
+            ui,
+            pos2(r.left() + 28., r.center().y),
+            &name,
+            FontId::proportional(13.5),
             color,
+            r.width() - 32.,
         );
     }
     resp
@@ -964,7 +956,7 @@ pub fn send_split_button(
         .on_hover_text("More send options")
         .on_hover_cursor(CursorIcon::PointingHand);
 
-    let radius = (r.height() * 0.5).round() as u8;
+    let radius = 8;
     p.rect_filled(r, radius, theme::send_pill_bg());
     let shade = |resp: &Response| {
         Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8)
@@ -1003,6 +995,16 @@ pub fn send_split_button(
         Stroke::new(1., theme::send_pill_divider()),
     );
     art::chevron(&p, more_r.center() + vec2(-1., 0.), Vec2::DOWN, ink);
+    for response in [&main_resp, &more_resp] {
+        if response.has_focus() {
+            p.rect_stroke(
+                response.rect.shrink(2.),
+                6,
+                Stroke::new(1., ink),
+                StrokeKind::Inside,
+            );
+        }
+    }
     (main_resp, more_resp)
 }
 
@@ -1298,11 +1300,11 @@ pub fn button(ui: &mut Ui, rect: Rect, salt: &str, id: &str, name: &str) -> Resp
         brand.model.paint(ui, pos2(left + 8., rect.center().y), 16.);
         left += 22.;
     }
-    text_fit(
+    centered_label(
         ui,
-        pos2(left, rect.center().y - 9.),
+        pos2(left, rect.center().y),
         name,
-        13.5,
+        FontId::proportional(13.5),
         theme::fg2(),
         rect.right() - left - 18.,
     );
@@ -2001,43 +2003,40 @@ pub fn show_menu(
                     ui.set_width(296.);
                     let (search_r, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
-                    let mut search_ui = ui.new_child(UiBuilder::new().max_rect(search_r));
-                    search_ui.horizontal_centered(|ui| {
-                        let (icon_r, _) = ui.allocate_exact_size(vec2(22., 24.), Sense::hover());
-                        art::glyph(ui.painter(), icon_r.center(), '\u{e721}', 12.5, theme::sub());
-                        let resp = ui.add(
-                            TextEdit::singleline(&mut state.query)
-                                .desired_width((ui.available_width() - 32.).max(80.))
-                                .frame(Frame::NONE)
-                                .font(FontId::proportional(13.))
-                                .text_color(theme::fg())
-                                .hint_text(RichText::new("Search all models").color(theme::sub())),
+                    let resp = search_with_trailing_space(
+                        ui,
+                        search_r,
+                        &mut state.query,
+                        "Search all models",
+                        if custom { 12. } else { 34. },
+                    );
+                    if just_opened {
+                        resp.request_focus();
+                    }
+                    if !custom {
+                        let flt_r = Rect::from_center_size(
+                            pos2(search_r.right() - 16., search_r.center().y),
+                            vec2(24., 24.),
                         );
-                        if just_opened {
-                            resp.request_focus();
+                        let flt = hit(ui, flt_r, "model_free_filter").on_hover_text(
+                            if state.free_only {
+                                "Showing free models only (click to show all)"
+                            } else {
+                                "Filter free models"
+                            },
+                        );
+                        snapicon::paint_resp(
+                            ui,
+                            flt_r.center(),
+                            snapicon::Icon::Sliders,
+                            13.,
+                            if state.free_only { theme::primary() } else { theme::sub() },
+                            &flt,
+                        );
+                        if flt.clicked() {
+                            state.free_only = !state.free_only;
                         }
-                        if !custom {
-                            let (flt_r, _) = ui.allocate_exact_size(vec2(24., 24.), Sense::hover());
-                            let flt = hit(ui, flt_r, "model_free_filter").on_hover_text(
-                                if state.free_only {
-                                    "Showing free models only (click to show all)"
-                                } else {
-                                    "Filter free models"
-                                },
-                            );
-                            snapicon::paint_resp(
-                                ui,
-                                flt_r.center(),
-                                snapicon::Icon::Sliders,
-                                13.,
-                                if state.free_only { theme::primary() } else { theme::sub() },
-                                &flt,
-                            );
-                            if flt.clicked() {
-                                state.free_only = !state.free_only;
-                            }
-                        }
-                    });
+                    }
                     ui.add_space(2.);
                     ui.separator();
                     ui.add_space(2.);
@@ -2398,4 +2397,3 @@ mod tests {
         assert_ne!(send_keys(SendShortcutKind::Background), send_keys(SendShortcutKind::Stop));
     }
 }
-

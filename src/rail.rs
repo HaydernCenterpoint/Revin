@@ -28,13 +28,13 @@ impl App {
             .interact(r, ui.scope_id().with(("rail", tip)), Sense::click())
             .on_hover_text(tip)
             .on_hover_cursor(CursorIcon::PointingHand);
-        let on = ui
-            .ctx()
-            .animate_bool_with_time(resp.id.with("active"), active, 0.15);
-        let alpha = (on * 22.).max(motion::hover(ui.ctx(), &resp) * 14.);
-        ui.painter()
-            .rect_filled(r, 9, theme::tint(alpha as u8));
-        art::glyph_resp(ui, center, icon, 14.5, theme::fg2().lerp_to_gamma(theme::fg(), on), &resp);
+        selection_fill(ui, r, &resp, active);
+        let ink = if active {
+            theme::primary()
+        } else {
+            theme::fg2()
+        };
+        art::glyph_resp(ui, center, icon, 16., ink, &resp);
         resp
     }
 
@@ -124,8 +124,7 @@ impl App {
             )
             .clicked()
         {
-            self.desktop.query.clear();
-            self.desktop.palette = true;
+            self.open_command_palette();
         }
         let more = self.rail_button(ui, pos2(x, r.top() + 266.), '\u{e712}', "More", false);
         let mut pick = None;
