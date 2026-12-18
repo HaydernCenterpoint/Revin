@@ -131,7 +131,22 @@ impl App {
     }
 
     pub(crate) fn composer(&mut self, ui: &mut Ui, c: Rect) {
-        self.art.panel(ui, c, 14);
+        self.composer_box(ui, c, false);
+    }
+
+    pub(crate) fn composer_box(&mut self, ui: &mut Ui, c: Rect, flat: bool) {
+        if flat {
+            ui.painter()
+                .rect_filled(c, 10, Color32::from_rgb(28, 28, 30));
+            ui.painter().rect_stroke(
+                c,
+                10,
+                Stroke::new(1., Color32::from_white_alpha(20)),
+                StrokeKind::Inside,
+            );
+        } else {
+            self.art.panel(ui, c, 14);
+        }
         let p = ui.painter().clone();
         let mut text_top = c.top() + 14.;
         if !self.attachments.is_empty() {
@@ -318,24 +333,28 @@ impl App {
             art::glyph(&p, indicator, '\u{e774}', 12.5, BLUE);
         }
 
-        let folder_limit = if model_picker::extra_height(c.width()) > 0. {
-            voice_left
+        let folder_action = if flat {
+            None
         } else {
-            model_r.left() - if self.aicore_mode || self.cloud_mode { 22. } else { 4. }
+            let folder_limit = if model_picker::extra_height(c.width()) > 0. {
+                voice_left
+            } else {
+                model_r.left() - if self.aicore_mode || self.cloud_mode { 22. } else { 4. }
+            };
+            let folder_w =
+                model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
+            let (folder_r, folder_icon_only) =
+                model_picker::folder_rect(c, mode_r, folder_limit, folder_w);
+            let folder = model_picker::folder_button(
+                ui,
+                folder_r,
+                "composer_folder",
+                &self.folder,
+                &self.git.info.branch,
+                folder_icon_only,
+            );
+            model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders)
         };
-        let folder_w = model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
-        let (folder_r, folder_icon_only) =
-            model_picker::folder_rect(c, mode_r, folder_limit, folder_w);
-        let folder = model_picker::folder_button(
-            ui,
-            folder_r,
-            "composer_folder",
-            &self.folder,
-            &self.git.info.branch,
-            folder_icon_only,
-        );
-        let folder_action =
-            model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
         let outcome = model_picker::show_menu(
             &model,
             &mut self.model_picker_state,

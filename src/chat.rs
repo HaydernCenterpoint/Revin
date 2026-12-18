@@ -1058,7 +1058,18 @@ impl Chat {
 
 impl App {
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
-        self.art.panel(ui, c, 14);
+        if self.view == View::Editor {
+            ui.painter()
+                .rect_filled(c, 10, Color32::from_rgb(28, 28, 30));
+            ui.painter().rect_stroke(
+                c,
+                10,
+                Stroke::new(1., Color32::from_white_alpha(20)),
+                StrokeKind::Inside,
+            );
+        } else {
+            self.art.panel(ui, c, 14);
+        }
         let p = ui.painter().clone();
         if self.transport.is_none() {
             p.text(

@@ -230,11 +230,6 @@ impl Default for Host {
 }
 
 impl Host {
-    pub fn is_embedded(&self) -> bool {
-        self.child_hwnd
-            .is_some_and(|h| unsafe { IsWindow(h) != 0 })
-    }
-
     pub fn is_running(&mut self) -> bool {
         if let Some(child) = &mut self.child {
             match child.try_wait() {

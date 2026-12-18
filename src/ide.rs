@@ -100,6 +100,9 @@ enum BridgeCommand {
     OpenFolder {
         path: String,
     },
+    RunCommand {
+        command: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +205,14 @@ impl IdeBridge {
         if let Ok(mut q) = self.commands.lock() {
             q.push_back(BridgeCommand::OpenFolder {
                 path: path.display().to_string(),
+            });
+        }
+    }
+
+    pub fn queue_run_command(&self, command: &str) {
+        if let Ok(mut q) = self.commands.lock() {
+            q.push_back(BridgeCommand::RunCommand {
+                command: command.to_owned(),
             });
         }
     }
@@ -667,7 +678,7 @@ impl Default for IdeState {
         Self {
             engine: IdeEngine::RsCode,
             ai_open: true,
-            split_ratio: 0.64,
+            split_ratio: 0.72,
             rscode_bin: find_rscode_binary(),
             context: IdeContext::default(),
             viewport: None,
@@ -766,6 +777,14 @@ impl IdeState {
         }
     }
 
+    pub fn run_command(&mut self, command: &str) {
+        if let Some(b) = &self.bridge
+            && self.host.is_running()
+        {
+            b.queue_run_command(command);
+        }
+    }
+
     pub fn sync_visibility(&mut self, ctx: &Context, active: bool) {
         let show = active
             && self.engine == IdeEngine::RsCode
@@ -788,6 +807,37 @@ fn overlay_intersects(ctx: &Context, viewport: Rect) -> bool {
                     .is_some_and(|r| r.intersects(viewport))
         })
     })
+}
+
+fn paint_layout_icon(p: &Painter, c: Pos2, kind: u8, active: bool, col: Color32) {
+    let r = Rect::from_center_size(c, vec2(14., 11.));
+    p.rect_stroke(r, 2, Stroke::new(1.1, col), StrokeKind::Inside);
+    match kind {
+        0 => {
+            let bar = Rect::from_min_max(r.min, pos2(r.left() + 4.5, r.max.y));
+            if active {
+                p.rect_filled(bar, 1, col);
+            } else {
+                p.line_segment([pos2(r.left() + 4.5, r.top()), pos2(r.left() + 4.5, r.bottom())], Stroke::new(1., col));
+            }
+        }
+        1 => {
+            let bar = Rect::from_min_max(pos2(r.left(), r.bottom() - 4.), r.max);
+            if active {
+                p.rect_filled(bar, 1, col);
+            } else {
+                p.line_segment([pos2(r.left(), r.bottom() - 4.), pos2(r.right(), r.bottom() - 4.)], Stroke::new(1., col));
+            }
+        }
+        _ => {
+            let bar = Rect::from_min_max(pos2(r.right() - 4.5, r.top()), r.max);
+            if active {
+                p.rect_filled(bar, 1, col);
+            } else {
+                p.line_segment([pos2(r.right() - 4.5, r.top()), pos2(r.right() - 4.5, r.bottom())], Stroke::new(1., col));
+            }
+        }
+    }
 }
 
 impl App {
@@ -927,154 +977,205 @@ impl App {
         }
     }
 
+    /// Single-row IDE title bar matching Devin Desktop: menu bar, Go-to-File pill, layout icons, and avatar.
+    pub fn ide_title_bar_extras(&mut self, ui: &mut Ui, bar: Rect, left_x: f32, right_x: f32) {
+        let p = ui.painter().clone();
+        let y = bar.center().y;
+
+        // Right side: avatar pill + 3 layout toggles (laid out right-to-left).
+        let mut rx = right_x;
+        let (user_name, _) = self.user_identity();
+        let av_r = rect(pos2(rx - 38., y - 13.), 36., 26.);
+        let av_resp = hit(ui, av_r, "ide_tb_avatar").on_hover_text(&user_name);
+        account::avatar(&p, pos2(av_r.left() + 13., y), 10., &user_name);
+        art::chevron(&p, pos2(av_r.right() - 8., y), vec2(0., 1.), SUB);
+        self.account_menu(&av_resp);
+        rx = av_r.left() - 6.;
+
+        for (salt, kind, tip, active, act) in [
+            ("ide_ly_right", 2u8, "Toggle Devin AI panel (Ctrl+Alt+D)", self.ide.ai_open, 2u8),
+            ("ide_ly_bottom", 1u8, "Toggle Terminal / Panel", false, 1u8),
+            ("ide_ly_left", 0u8, "Toggle Primary Side Bar", true, 0u8),
+        ] {
+            let r = rect(pos2(rx - 26., y - 12.), 24., 24.);
+            let resp = hit(ui, r, salt).on_hover_text(tip);
+            let col = if resp.hovered() || (kind == 2 && active) { FG } else { SUB };
+            paint_layout_icon(&p, r.center(), kind, active, col);
+            if resp.clicked() {
+                match act {
+                    0 => self.ide.run_command("workbench.action.toggleSidebarVisibility"),
+                    1 => self.ide.run_command("workbench.action.togglePanel"),
+                    _ => self.ide.ai_open = !self.ide.ai_open,
+                }
+            }
+            rx = r.left() - 2.;
+        }
+
+        // Left side: VS Code menu bar items when space allows.
+        let mut mx = left_x + 4.;
+        let menus: [(&str, &[(&str, &str)]); 8] = [
+            ("File", &[
+                ("New Text File", "workbench.action.files.newUntitledFile"),
+                ("Open Folder...", "__open_folder"),
+                ("Save", "workbench.action.files.save"),
+                ("Save All", "workbench.action.files.saveAll"),
+                ("Settings", "workbench.action.openSettings"),
+            ]),
+            ("Edit", &[
+                ("Undo", "undo"),
+                ("Redo", "redo"),
+                ("Find", "actions.find"),
+                ("Replace", "editor.action.startFindReplaceAction"),
+                ("Find in Files", "workbench.action.findInFiles"),
+            ]),
+            ("Selection", &[
+                ("Select All", "editor.action.selectAll"),
+                ("Expand Selection", "editor.action.smartSelect.expand"),
+                ("Ask Devin about Selection", "__ask_selection"),
+            ]),
+            ("View", &[
+                ("Command Palette...", "workbench.action.showCommands"),
+                ("Explorer", "workbench.view.explorer"),
+                ("Search", "workbench.view.search"),
+                ("Source Control", "workbench.view.scm"),
+                ("Extensions", "workbench.view.extensions"),
+                ("Toggle Terminal", "workbench.action.terminal.toggleTerminal"),
+                ("Toggle Devin AI Panel", "__toggle_ai"),
+            ]),
+            ("Go", &[
+                ("Go to File...", "workbench.action.quickOpen"),
+                ("Go to Symbol...", "workbench.action.gotoSymbol"),
+                ("Go to Line...", "workbench.action.gotoLine"),
+            ]),
+            ("Run", &[
+                ("Start Debugging", "workbench.action.debug.start"),
+                ("Run Without Debugging", "workbench.action.debug.run"),
+            ]),
+            ("Terminal", &[
+                ("New Terminal", "workbench.action.terminal.new"),
+                ("Toggle Terminal", "workbench.action.terminal.toggleTerminal"),
+            ]),
+            ("Help", &[
+                ("Show All Commands", "workbench.action.showCommands"),
+                ("Keyboard Shortcuts", "workbench.action.openGlobalKeybindings"),
+                ("Restart RSCode Engine", "__restart_rscode"),
+                ("Switch to Built-in Editor", "__toggle_engine"),
+                ("Switch to Agents View", "__agents"),
+            ]),
+        ];
+        let mut chosen_cmd: Option<&str> = None;
+        if bar.width() >= 960. {
+            for (title, items) in menus {
+                let w = text_width(ui, title, FontId::proportional(12.5)) + 14.;
+                if mx + w > rx - 230. {
+                    break;
+                }
+                let mr = rect(pos2(mx, y - 12.), w, 24.);
+                let resp = hit(ui, mr, title);
+                p.text(
+                    mr.center(),
+                    Align2::CENTER_CENTER,
+                    title,
+                    FontId::proportional(12.5),
+                    if resp.hovered() { FG } else { FG2 },
+                );
+                motion::menu(&resp, 210., |ui| {
+                    for (label, cmd) in items {
+                        let (rr, rresp) = hover_row(ui, 28.);
+                        ui.painter().text(
+                            pos2(rr.left() + 12., rr.center().y),
+                            Align2::LEFT_CENTER,
+                            *label,
+                            FontId::proportional(13.),
+                            FG,
+                        );
+                        if rresp.clicked() {
+                            chosen_cmd = Some(*cmd);
+                            ui.close();
+                        }
+                    }
+                });
+                mx += w + 2.;
+            }
+        }
+        if let Some(cmd) = chosen_cmd {
+            match cmd {
+                "__open_folder" => self.pick_folder(),
+                "__ask_selection" => {
+                    let ic = self.ide.context.clone();
+                    self.handle_ide_action(IdeAction::Ask, ic);
+                }
+                "__toggle_ai" => self.ide.ai_open = !self.ide.ai_open,
+                "__restart_rscode" => {
+                    let folder = self.folder.clone();
+                    self.ide.restart(&self.ctx, &folder);
+                }
+                "__toggle_engine" => {
+                    self.ide.engine = match self.ide.engine {
+                        IdeEngine::RsCode => IdeEngine::BuiltIn,
+                        IdeEngine::BuiltIn => IdeEngine::RsCode,
+                    };
+                }
+                "__agents" => self.goto_view(View::Sessions),
+                other => self.ide.run_command(other),
+            }
+        }
+
+        // Center command-center search pill matching Devin IDE (🔍 Project Name   Ctrl + P) + Devin mark.
+        let min_l = mx + 10.;
+        let max_r = rx - 34.;
+        if max_r - min_l >= 140. {
+            let sw = (max_r - min_l).clamp(140., 380.);
+            let scx = bar
+                .center()
+                .x
+                .clamp(min_l + sw * 0.5, max_r - sw * 0.5);
+            let sr = Rect::from_center_size(pos2(scx, y), vec2(sw, 24.));
+            let sresp = hit(ui, sr, "ide_tb_search").on_hover_text("Go to file in RSCode (Ctrl+P)");
+            p.rect_filled(sr, 6, Color32::from_rgb(30, 30, 33));
+            p.rect_stroke(sr, 6, Stroke::new(1., Color32::from_white_alpha(18)), StrokeKind::Inside);
+            art::glyph(&p, pos2(sr.left() + 14., y), '\u{e721}', 11., SUB);
+            let title = {
+                let f = model_picker::folder_name(&self.folder);
+                let active = self.ide.context.label();
+                if active.is_empty() {
+                    f
+                } else {
+                    format!("{f} - {active}")
+                }
+            };
+            let badge = if cfg!(target_os = "macos") { "⌘ P" } else { "Ctrl + P" };
+            let bw = text_width(ui, badge, FontId::proportional(10.5)) + 10.;
+            let br = rect(pos2(sr.right() - bw - 5., y - 8.5), bw, 17.);
+            p.rect_filled(br, 4, Color32::from_white_alpha(10));
+            p.rect_stroke(br, 4, Stroke::new(1., Color32::from_white_alpha(18)), StrokeKind::Inside);
+            p.text(br.center(), Align2::CENTER_CENTER, badge, FontId::proportional(10.5), SUB);
+            text_fit(ui, pos2(sr.left() + 26., y - 7.5), &title, 12., FG2, (br.left() - sr.left() - 32.).max(40.));
+            if sresp.clicked() {
+                self.ide.run_command("workbench.action.quickOpen");
+            }
+
+            // Devin mark button right beside the search bar (toggles / focuses Devin AI).
+            let dr = Rect::from_center_size(pos2(sr.right() + 16., y), vec2(24., 24.));
+            let dresp = hit(ui, dr, "ide_tb_devin").on_hover_text("Toggle Devin AI panel");
+            art::devin_logo(&p, dr.center(), if self.ide.ai_open || dresp.hovered() { FG } else { SUB });
+            if dresp.clicked() {
+                self.ide.ai_open = !self.ide.ai_open;
+                if self.ide.ai_open {
+                    self.focus_prompt = true;
+                }
+            }
+        }
+    }
+
     pub fn ide_screen(&mut self, ui: &mut Ui, frame: &eframe::Frame, area: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(area, 0, Color32::from_rgb(18, 18, 18));
 
-        // Sleek 34px IDE toolbar below the main title bar.
-        let bar = rect(area.min, area.width(), 34.);
-        p.rect_filled(bar, 0, Color32::from_rgb(20, 20, 20));
-        p.line_segment(
-            [pos2(bar.left(), bar.bottom()), pos2(bar.right(), bar.bottom())],
-            Stroke::new(1., Color32::from_white_alpha(12)),
-        );
-        let cy = bar.center().y;
-        let mut x = bar.left() + 12.;
-
-        // Engine status badge.
-        let running = self.ide.host.is_running();
-        let (dot_col, status_txt) = match self.ide.engine {
-            IdeEngine::BuiltIn => (BLUE, "Built-in Rust Editor"),
-            IdeEngine::RsCode if self.ide.installing => (AMBER, "Installing RSCode..."),
-            IdeEngine::RsCode if running && self.ide.host.is_embedded() => (GREEN, "RSCode"),
-            IdeEngine::RsCode if running => (GREEN, "RSCode · linked"),
-            IdeEngine::RsCode if self.ide.rscode_bin.is_some() => (AMBER, "Starting RSCode..."),
-            IdeEngine::RsCode => (SUB, "RSCode not installed"),
-        };
-        p.circle_filled(pos2(x + 4., cy), 3.5, dot_col);
-        x += 14.;
-        let st_w = text_width(ui, status_txt, semi(12.5));
-        p.text(pos2(x, cy), Align2::LEFT_CENTER, status_txt, semi(12.5), FG);
-        x += st_w + 12.;
-
-        // Active folder switcher chip.
-        let fname = model_picker::folder_name(&self.folder);
-        let fw = (text_width(ui, &fname, FontId::proportional(12.5)) + 30.).min(160.);
-        let folder_r = rect(pos2(x, cy - 11.), fw, 22.);
-        let folder_btn = hit(ui, folder_r, "ide_folder").on_hover_text(self.folder.display().to_string());
-        p.rect_filled(folder_r, 6, Color32::from_white_alpha(8));
-        art::icon_resp(ui, pos2(folder_r.left() + 12., cy), snapicon::Icon::Folder, 12., FG2, &folder_btn);
-        text_fit(ui, pos2(folder_r.left() + 24., cy - 8.), &fname, 12.5, FG2, fw - 28.);
-        if folder_btn.clicked() {
-            self.pick_folder();
-        }
-        x += fw + 10.;
-
-        // Right-side toolbar controls (laid out right-to-left).
-        let mut rx = bar.right() - 10.;
-
-        // Toggle Devin AI sidebar button.
-        let ai_w = 88.;
-        let ai_r = rect(pos2(rx - ai_w, cy - 11.), ai_w, 22.);
-        let ai_btn = hit(ui, ai_r, "ide_toggle_ai").on_hover_text("Toggle Devin AI sidebar (Ctrl+Alt+D)");
-        p.rect_filled(
-            ai_r,
-            6,
-            if self.ide.ai_open {
-                BLUE.gamma_multiply(0.22)
-            } else {
-                Color32::from_white_alpha(10)
-            },
-        );
-        p.rect_stroke(
-            ai_r,
-            6,
-            Stroke::new(
-                1.,
-                if self.ide.ai_open {
-                    BLUE.gamma_multiply(0.5)
-                } else {
-                    Color32::from_white_alpha(18)
-                },
-            ),
-            StrokeKind::Inside,
-        );
-        art::icon_resp(
-            ui,
-            pos2(ai_r.left() + 14., cy),
-            snapicon::Icon::Sparkles,
-            12.,
-            if self.ide.ai_open { BLUE } else { FG2 },
-            &ai_btn,
-        );
-        p.text(
-            pos2(ai_r.left() + 25., cy),
-            Align2::LEFT_CENTER,
-            "Devin AI",
-            semi(12.),
-            if self.ide.ai_open { FG } else { FG2 },
-        );
-        if ai_btn.clicked() {
-            self.ide.ai_open = !self.ide.ai_open;
-        }
-        rx = ai_r.left() - 6.;
-
-        // Restart RSCode button (when using RSCode).
-        if self.ide.engine == IdeEngine::RsCode && self.ide.rscode_bin.is_some() {
-            let rr = rect(pos2(rx - 24., cy - 11.), 24., 22.);
-            let rb = hit(ui, rr, "ide_restart").on_hover_text("Restart RSCode engine");
-            p.rect_filled(rr, 6, Color32::from_white_alpha(8));
-            art::icon_resp(ui, rr.center(), snapicon::Icon::Refresh, 12., FG2, &rb);
-            if rb.clicked() {
-                let folder = self.folder.clone();
-                self.ide.restart(&self.ctx, &folder);
-            }
-            rx = rr.left() - 6.;
-        }
-
-        // Engine switcher pill: RSCode / Built-in.
-        let eng_label = match self.ide.engine {
-            IdeEngine::RsCode => "Built-in editor",
-            IdeEngine::BuiltIn => "RSCode IDE",
-        };
-        let eng_w = text_width(ui, eng_label, FontId::proportional(12.)) + 18.;
-        let eng_r = rect(pos2(rx - eng_w, cy - 11.), eng_w, 22.);
-        let eng_btn = hit(ui, eng_r, "ide_engine_toggle").on_hover_text("Switch between RSCode and the built-in Rust editor");
-        p.rect_filled(eng_r, 6, Color32::from_white_alpha(8));
-        p.text(eng_r.center(), Align2::CENTER_CENTER, eng_label, FontId::proportional(12.), FG2);
-        if eng_btn.clicked() {
-            self.ide.engine = match self.ide.engine {
-                IdeEngine::RsCode => IdeEngine::BuiltIn,
-                IdeEngine::BuiltIn => IdeEngine::RsCode,
-            };
-        }
-        rx = eng_r.left() - 10.;
-
-        // Active file context pill in the middle if space allows.
-        let ctx_label = self.ide.context.label();
-        if !ctx_label.is_empty() && rx - x > 140. {
-            let max_w = (rx - x - 12.).min(260.);
-            let chip_r = rect(pos2(x, cy - 11.), max_w, 22.);
-            let chip_btn = hit(ui, chip_r, "ide_ctx_chip")
-                .on_hover_text("Click to attach active RSCode file/selection to Devin AI");
-            p.rect_filled(chip_r, 6, Color32::from_white_alpha(8));
-            art::icon_resp(ui, pos2(chip_r.left() + 12., cy), snapicon::Icon::FileText, 11.5, BLUE, &chip_btn);
-            let badge = if self.ide.context.diagnostics_count > 0 {
-                format!("{ctx_label} · {} issues", self.ide.context.diagnostics_count)
-            } else {
-                ctx_label
-            };
-            text_fit(ui, pos2(chip_r.left() + 24., cy - 8.), &badge, 12., FG2, max_w - 30.);
-            if chip_btn.clicked() {
-                let ic = self.ide.context.clone();
-                self.handle_ide_action(IdeAction::Attach, ic);
-            }
-        }
-
-        // Body split: RSCode / Built-in IDE on the left, live Devin AI sidebar on the right.
-        let body = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
+        // Full-bleed split right beneath the single unified title bar.
+        let body = area;
         let (ide_pane, ai_pane) = if self.ide.ai_open && body.width() >= 680. {
-            let min_ai = 340.0_f32;
+            let min_ai = 320.0_f32;
             let min_ide = 320.0_f32;
             let split_x = (body.left() + body.width() * self.ide.split_ratio)
                 .clamp(body.left() + min_ide, body.right() - min_ai);
@@ -1202,109 +1303,287 @@ impl App {
 
     fn ide_ai_sidebar(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 0, Color32::from_rgb(20, 20, 22));
+        p.rect_filled(r, 0, Color32::from_rgb(20, 20, 20));
 
-        // Top 36px Devin AI panel header.
-        let hdr = rect(r.min, r.width(), 36.);
+        // Top 34px session tab strip matching Devin IDE (Devin Local Session + | History, More, Close).
+        let hdr = rect(r.min, r.width(), 34.);
         p.line_segment(
             [pos2(hdr.left(), hdr.bottom()), pos2(hdr.right(), hdr.bottom())],
             Stroke::new(1., Color32::from_white_alpha(12)),
         );
         let cy = hdr.center().y;
-        snapicon::paint(&p, pos2(hdr.left() + 18., cy), snapicon::Icon::Sparkles, 13.5, BLUE, 0.);
-        p.text(pos2(hdr.left() + 32., cy), Align2::LEFT_CENTER, "Devin AI", semi(13.5), FG);
+        let target_word = if self.aicore_mode {
+            "aicore"
+        } else if self.cloud_mode {
+            "Cloud"
+        } else {
+            "Local"
+        };
+        let tab_title = if self.chatting && !self.chat.title.is_empty() {
+            self.chat.title.clone()
+        } else {
+            format!("Devin {target_word} Session")
+        };
 
-        let pop_r = Rect::from_center_size(pos2(hdr.right() - 20., cy), vec2(24., 24.));
-        let pop = hit(ui, pop_r, "ide_ai_expand").on_hover_text("Open in full Agents view");
-        art::icon_resp(ui, pop_r.center(), snapicon::Icon::ExternalLink, 12.5, FG2, &pop);
-        if pop.clicked() {
-            self.goto_view(View::Sessions);
+        // Right-hand tab strip icons: History (clock), More (...), Close (x).
+        let close_r = Rect::from_center_size(pos2(hdr.right() - 16., cy), vec2(22., 22.));
+        let close_btn = hit(ui, close_r, "ide_ai_close").on_hover_text("Close Devin panel");
+        art::icon_resp(ui, close_r.center(), snapicon::Icon::Close, 11.5, SUB, &close_btn);
+        if close_btn.clicked() {
+            self.ide.ai_open = false;
         }
 
-        let new_r = Rect::from_center_size(pos2(hdr.right() - 48., cy), vec2(24., 24.));
+        let more_r = Rect::from_center_size(pos2(close_r.left() - 14., cy), vec2(22., 22.));
+        let more_btn = hit(ui, more_r, "ide_ai_more").on_hover_text("More Devin & IDE actions");
+        art::icon_resp(ui, more_r.center(), snapicon::Icon::More, 12.5, SUB, &more_btn);
+        let mut more_pick: Option<u8> = None;
+        motion::menu_end(&more_btn, 226., |ui| {
+            for (idx, icon, label) in [
+                (0u8, snapicon::Icon::Sparkles, "Explain active file"),
+                (1u8, snapicon::Icon::Wrench, "Fix errors / selection"),
+                (2u8, snapicon::Icon::GitPr, "Review active file"),
+            ] {
+                let (rr, resp) = hover_row(ui, 30.);
+                snapicon::paint_resp(ui, pos2(rr.left() + 16., rr.center().y), icon, 12.5, FG2, &resp);
+                ui.painter().text(pos2(rr.left() + 34., rr.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.), FG);
+                if resp.clicked() {
+                    more_pick = Some(idx);
+                    ui.close();
+                }
+            }
+            ui.add_space(3.);
+            ui.separator();
+            ui.add_space(2.);
+            let eng_label = if self.ide.engine == IdeEngine::RsCode {
+                "Switch to Built-in editor"
+            } else {
+                "Switch to RSCode IDE"
+            };
+            for (idx, icon, label) in [
+                (3u8, snapicon::Icon::ExternalLink, "Open in Agents view"),
+                (4u8, snapicon::Icon::Code, eng_label),
+                (5u8, snapicon::Icon::Refresh, "Restart RSCode engine"),
+            ] {
+                let (rr, resp) = hover_row(ui, 30.);
+                snapicon::paint_resp(ui, pos2(rr.left() + 16., rr.center().y), icon, 12.5, FG2, &resp);
+                ui.painter().text(pos2(rr.left() + 34., rr.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.), FG2);
+                if resp.clicked() {
+                    more_pick = Some(idx);
+                    ui.close();
+                }
+            }
+        });
+        match more_pick {
+            Some(0) => {
+                let ic = self.ide.context.clone();
+                self.handle_ide_action(IdeAction::Explain, ic);
+            }
+            Some(1) => {
+                let ic = self.ide.context.clone();
+                self.handle_ide_action(IdeAction::Fix, ic);
+            }
+            Some(2) => {
+                let ic = self.ide.context.clone();
+                self.handle_ide_action(IdeAction::Review, ic);
+            }
+            Some(3) => self.goto_view(View::Sessions),
+            Some(4) => {
+                self.ide.engine = match self.ide.engine {
+                    IdeEngine::RsCode => IdeEngine::BuiltIn,
+                    IdeEngine::BuiltIn => IdeEngine::RsCode,
+                };
+            }
+            Some(5) => {
+                let folder = self.folder.clone();
+                self.ide.restart(&self.ctx, &folder);
+            }
+            _ => {}
+        }
+
+        let hist_r = Rect::from_center_size(pos2(more_r.left() - 14., cy), vec2(22., 22.));
+        let hist_btn = hit(ui, hist_r, "ide_ai_history").on_hover_text("Recent Devin sessions");
+        art::icon_resp(ui, hist_r.center(), snapicon::Icon::Clock, 12., SUB, &hist_btn);
+        let mut open_hist: Option<Entry> = None;
+        motion::menu_end(&hist_btn, 290., |ui| {
+            let recent: Vec<Entry> = self
+                .entries()
+                .into_iter()
+                .filter(|e| !e.done)
+                .take(10)
+                .collect();
+            if recent.is_empty() {
+                ui.label(RichText::new("No recent sessions yet").size(12.5).color(SUB));
+            } else {
+                for entry in recent {
+                    let (rr, resp) = hover_row(ui, 38.);
+                    text_fit(ui, rr.min + vec2(10., 4.), &entry.title, 13., FG, rr.width() - 20.);
+                    text_fit(ui, rr.min + vec2(10., 21.), &entry.when, 11.5, SUB, rr.width() - 20.);
+                    if resp.clicked() {
+                        open_hist = Some(entry);
+                        ui.close();
+                    }
+                }
+            }
+        });
+        if let Some(entry) = open_hist {
+            self.open_entry(entry);
+            self.view = View::Editor;
+        }
+
+        // Left active session tab + "+" new session button.
+        let tab_max_w = (hist_r.left() - hdr.left() - 44.).max(60.);
+        let tab_text_w = text_width(ui, &tab_title, semi(12.5)).min(tab_max_w - 30.);
+        let tab_w = (tab_text_w + 36.).min(tab_max_w);
+        art::devin_logo(&p, pos2(hdr.left() + 16., cy), FG);
+        text_fit(ui, pos2(hdr.left() + 30., cy - 8.), &tab_title, 12.5, FG, tab_w - 30.);
+        let new_r = Rect::from_center_size(pos2(hdr.left() + tab_w + 14., cy), vec2(22., 22.));
         let new_btn = hit(ui, new_r, "ide_ai_new").on_hover_text("New Devin session");
-        art::icon_resp(ui, new_r.center(), snapicon::Icon::Plus, 12.5, FG2, &new_btn);
+        art::icon_resp(ui, new_r.center(), snapicon::Icon::Plus, 12., SUB, &new_btn);
         if new_btn.clicked() {
             self.park_chat();
             self.focus_prompt = true;
         }
 
-        let mut body_top = hdr.bottom();
-
-        // Compact quick-action strip connected to active RSCode file / selection.
-        let quick = rect(pos2(r.left(), body_top), r.width(), 30.);
-        p.rect_filled(quick, 0, Color32::from_white_alpha(4));
-        p.line_segment(
-            [pos2(quick.left(), quick.bottom()), pos2(quick.right(), quick.bottom())],
-            Stroke::new(1., Color32::from_white_alpha(10)),
-        );
-        let mut qx = quick.left() + 10.;
-        let qy = quick.center().y;
-        for (salt, label, act) in [
-            ("ide_qa_explain", "Explain", IdeAction::Explain),
-            ("ide_qa_fix", "Fix", IdeAction::Fix),
-            ("ide_qa_review", "Review", IdeAction::Review),
-        ] {
-            let w = text_width(ui, label, FontId::proportional(11.5)) + 16.;
-            let br = rect(pos2(qx, qy - 10.), w, 20.);
-            let resp = hit(ui, br, salt);
-            p.rect_filled(br, 5, Color32::from_white_alpha(10));
-            p.text(br.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.5), FG2);
-            if resp.clicked() {
-                let ic = self.ide.context.clone();
-                self.handle_ide_action(act, ic);
-            }
-            qx += w + 6.;
-        }
-        body_top = quick.bottom();
-
-        let body = Rect::from_min_max(pos2(r.left(), body_top), r.max);
+        let body = Rect::from_min_max(pos2(r.left(), hdr.bottom()), r.max);
         if self.chatting {
             self.conversation(ui, body);
         } else {
-            let comp_h = 114. + model_picker::extra_height(body.width() - 20.);
+            let footer_h = 28.;
+            let comp_h = 98. + model_picker::extra_height(body.width() - 20.);
             let comp_r = Rect::from_min_max(
-                pos2(body.left() + 10., body.bottom() - comp_h - 10.),
-                pos2(body.right() - 10., body.bottom() - 10.),
+                pos2(body.left() + 10., body.bottom() - footer_h - comp_h - 4.),
+                pos2(body.right() - 10., body.bottom() - footer_h - 4.),
             );
-            let list_r = Rect::from_min_max(body.min + vec2(12., 10.), pos2(body.right() - 12., comp_r.top() - 10.));
-            let mut list_ui = child(ui, list_r, "ide_ai_home");
-            ScrollArea::vertical().show(&mut list_ui, |ui| {
-                ui.label(RichText::new("Work with Devin in your IDE").font(semi(14.)).color(FG));
-                ui.add_space(4.);
-                ui.label(
-                    RichText::new(
-                        "Select code in RSCode and press Ctrl+Alt+L or right-click to ask, explain, or fix with Devin.",
-                    )
-                    .size(12.5)
-                    .color(SUB),
-                );
-                let recent: Vec<Entry> = self
-                    .entries()
-                    .into_iter()
-                    .filter(|e| !e.done)
-                    .take(8)
-                    .collect();
-                if !recent.is_empty() {
-                    ui.add_space(14.);
-                    ui.label(RichText::new("Recent sessions").font(semi(12.)).color(SUB));
-                    ui.add_space(6.);
-                    let mut open = None;
-                    for entry in recent {
-                        let (row_r, resp) = hover_row(ui, 38.);
-                        text_fit(ui, row_r.min + vec2(10., 4.), &entry.title, 13., FG, row_r.width() - 20.);
-                        text_fit(ui, row_r.min + vec2(10., 21.), &entry.when, 11.5, SUB, row_r.width() - 20.);
-                        if resp.clicked() {
-                            open = Some(entry);
-                        }
+
+            // Centered clean empty state matching Devin IDE: [logo] Devin Local / Describe your task to Devin.
+            let empty_r = Rect::from_min_max(body.min, pos2(body.right(), comp_r.top() - 8.));
+            let ec = empty_r.center();
+            let w_devin = text_width(ui, "Devin", semi(20.));
+            let w_mode = text_width(ui, target_word, FontId::proportional(20.));
+            let total_w = 22. + w_devin + 6. + w_mode;
+            let start_x = ec.x - total_w * 0.5;
+            art::devin_logo(&p, pos2(start_x + 8., ec.y - 10.), FG);
+            p.text(pos2(start_x + 22., ec.y - 10.), Align2::LEFT_CENTER, "Devin", semi(20.), FG);
+            p.text(
+                pos2(start_x + 22. + w_devin + 6., ec.y - 10.),
+                Align2::LEFT_CENTER,
+                target_word,
+                FontId::proportional(20.),
+                SUB,
+            );
+            p.text(
+                pos2(ec.x, ec.y + 15.),
+                Align2::CENTER_CENTER,
+                "Describe your task to Devin",
+                FontId::proportional(13.),
+                SUB,
+            );
+
+            // Optional active RSCode file chip right above the composer card.
+            let ctx_label = self.ide.context.label();
+            if !ctx_label.is_empty() && empty_r.height() > 110. {
+                let badge = if self.ide.context.diagnostics_count > 0 {
+                    format!("{ctx_label} · {} issues", self.ide.context.diagnostics_count)
+                } else {
+                    ctx_label
+                };
+                let cw = (text_width(ui, &badge, FontId::proportional(11.5)) + 30.).min(comp_r.width());
+                let cr = rect(pos2(comp_r.left(), comp_r.top() - 26.), cw, 20.);
+                let cbtn = hit(ui, cr, "ide_ctx_attach")
+                    .on_hover_text("Attach active RSCode file/selection to prompt");
+                p.rect_filled(cr, 5, Color32::from_white_alpha(8));
+                art::icon_resp(ui, pos2(cr.left() + 11., cr.center().y), snapicon::Icon::FileText, 11., BLUE, &cbtn);
+                text_fit(ui, pos2(cr.left() + 22., cr.top() + 3.), &badge, 11.5, FG2, cw - 26.);
+                if cbtn.clicked() {
+                    let ic = self.ide.context.clone();
+                    self.handle_ide_action(IdeAction::Attach, ic);
+                }
+            }
+
+            // Matte dark composer card matching Devin IDE.
+            self.composer_box(ui, comp_r, true);
+
+            // Footer bar below composer matching Devin IDE: [🖥 Local v]  [📁 Folder]  [logo] Devin Local
+            let foot = Rect::from_min_max(
+                pos2(body.left() + 10., comp_r.bottom() + 2.),
+                pos2(body.right() - 10., body.bottom() - 2.),
+            );
+            let fy = foot.center().y;
+            let mut fx = foot.left() + 2.;
+
+            let (t_icon, t_label) = if self.aicore_mode {
+                (snapicon::Icon::Bot, "aicore")
+            } else if self.cloud_mode {
+                (snapicon::Icon::Cloud, "Cloud")
+            } else {
+                (snapicon::Icon::Monitor, "Local")
+            };
+            let tw = text_width(ui, t_label, FontId::proportional(12.)) + 38.;
+            let tr = rect(pos2(fx, fy - 11.), tw, 22.);
+            let tbtn = hit(ui, tr, "ide_foot_target").on_hover_text("Where to run");
+            snapicon::paint_resp(ui, pos2(tr.left() + 10., fy), t_icon, 12., SUB, &tbtn);
+            p.text(pos2(tr.left() + 22., fy), Align2::LEFT_CENTER, t_label, FontId::proportional(12.), FG2);
+            art::chevron(&p, pos2(tr.right() - 7., fy), vec2(0., 1.), SUB);
+            let mut target_pick = None;
+            motion::menu(&tbtn, 196., |ui| {
+                for (t, icon, label) in [
+                    ((false, false), snapicon::Icon::Monitor, "Local"),
+                    ((true, false), snapicon::Icon::Cloud, "Devin Cloud"),
+                    ((false, true), snapicon::Icon::Bot, "aicore (your model)"),
+                ] {
+                    let active = (self.cloud_mode, self.aicore_mode) == t;
+                    let (rr, resp) = hover_row(ui, 30.);
+                    if active {
+                        ui.painter().rect_filled(rr, 7, Color32::from_white_alpha(14));
                     }
-                    if let Some(entry) = open {
-                        self.open_entry(entry);
-                        self.view = View::Editor;
+                    snapicon::paint_resp(ui, pos2(rr.left() + 16., rr.center().y), icon, 12.5, FG2, &resp);
+                    ui.painter().text(pos2(rr.left() + 34., rr.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.), FG);
+                    if active {
+                        art::glyph(ui.painter(), pos2(rr.right() - 14., rr.center().y), '\u{e73e}', 12., FG);
+                    }
+                    if resp.clicked() {
+                        target_pick = Some(t);
+                        ui.close();
                     }
                 }
             });
-            self.composer(ui, comp_r);
+            if let Some((cloud, aicore)) = target_pick {
+                self.cloud_mode = cloud;
+                self.aicore_mode = aicore;
+                self.prefs.run_in_cloud = cloud;
+                self.prefs.run_with_aicore = aicore;
+                self.save_prefs();
+            }
+            fx = tr.right() + 6.;
+
+            let fname = model_picker::folder_name(&self.folder);
+            let fw = (text_width(ui, &fname, FontId::proportional(12.)) + 24.).min((foot.right() - fx - 96.).max(44.));
+            let fr = rect(pos2(fx, fy - 11.), fw, 22.);
+            let fbtn = hit(ui, fr, "ide_foot_folder").on_hover_text(self.folder.display().to_string());
+            snapicon::paint_resp(ui, pos2(fr.left() + 9., fy), snapicon::Icon::Folder, 12., SUB, &fbtn);
+            text_fit(ui, pos2(fr.left() + 20., fy - 7.5), &fname, 12., FG2, (fw - 22.).max(20.));
+            if let Some(act) = model_picker::show_folder_menu(&fbtn, &self.folder, &self.prefs.recent_folders) {
+                match act {
+                    model_picker::FolderAction::Select(dir) => self.set_folder(dir),
+                    model_picker::FolderAction::Pick => self.pick_folder(),
+                    model_picker::FolderAction::Workspaces => self.desktop.workspaces.open = true,
+                    model_picker::FolderAction::OpenEditor => self.goto_view(View::Editor),
+                }
+            }
+            fx = fr.right() + 8.;
+
+            if foot.right() - fx >= 82. {
+                let badge = format!("Devin {target_word}");
+                art::devin_logo(&p, pos2(fx + 6., fy), SUB);
+                text_fit(
+                    ui,
+                    pos2(fx + 18., fy - 7.5),
+                    &badge,
+                    12.,
+                    SUB,
+                    (foot.right() - fx - 20.).max(30.),
+                );
+            }
         }
     }
 }

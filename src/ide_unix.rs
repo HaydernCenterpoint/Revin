@@ -11,10 +11,6 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn is_embedded(&self) -> bool {
-        false
-    }
-
     pub fn is_running(&mut self) -> bool {
         if let Some(child) = &mut self.child {
             match child.try_wait() {
