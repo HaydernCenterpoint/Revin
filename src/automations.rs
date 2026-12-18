@@ -222,9 +222,8 @@ impl Automations {
                 if ui.button("Refresh").clicked() {
                     action = Some(Request::List(None));
                 }
-                ui.add(
-                    TextEdit::singleline(&mut self.filter).hint_text("Search loaded automations"),
-                );
+                let (r, _) = ui.allocate_exact_size(vec2(240., 30.), Sense::hover());
+                search_field(ui, r, &mut self.filter, "Search loaded automations");
             });
             ui.collapsing("Create recurring automation", |ui| {
                 ui.add(TextEdit::singleline(&mut self.name).hint_text("Name"));

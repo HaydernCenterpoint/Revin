@@ -2,9 +2,59 @@ use super::*;
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use std::collections::HashMap;
 
-const GAP: f32 = 12.;
+const GAP: f32 = 16.;
 
-type CardFn = fn(&mut App, &mut Ui, Rect);
+/// Work and activity share a top edge. Empty sections take no space.
+struct HomeGrid {
+    width: f32,
+    height: f32,
+    recent: Rect,
+    changes: Rect,
+    activity: Rect,
+    month: Rect,
+    usage: Rect,
+}
+
+impl HomeGrid {
+    fn new(
+        available: f32,
+        recent: f32,
+        changes: f32,
+        activity: f32,
+        month: f32,
+        usage: f32,
+    ) -> Self {
+        let margin = if available < 544. { 20. } else { 32. };
+        let width = (available - 2. * margin).clamp(0., 800.);
+        let split = width >= 620. && recent + changes > 0. && activity + month + usage > 0.;
+        let work_w = if split { (width - GAP) * 0.55 } else { width };
+        let mut work = pos2(0., 0.);
+        let recent = Self::section(&mut work, work_w, recent);
+        let changes = Self::section(&mut work, work_w, changes);
+        let mut stats = if split { pos2(work_w + GAP, 0.) } else { work };
+        let stats_w = width - stats.x;
+        let activity = Self::section(&mut stats, stats_w, activity);
+        let month = Self::section(&mut stats, stats_w, month);
+        let usage = Self::section(&mut stats, stats_w, usage);
+        Self {
+            width,
+            height: (work.y.max(stats.y) - GAP).max(0.),
+            recent,
+            changes,
+            activity,
+            month,
+            usage,
+        }
+    }
+
+    fn section(origin: &mut Pos2, width: f32, height: f32) -> Rect {
+        let area = rect(*origin, width, height);
+        if height > 0. {
+            origin.y += height + GAP;
+        }
+        area
+    }
+}
 
 /// One line in the Pull requests card.
 struct PrLine {
@@ -20,17 +70,52 @@ struct PrLine {
 impl App {
     pub fn home(&mut self, ui: &mut Ui, area: Rect) {
         self.art.background(ui, area);
-        let grid_w = (area.width() - 64.).clamp(480., 900.);
-        let comp_w = grid_w * 0.763;
-        let comp_h = model_picker::extra_height(comp_w)
-            + if self.attachments.is_empty() {
-                120.
+        let entries = self.entries();
+        let lines = self.pr_lines();
+        let syncing = self.hub.loading || self.cloud.loading;
+        let has_activity = self.cloud.snap.activity.is_some()
+            || !self.hub.sessions.is_empty()
+            || !self.github.login.is_empty()
+                && self
+                    .github
+                    .prs
+                    .iter()
+                    .any(|pr| pr.author.eq_ignore_ascii_case(&self.github.login));
+        let has_usage = self.cloud.snap.billing.cycle_used.is_some() || self.cloud.loading;
+        let list_height = |len: usize, show_status: bool| {
+            if len > 0 {
+                48. + 44. * len.min(3) as f32
+            } else if show_status {
+                76.
             } else {
-                148.
+                0.
+            }
+        };
+        let grid = HomeGrid::new(
+            area.width(),
+            list_height(entries.len(), syncing),
+            list_height(
+                lines.len(),
+                self.github.loading || !self.github.error.is_empty(),
+            ),
+            if has_activity || syncing { 162. } else { 0. },
+            if has_activity || !self.cloud.snap.pr_cycles.is_empty() {
+                98.
+            } else {
+                0.
+            },
+            if has_usage { 112. } else { 0. },
+        );
+        let comp_h = model_picker::extra_height(grid.width)
+            + if self.attachments.is_empty() {
+                136.
+            } else {
+                164.
             };
-        let card_h = ((area.height() - comp_h - 96. - GAP - 64.) / 2.).clamp(150., 190.);
-        let block_h = 38. + comp_h + 58. + card_h * 2. + GAP;
-        let top_margin = ((area.height() - block_h) / 2.).max(20.);
+        let org_picker = self.cloud_mode && !self.aicore_mode && self.cloud.snap.orgs.len() > 1;
+        let actions_h = if org_picker { 36. } else { 0. };
+        let block_h = 52. + comp_h + actions_h + 60. + grid.height;
+        let top_margin = ((area.height() - block_h) * 0.40).max(24.);
         let mut dashboard = child(ui, area, "dashboard");
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -41,86 +126,114 @@ impl App {
                 );
                 let composer = rect(
                     pos2(
-                        content.center().x - comp_w / 2.,
-                        content.top() + top_margin + 38.,
+                        content.center().x - grid.width / 2.,
+                        content.top() + top_margin + 52.,
                     ),
-                    comp_w,
+                    grid.width,
                     comp_h,
                 );
-                self.home_content(ui, content, composer, grid_w, card_h);
+                self.home_header(ui, composer);
+                self.composer(ui, composer);
+                if org_picker {
+                    self.home_org(ui, composer);
+                }
+                self.home_actions(ui, composer.translate(vec2(0., actions_h)), has_usage);
+
+                let offset = vec2(composer.left(), composer.bottom() + actions_h + 60.);
+                if grid.recent.is_positive() {
+                    self.recent_card(ui, grid.recent.translate(offset), &entries);
+                }
+                if grid.changes.is_positive() {
+                    self.prs_card(ui, grid.changes.translate(offset), &lines);
+                }
+                if grid.activity.is_positive() {
+                    self.activity_card(ui, grid.activity.translate(offset));
+                }
+                if grid.month.is_positive() {
+                    self.month_card(ui, grid.month.translate(offset));
+                }
+                if grid.usage.is_positive() {
+                    self.usage_card(ui, grid.usage.translate(offset));
+                }
             });
     }
 
-    fn home_content(&mut self, ui: &mut Ui, area: Rect, composer: Rect, grid_w: f32, card_h: f32) {
-        // The logo and composer rise in first, then the cards follow one after another.
-        let t = self.reveal(ui, 0.);
-        let composer = composer.translate(vec2(0., (1. - t) * 16.));
-        let mut top_ui = ui.new_child(UiBuilder::new().id_salt("home_composer").max_rect(area));
-        top_ui.multiply_opacity(t);
-        let p = top_ui.painter().clone();
-        let logo_y = composer.top() - 20.;
-        art::devin_logo(&p, pos2(composer.left() + 10., logo_y), theme::fg());
+    fn home_header(&self, ui: &Ui, composer: Rect) {
+        let y = composer.top() - 32.;
+        let p = ui.painter();
+        art::devin_logo(p, pos2(composer.left() + 10., y), theme::primary());
+        let draft = matches!(self.selected, Some(Selection::Draft(_)));
         p.text(
-            pos2(composer.left() + 25., logo_y),
+            pos2(composer.left() + 30., y),
             Align2::LEFT_CENTER,
-            "Devin",
-            semi(21.),
+            if draft { "Draft" } else { "New session" },
+            semi(26.),
             theme::fg(),
         );
-        self.composer(&mut top_ui, composer);
-        if self.cloud_mode && !self.aicore_mode && self.cloud.snap.orgs.len() > 1 {
-            let button = rect(
-                pos2(composer.left(), composer.bottom() + 6.),
-                composer.width(),
-                28.,
+        if composer.width() > 340. {
+            p.text(
+                pos2(composer.right() - 2., y),
+                Align2::RIGHT_CENTER,
+                format!("{}Enter to run", platform::SHORTCUT),
+                FontId::proportional(13.),
+                theme::sub(),
             );
-            let org = label_button(
-                &mut top_ui,
-                button,
-                &self.cloud.snap.billing.org_name,
-                "home_org",
-            );
-            let mut pick = None;
-            motion::menu(&org, 250., |ui| {
-                for item in &self.cloud.snap.orgs {
-                    let current = item.org_id == self.cloud.snap.billing.org_id;
-                    if ui.selectable_label(current, &item.name).clicked() && !current {
-                        pick = Some(item.org_id.clone());
-                    }
-                }
-            });
-            if let Some(id) = pick {
-                self.switch_org(id);
-            }
         }
+    }
 
-        let left = area.center().x - grid_w / 2.;
-        let half = (grid_w - GAP) / 2.;
-        let quarter = (grid_w - 2. * GAP) / 4.;
-        let row1 = composer.bottom() + 58.;
-        let row2 = row1 + card_h + GAP;
-        let cards: [(CardFn, Rect); 5] = [
-            (Self::activity_card, rect(pos2(left, row1), half, card_h)),
-            (
-                Self::recent_card,
-                rect(pos2(left + half + GAP, row1), half, card_h),
-            ),
-            (Self::usage_card, rect(pos2(left, row2), quarter, card_h)),
-            (
-                Self::prs_card,
-                rect(pos2(left + quarter + GAP, row2), quarter * 2., card_h),
-            ),
-            (
-                Self::month_card,
-                rect(pos2(left + quarter * 3. + GAP * 2., row2), quarter, card_h),
-            ),
-        ];
-        for (i, (draw, r)) in cards.into_iter().enumerate() {
-            let t = self.reveal(ui, 0.08 + i as f32 * 0.06);
-            let r = r.translate(vec2(0., (1. - t) * 20.));
-            let mut card_ui = ui.new_child(UiBuilder::new().id_salt(("home_card", i)).max_rect(r));
-            card_ui.multiply_opacity(t);
-            draw(self, &mut card_ui, r);
+    fn home_org(&mut self, ui: &mut Ui, composer: Rect) {
+        let button = rect(
+            pos2(composer.left(), composer.bottom() + 6.),
+            composer.width(),
+            28.,
+        );
+        let org = label_button(ui, button, &self.cloud.snap.billing.org_name, "home_org");
+        let mut pick = None;
+        motion::menu(&org, 250., |ui| {
+            for item in &self.cloud.snap.orgs {
+                let current = item.org_id == self.cloud.snap.billing.org_id;
+                if ui.selectable_label(current, &item.name).clicked() && !current {
+                    pick = Some(item.org_id.clone());
+                }
+            }
+        });
+        if let Some(id) = pick {
+            self.switch_org(id);
+        }
+    }
+
+    fn home_actions(&mut self, ui: &mut Ui, composer: Rect, has_usage: bool) {
+        let y = composer.bottom() + 24.;
+        let mut x = composer.left();
+        let mut action = |icon, label: &str, tip: &str| {
+            let width = text_width(ui, label, FontId::proportional(13.)) + 36.;
+            let r = rect(pos2(x, y - 15.), width, 30.);
+            x += width + 4.;
+            let response = hit(ui, r, label).on_hover_text(tip);
+            let color = if response.hovered() {
+                theme::fg()
+            } else {
+                theme::fg2()
+            };
+            art::glyph_resp(ui, pos2(r.left() + 14., y), icon, 13., color, &response);
+            ui.painter().text(
+                pos2(r.left() + 28., y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(13.),
+                color,
+            );
+            response.clicked()
+        };
+        if action('\u{e8b7}', "Open folder", "Change working folder") {
+            self.pick_folder();
+        }
+        let tip = format!("Command palette ({}K)", platform::SHORTCUT);
+        if action('\u{e756}', "Commands", &tip) {
+            self.open_command_palette();
+        }
+        if !has_usage && action('\u{e77b}', "Usage", "View account usage") {
+            self.open_tools(tools_view::ToolsTab::Account);
         }
     }
 
@@ -135,18 +248,8 @@ impl App {
     }
 
     pub(crate) fn composer_box(&mut self, ui: &mut Ui, c: Rect, flat: bool) {
-        if flat {
-            ui.painter()
-                .rect_filled(c, 10, theme::surface());
-            ui.painter().rect_stroke(
-                c,
-                10,
-                Stroke::new(1., theme::border()),
-                StrokeKind::Inside,
-            );
-        } else {
-            self.art.panel(ui, c, 14);
-        }
+        let radius = if flat { 10 } else { 16 };
+        composer_frame(ui, c, radius);
         let p = ui.painter().clone();
         let mut text_top = c.top() + 14.;
         if !self.attachments.is_empty() {
@@ -177,10 +280,7 @@ impl App {
             ui,
             Rect::from_min_max(
                 pos2(c.left() + 18., text_top),
-                pos2(
-                    c.right() - 18.,
-                    c.bottom() - 40. - model_picker::extra_height(c.width()),
-                ),
+                pos2(c.right() - 18., composer_toolbar_top(c) - 4.),
             ),
             "prompt",
         );
@@ -191,15 +291,15 @@ impl App {
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .frame(Frame::NONE)
-                    .font(FontId::proportional(14.5))
+                    .font(FontId::proportional(16.))
                     .text_color(theme::fg())
                     .hint_text(
-                        RichText::new(
-                            "Ask Devin to build features, fix bugs, or work on your code",
-                        )
-                        .color(theme::sub()),
+                        RichText::new("What should Devin work on?")
+                            .size(16.)
+                            .color(theme::sub()),
                     ),
             );
+            focus_outline(&p, c, radius, &prompt);
             if self.focus_prompt {
                 prompt.request_focus();
                 self.focus_prompt = false;
@@ -396,26 +496,27 @@ impl App {
         }
     }
 
-    /// Glass card with its title; the caller paints the 14px icon at the returned position.
+    /// Draw a section and return the icon center aligned with its title.
     fn card(&self, ui: &Ui, r: Rect, label: &str) -> Pos2 {
-        self.art.panel(ui, r, 10);
+        self.art.panel(ui, r, 12);
         ui.painter().text(
-            pos2(r.left() + 34., r.top() + 19.),
+            pos2(r.left() + 40., r.top() + 21.),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(13.),
-            theme::fg2(),
+            semi(15.),
+            theme::fg(),
         );
-        pos2(r.left() + 20., r.top() + 19.)
+        pos2(r.left() + 22., r.top() + 21.)
     }
 
     fn footer(&self, ui: &Ui, r: Rect, s: &str) {
-        ui.painter().text(
-            pos2(r.left() + 16., r.bottom() - 18.),
-            Align2::LEFT_CENTER,
+        text_fit(
+            ui,
+            pos2(r.left() + 16., r.bottom() - 26.),
             s,
-            FontId::proportional(11.5),
+            12.,
             theme::sub(),
+            r.width() - 32.,
         );
     }
 
@@ -501,13 +602,14 @@ impl App {
             .unwrap_or(0);
 
         let day_count = (end - start).num_days().max(0) as usize + 1;
-        let (cols, gap) = (day_count.div_ceil(7), 4.);
+        let cols = day_count.div_ceil(7);
+        let gap = ((r.width() - 32.) / cols as f32 * 0.28).min(4.);
         let cell = ((r.width() - 32. - gap * (cols - 1) as f32) / cols as f32)
             .min((r.height() - 40. - 36. - gap * 6.) / 7.)
             .floor();
         let grid_w = cell * cols as f32 + gap * (cols - 1) as f32;
         let x0 = r.left() + (r.width() - grid_w) / 2.;
-        let y0 = r.top() + 38.;
+        let y0 = r.center().y - (7. * cell + 6. * gap) / 2. + 2.;
         let levels = [
             theme::tint(if theme::is_light() { 22 } else { 14 }),
             theme::accent().lerp_to_gamma(theme::surface(), 0.55),
@@ -582,7 +684,7 @@ impl App {
             format!("{} – {}", start.format("%b %Y"), end.format("%b %Y"))
         };
         ui.painter().text(
-            pos2(r.right() - 16., r.bottom() - 18.),
+            pos2(r.right() - 16., r.top() + 21.),
             Align2::RIGHT_CENTER,
             range,
             FontId::proportional(11.5),
@@ -590,51 +692,41 @@ impl App {
         );
     }
 
-    fn recent_card(&mut self, ui: &mut Ui, r: Rect) {
+    fn recent_card(&mut self, ui: &mut Ui, r: Rect, entries: &[Entry]) {
         let icon = self.card(ui, r, "Recent sessions");
         art::glyph(ui.painter(), icon, '\u{e81c}', 12.5, theme::fg2());
-        let entries = self.entries();
-        let fits = ((r.height() - 34. - 22.) / 42.).floor().max(1.) as usize;
-        let shown = fits.min(3);
+        let shown = 3;
         let mut list = child(
             ui,
-            Rect::from_min_max(
-                pos2(r.left() + 6., r.top() + 32.),
-                pos2(r.right() - 6., r.bottom() - 24.),
-            ),
+            Rect::from_min_max(r.min + vec2(6., 40.), r.max - vec2(6., 4.)),
             "recent_card",
         );
+        list.spacing_mut().item_spacing.y = 0.;
         let mut open = None;
         for e in entries.iter().take(shown) {
             let active = self.selected.as_ref() == Some(&e.sel);
-            if row(&mut list, e, active, 42.) {
+            if row(&mut list, e, active, 44.) {
                 open = Some(e.clone());
             }
         }
         if entries.is_empty() {
-            list.label(
-                RichText::new(if self.hub.loading || self.cloud.loading {
-                    "Syncing sessions..."
-                } else {
-                    "No sessions yet"
-                })
-                .color(theme::sub()),
-            );
+            self.footer(ui, r, "Syncing sessions…");
         }
         if entries.len() > shown {
-            let more = format!("{} more", entries.len() - shown);
-            let more_r = rect(
-                pos2(r.left() + 10., r.bottom() - 28.),
-                text_width(ui, &more, FontId::proportional(11.5)) + 12.,
-                20.,
-            );
-            if hit(ui, more_r, "recent_more")
-                .on_hover_text("Show all sessions")
-                .clicked()
-            {
-                self.sidebar = true;
+            let more = format!("View all ({})", entries.len());
+            let width = text_width(ui, &more, FontId::proportional(12.5)) + 16.;
+            let more_r = rect(pos2(r.right() - width - 8., r.top() + 7.), width, 28.);
+            if hit(ui, more_r, "recent_more").clicked() {
+                self.search.clear();
+                self.show_panel(rail::SidePanel::Sessions);
             }
-            self.footer(ui, r, &more);
+            ui.painter().text(
+                more_r.center(),
+                Align2::CENTER_CENTER,
+                more,
+                FontId::proportional(12.5),
+                theme::fg2(),
+            );
         }
         if let Some(e) = open {
             self.open_entry(e);
@@ -674,12 +766,12 @@ impl App {
                 (value, sub)
             }
         };
-        let center_y = r.center().y + 6.;
+        let center_y = r.center().y;
         text_fit_font(
             ui,
             pos2(r.left() + 16., center_y - 15.),
             &value,
-            FontId::proportional(21.),
+            semi(18.),
             theme::fg(),
             r.width() - 28.,
         );
@@ -786,17 +878,25 @@ impl App {
             .collect()
     }
 
-    fn prs_card(&mut self, ui: &mut Ui, r: Rect) {
-        let icon = self.card(ui, r, "Pull requests");
-        art::pr_icon(ui.painter(), icon, theme::fg2());
-        let lines = self.pr_lines();
-        let fits = ((r.height() - 34. - 22.) / 42.).floor().max(1.) as usize;
-        let shown = fits.min(3);
+    fn prs_card(&mut self, ui: &mut Ui, r: Rect, lines: &[PrLine]) {
+        let changes = lines.first().is_some_and(|line| line.diff.is_some());
+        let title = if changes {
+            "Local changes"
+        } else {
+            "Pull requests"
+        };
+        let icon = self.card(ui, r, title);
+        if changes {
+            art::branch_icon(ui.painter(), icon, theme::fg2());
+        } else {
+            art::pr_icon(ui.painter(), icon, theme::fg2());
+        }
+        let shown = 3;
         let mut open_url = None;
         let mut open_diff = None;
         for (i, line) in lines.iter().take(shown).enumerate() {
             let line_r = rect(
-                pos2(r.left() + 8., r.top() + 32. + i as f32 * 42.),
+                pos2(r.left() + 8., r.top() + 40. + i as f32 * 44.),
                 r.width() - 16.,
                 41.,
             );
@@ -806,7 +906,8 @@ impl App {
                 .on_hover_cursor(CursorIcon::PointingHand);
             ui.painter()
                 .rect_filled(line_r, 7, motion::hover_fill(ui.ctx(), &resp, 11));
-            let icon_c = pos2(line_r.left() + 14., line_r.top() + 12.);
+            focus_outline(ui.painter(), line_r, 7, &resp);
+            let icon_c = pos2(line_r.left() + 14., line_r.center().y - 9.);
             match &line.status {
                 Some(status) => {
                     ui.painter().text(
@@ -819,19 +920,19 @@ impl App {
                 }
                 None => art::pr_icon(ui.painter(), icon_c, line.color),
             }
-            text_fit(
+            centered_label(
                 ui,
-                line_r.min + vec2(30., 3.),
+                icon_c + vec2(16., 0.),
                 &line.title,
-                13.5,
+                FontId::proportional(14.),
                 theme::fg(),
                 line_r.width() - 40.,
             );
-            text_fit(
+            centered_label(
                 ui,
-                line_r.min + vec2(30., 22.),
+                icon_c + vec2(16., 19.),
                 &line.sub,
-                12.,
+                FontId::proportional(12.),
                 theme::sub(),
                 line_r.width() - 40.,
             );
@@ -858,7 +959,13 @@ impl App {
             );
         }
         if lines.len() > shown {
-            self.footer(ui, r, &format!("{} more", lines.len() - shown));
+            ui.painter().text(
+                pos2(r.right() - 16., r.top() + 21.),
+                Align2::RIGHT_CENTER,
+                format!("{} more", lines.len() - shown),
+                FontId::proportional(12.),
+                theme::sub(),
+            );
         }
         if let Some(url) = open_url {
             cloud::open_url(&url);
@@ -926,18 +1033,19 @@ impl App {
             ("PRs merged", merged, Some(merged - merged_before), theme::accent()),
         ];
         let t = self.reveal(ui, 0.35);
-        let step = (r.height() - 38.) / 2.;
+        let step = (r.width() - 32.) / 2.;
         for (i, (label, value, delta, color)) in blocks.into_iter().enumerate() {
-            let top = r.top() + 38. + i as f32 * step;
+            let top = r.top() + 42.;
+            let left = r.left() + 16. + i as f32 * step;
             ui.painter().text(
-                pos2(r.left() + 16., top + 6.),
+                pos2(left, top + 6.),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(12.),
                 theme::sub(),
             );
             let value_text = ((value as f32 * t).round() as i64).to_string();
-            let value_pos = pos2(r.left() + 16., top + 28.);
+            let value_pos = pos2(left, top + 28.);
             ui.painter().text(
                 value_pos,
                 Align2::LEFT_CENTER,
@@ -972,4 +1080,28 @@ fn count_days<'a>(timestamps: impl Iterator<Item = &'a str>) -> HashMap<NaiveDat
             .or_insert(0) += 1;
     }
     days
+}
+
+#[test]
+fn dashboard_sections_collapse_and_reflow_without_overlap() {
+    for available in [435., 543., 544., 684., 900., 1400.] {
+        let grid = HomeGrid::new(available, 180., 92., 162., 98., 112.);
+        let sections = [
+            grid.recent,
+            grid.changes,
+            grid.activity,
+            grid.month,
+            grid.usage,
+        ];
+        for (i, area) in sections.iter().enumerate() {
+            assert!(area.left() >= 0. && area.right() <= grid.width);
+            assert!(area.bottom() <= grid.height);
+            assert!(sections[..i].iter().all(|other| !area.intersects(*other)));
+        }
+        assert_eq!(grid.recent.top() == grid.activity.top(), available >= 684.);
+        let single = HomeGrid::new(available, 92., 0., 0., 0., 0.);
+        assert_eq!(single.height, 92.);
+        assert_eq!(single.recent.width(), single.width);
+        assert_eq!(HomeGrid::new(available, 0., 0., 0., 0., 0.).height, 0.);
+    }
 }
