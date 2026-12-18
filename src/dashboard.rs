@@ -258,21 +258,7 @@ impl App {
                 rect(c.min + vec2(14., 10.), c.width() - 28., 24.),
                 "composer_files",
             );
-            let mut remove = None;
-            chips.horizontal(|ui| {
-                for (i, (name, _)) in self.attachments.iter().enumerate() {
-                    if ui
-                        .small_button(format!("{name}  ×"))
-                        .on_hover_text("Remove attachment")
-                        .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                }
-            });
-            if let Some(i) = remove {
-                self.attachments.remove(i);
-            }
+            self.attachment_chips(&mut chips);
             text_top += 28.;
         }
 

@@ -270,6 +270,23 @@ impl Transport {
         Self::pipe(ctx, cmd, auto_init)
     }
 
+    pub fn analysis(
+        ctx: Context,
+        folder: &Path,
+        profile: crate::analysis::Profile,
+    ) -> io::Result<Self> {
+        let mut cmd = devin_cmd();
+        cmd.args([
+            "acp",
+            "--agent-type",
+            profile.agent_type(),
+            "--process-model",
+            "in-process",
+        ])
+        .current_dir(folder);
+        Self::pipe(ctx, cmd, true)
+    }
+
     pub fn remote(ctx: Context, cmd: Command) -> io::Result<Self> {
         Self::pipe(ctx, cmd, true)
     }

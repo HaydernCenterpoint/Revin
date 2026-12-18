@@ -42,6 +42,8 @@ impl App {
                         .map_err(|e| format!("Could not start Devin: {e}"))?
                 }
             }
+            Backend::Analysis(profile) => Transport::analysis(ctx, &self.folder, *profile)
+                .map_err(|e| format!("Could not start {}: {e}", profile.label()))?,
             Backend::Aicore => {
                 let config = self.aicore_config(chat.id.as_deref());
                 chat.desired_mode = config.mode.id().into();
@@ -127,6 +129,20 @@ impl App {
         }
     }
 
+    pub fn start_analysis(
+        &mut self,
+        profile: crate::analysis::Profile,
+        prompt: String,
+    ) -> Result<(), String> {
+        let (mut chat, transport) =
+            self.prepare_session(Backend::Analysis(profile), None, profile.label().into())?;
+        chat.pending = prompt;
+        self.park_chat();
+        self.activate_session(chat, transport);
+        self.goto_view(View::Sessions);
+        Ok(())
+    }
+
     pub fn remote_session(&mut self, remote: Remote) -> Result<(), String> {
         let title = remote.display();
         let (chat, transport) = self.prepare_session(Backend::Remote(remote), None, title)?;
@@ -163,7 +179,7 @@ impl App {
         self.start_child_with(String::new(), vec![]);
     }
 
-    pub fn start_child_with(&mut self, prompt: String, files: Vec<(String, String)>) {
+    pub fn start_child_with(&mut self, prompt: String, files: Vec<crate::attachments::Attachment>) {
         if !self.chatting || self.chat.id.is_none() {
             return;
         }
@@ -195,7 +211,11 @@ impl Chat {
         self.tab_id = old.tab_id;
         self.parent = old.parent;
         self.queue = std::mem::take(&mut old.queue);
+        self.queue_manager = old.queue_manager.take();
         if !old.pending.is_empty() {
+            if let Some(manager) = &mut self.queue_manager {
+                manager.prepend_pending();
+            }
             self.queue.push_front(FollowUp {
                 text: std::mem::take(&mut old.pending),
                 files: std::mem::take(&mut old.pending_attachments),
@@ -237,7 +257,9 @@ mod tests {
         assert!(chat.queue_paused);
         assert_eq!(chat.queue.len(), 2);
         assert_eq!(chat.queue[0].text, "first");
-        assert_eq!(chat.queue[0].files[0].1, "contents");
+        assert!(
+            matches!(&chat.queue[0].files[0].1, crate::attachments::Content::Text(text) if text == "contents")
+        );
         assert_eq!(chat.queue[1].text, "second");
     }
 

@@ -104,6 +104,7 @@ pub enum Backend {
     Cloud,
     Aicore,
     Remote(crate::workspaces::Remote),
+    Analysis(crate::analysis::Profile),
 }
 
 #[derive(Default)]
@@ -114,6 +115,7 @@ pub struct Chat {
     pub queue: std::collections::VecDeque<crate::sessions::FollowUp>,
     /// Unlike a turn's stop flag, this survives unrelated text and voice prompts.
     pub queue_paused: bool,
+    pub queue_manager: Option<crate::sessions::QueueManager>,
     pub servers: Vec<Value>,
     pub id: Option<String>,
     pub title: String,
@@ -127,8 +129,9 @@ pub struct Chat {
     pub permissions: Vec<Value>,
     pub waiting: bool,
     pub connected: bool,
+    pub supports_images: bool,
     pub pending: String,
-    pub pending_attachments: Vec<(String, String)>,
+    pub pending_attachments: Vec<crate::attachments::Attachment>,
     pub desired_mode: String,
     pub desired_model: String,
     pub desired_thought: String,
@@ -247,15 +250,16 @@ impl Chat {
         }
     }
 
-    pub fn prompt(&mut self, prompt: String, attachments: &[(String, String)]) -> Value {
-        let mut full_prompt = prompt.clone();
-        if !attachments.is_empty() {
-            for (name, content) in attachments {
-                full_prompt.push_str(&format!(
-                    "\n\n<attached_file name=\"{name}\">\n{content}\n</attached_file>"
-                ));
-            }
-        }
+    pub fn prompt(
+        &mut self,
+        prompt: String,
+        attachments: &[crate::attachments::Attachment],
+    ) -> Value {
+        let query = match self.backend {
+            Backend::Analysis(profile) if self.items.is_empty() => profile.prompt(&prompt),
+            _ => prompt.clone(),
+        };
+        let blocks = crate::attachments::prompt_blocks(query, attachments);
         self.items.push(ChatItem::User(if attachments.is_empty() {
             prompt
         } else {
@@ -272,7 +276,7 @@ impl Chat {
             "method": "session/prompt",
             "params": {
                 "sessionId": self.id,
-                "prompt": [{ "type": "text", "text": full_prompt }]
+                "prompt": blocks
             }
         })
     }
@@ -304,7 +308,7 @@ impl Chat {
         let cwd_val = match &self.backend {
             Backend::Cloud => json!("/"),
             Backend::Remote(remote) => json!(remote.cwd),
-            Backend::Local | Backend::Aicore => json!(folder),
+            Backend::Local | Backend::Aicore | Backend::Analysis(_) => json!(folder),
         };
         let mut params = json!({
             "cwd": cwd_val,
@@ -339,7 +343,12 @@ impl Chat {
         self.reconnecting = None;
 
         let mut replies = self.initial_settings();
-        if !self.pending.is_empty() {
+        if !self.supports_images && crate::attachments::has_image(&self.pending_attachments) {
+            self.waiting = false;
+            self.items.push(ChatItem::Notice(
+                "This agent cannot accept images. Remove them or choose a different agent.".into(),
+            ));
+        } else if !self.pending.is_empty() {
             let prompt = std::mem::take(&mut self.pending);
             let atts = std::mem::take(&mut self.pending_attachments);
             replies.push(self.prompt(prompt, &atts));
@@ -436,7 +445,11 @@ impl Chat {
             return Ok(vec![]);
         };
         match rid {
-            1 => return Ok(vec![self.session_request(folder)]),
+            1 => {
+                self.supports_images =
+                    msg["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
+                return Ok(vec![self.session_request(folder)]);
+            }
             2 => return self.session_ready(&msg["result"]),
             id if Some(id) == self.active_prompt_id || id == 3 => {
                 self.waiting = false;
@@ -586,6 +599,7 @@ impl Chat {
     /// Who the user is talking to, for labels.
     pub fn agent_name(&self) -> &'static str {
         match self.backend {
+            Backend::Analysis(profile) => profile.label(),
             Backend::Aicore => "aicore",
             Backend::Cloud => "Devin Cloud",
             Backend::Local | Backend::Remote(_) => "Devin",

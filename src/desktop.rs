@@ -116,6 +116,7 @@ pub struct Desktop {
     pub browser: browser::Browser,
     pub automations: automations::Automations,
     pub palette: bool,
+    pub analysis: Option<analysis::Request>,
     pub query: String,
     cursor: usize,
     filter: String,
@@ -143,6 +144,7 @@ enum Action {
     Tab(usize),
     Child,
     Export,
+    Analysis(analysis::Profile),
     Hosted(&'static str),
     Theme(theme::ThemeId),
 }
@@ -292,6 +294,7 @@ impl App {
                 for (key, label) in [
                     ("Ctrl+J or Ctrl+`", "Toggle terminal"),
                     ("Ctrl+K", "Command palette"),
+                    ("Ctrl+L", "Quote chat or code selection"),
                     ("Ctrl+N", "New session"),
                     ("Ctrl+B", "Toggle sidebar"),
                     ("Ctrl+E", "Switch Agents / IDE view"),
@@ -472,6 +475,8 @@ impl App {
             self.workspace_dialog(ctx);
         } else if self.desktop.inbox {
             self.session_inbox(ctx);
+        } else if self.desktop.analysis.is_some() {
+            self.analysis_dialog(ctx);
         } else if self.desktop.palette {
             self.command_palette(ctx);
         }
@@ -500,6 +505,14 @@ impl App {
             (
                 "Create or manage local bots",
                 Action::Settings(SettingsTab::Bots),
+            ),
+            (
+                "Quick Review · local changes",
+                Action::Analysis(analysis::Profile::Review),
+            ),
+            (
+                "Codemaps · trace local code",
+                Action::Analysis(analysis::Profile::Codemap),
             ),
             ("Review pull requests", Action::Panel(SidePanel::Review)),
             ("Inbox", Action::Inbox),
@@ -617,6 +630,16 @@ impl App {
             Some(Action::Tab(i)) => self.activate_tab(i),
             Some(Action::Child) => self.start_child(),
             Some(Action::Export) => self.export_chat(),
+            Some(Action::Analysis(profile)) => {
+                if self.auth.is_ready() {
+                    self.desktop.analysis = Some(analysis::Request {
+                        profile,
+                        subject: String::new(),
+                    });
+                } else {
+                    self.notice = "Sign in to Devin to use local analysis.".into();
+                }
+            }
             Some(Action::Hosted("")) => self.browse(""),
             Some(Action::Hosted(path)) => self.browse(&format!("{DEVIN_WEB}{path}")),
             Some(Action::Theme(id)) => self.set_theme(id),

@@ -1,5 +1,7 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
 mod connection;
+mod queue;
+pub use queue::QueueManager;
 
 use super::*;
 use agent::{Backend, Chat, ChatItem, Transport};
@@ -7,7 +9,7 @@ use std::path::Path;
 
 pub struct FollowUp {
     pub text: String,
-    pub files: Vec<(String, String)>,
+    pub files: Vec<crate::attachments::Attachment>,
 }
 
 pub struct Tab {
@@ -17,7 +19,7 @@ pub struct Tab {
     folder: PathBuf,
     pub selected: Option<Selection>,
     draft: String,
-    attachments: Vec<(String, String)>,
+    attachments: Vec<crate::attachments::Attachment>,
 }
 
 impl Tab {
@@ -50,15 +52,33 @@ impl Chat {
         self.queue_paused = !self.queue.is_empty();
     }
 
-    fn remove_next(&mut self) {
-        self.queue.pop_front();
-        if self.queue.is_empty() {
-            self.queue_paused = false;
+    fn restore_unsupported_draft(
+        &mut self,
+        draft: &mut String,
+        files: &mut Vec<crate::attachments::Attachment>,
+    ) {
+        if self.connected
+            && !self.supports_images
+            && crate::attachments::has_image(&self.pending_attachments)
+        {
+            if !draft.is_empty() {
+                self.pending.push_str("\n\n");
+            }
+            draft.insert_str(0, &std::mem::take(&mut self.pending));
+            files.append(&mut self.pending_attachments);
         }
     }
 
     fn can_send_next(&self) -> bool {
-        self.connected && !self.waiting && self.permissions.is_empty()
+        self.connected
+            && !self.waiting
+            && self.permissions.is_empty()
+            && self.queue_manager.is_none()
+            && (self.supports_images
+                || self
+                    .queue
+                    .front()
+                    .is_none_or(|item| !crate::attachments::has_image(&item.files)))
     }
 
     fn send_next(&mut self, transport: &Transport) -> bool {
@@ -73,7 +93,7 @@ impl Chat {
         true
     }
 
-    pub fn has_unsent(&self, draft: &str, attachments: &[(String, String)]) -> bool {
+    pub fn has_unsent(&self, draft: &str, attachments: &[crate::attachments::Attachment]) -> bool {
         !draft.is_empty()
             || !attachments.is_empty()
             || !self.queue.is_empty()
@@ -98,7 +118,7 @@ impl Chat {
     fn selection(&self) -> Option<Selection> {
         let id = self.id.clone()?;
         match self.backend {
-            Backend::Local => Some(Selection::Remote(id)),
+            Backend::Local | Backend::Analysis(_) => Some(Selection::Remote(id)),
             Backend::Cloud => Some(Selection::Cloud(id)),
             Backend::Aicore => Some(Selection::Aicore(id)),
             Backend::Remote(_) => None,
@@ -166,6 +186,8 @@ impl App {
     pub fn poll_tabs(&mut self) {
         let mut updates = Vec::new();
         let changes = self.chat.receive(&mut self.transport, &self.folder);
+        self.chat
+            .restore_unsupported_draft(&mut self.draft, &mut self.attachments);
         if matches!(self.chat.backend, Backend::Local | Backend::Remote(_))
             && !self.chat.commands.is_empty()
             && self.hub.commands.is_empty()
@@ -207,6 +229,8 @@ impl App {
         updates.push((&self.chat, &mut self.selected, changes, visible));
         for tab in &mut self.background {
             let changes = tab.chat.receive(&mut tab.transport, &tab.folder);
+            tab.chat
+                .restore_unsupported_draft(&mut tab.draft, &mut tab.attachments);
             updates.push((&tab.chat, &mut tab.selected, changes, false));
         }
         let mut drafts = None;
@@ -230,7 +254,7 @@ impl App {
                 match chat.backend {
                     Backend::Cloud => refresh_cloud = true,
                     Backend::Aicore => refresh_core = true,
-                    Backend::Local => refresh_local = true,
+                    Backend::Local | Backend::Analysis(_) => refresh_local = true,
                     Backend::Remote(_) => {}
                 }
                 refresh_files |= changes.finished
@@ -479,7 +503,7 @@ impl App {
         if let (Some(i), Some(body)) = (share, reply) {
             self.background[i]
                 .attachments
-                .push(("session-reply.md".into(), body.to_owned()));
+                .push(("session-reply.md".into(), body.into()));
             self.activate_tab(i);
         } else if let Some(i) = activate {
             self.activate_tab(i);
@@ -532,29 +556,6 @@ impl App {
         }
     }
 
-    pub fn queue_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let Some(front) = self.chat.queue.front() else {
-                return;
-            };
-            let status = if self.chat.queue_paused {
-                "paused"
-            } else {
-                "queued"
-            };
-            ui.label(format!("{} {status}", self.chat.queue.len()));
-            let remove = ui.small_button("Remove").clicked();
-            let send = self.chat.can_send_next() && ui.small_button("Send next").clicked();
-            ui.add(Label::new(short(&front.text, 28)).truncate())
-                .on_hover_text(&front.text);
-            if remove {
-                self.chat.remove_next();
-            } else if send && let Some(t) = &self.transport {
-                self.chat.send_next(t);
-            }
-        });
-    }
-
     pub fn return_to_parent(&mut self, include_reply: bool) {
         let Some(parent) = self.chat.parent else {
             return;
@@ -568,7 +569,8 @@ impl App {
         if self.chat.tab_id == parent
             && let Some(body) = reply
         {
-            self.attachments.push(("child-reply.md".into(), body));
+            self.attachments
+                .push(("child-reply.md".into(), body.into()));
         }
     }
 
@@ -600,6 +602,53 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unsupported_images_return_to_the_draft_and_cannot_leave_the_queue() {
+        let mut chat = Chat::draft("Local".into());
+        let folder = Path::new(".");
+        let ctx = Context::default();
+        let image = crate::attachments::Content::Image {
+            mime: "image/png",
+            data: "test".into(),
+            preview: ctx.load_texture(
+                "test",
+                ColorImage::filled([1, 1], Color32::RED),
+                TextureOptions::LINEAR,
+            ),
+        };
+        chat.pending = "see screenshot".into();
+        chat.pending_attachments.push(("capture".into(), image));
+        chat.handle(
+            json!({"id":1,"result":{"agentCapabilities":{"promptCapabilities":{"image":false}}}}),
+            folder,
+        )
+        .unwrap();
+        let replies = chat
+            .handle(json!({"id":2,"result":{"sessionId":"test"}}), folder)
+            .unwrap();
+        assert!(replies.is_empty() && !chat.waiting);
+        let mut draft = "another note".to_owned();
+        let mut files = vec![];
+        chat.restore_unsupported_draft(&mut draft, &mut files);
+        assert_eq!(draft, "see screenshot\n\nanother note");
+        assert_eq!(files.len(), 1);
+        chat.queue.push_back(FollowUp { text: draft, files });
+        let (transport, _, outgoing) = Transport::simulated();
+        assert!(!chat.send_next(&transport));
+        assert!(outgoing.try_recv().is_err());
+        chat.handle(
+            json!({"id":1,"result":{"agentCapabilities":{"promptCapabilities":{"image":true}}}}),
+            folder,
+        )
+        .unwrap();
+        chat.handle(json!({"id":2,"result":{}}), folder).unwrap();
+        assert!(chat.send_next(&transport));
+        assert_eq!(
+            outgoing.try_recv().unwrap()["params"]["prompt"][1]["type"],
+            "image"
+        );
+    }
 
     #[test]
     fn queue_is_per_tab_and_waits_for_success() {
@@ -652,7 +701,7 @@ mod tests {
         assert!(outgoing.try_recv().is_err());
         assert_eq!(chat.queue.front().unwrap().text, "third");
         assert!(chat.queue_paused);
-        chat.remove_next();
+        chat.remove_queued(0);
         assert!(!chat.queue_paused);
     }
 

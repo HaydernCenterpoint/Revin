@@ -982,7 +982,7 @@ impl App {
             return;
         };
         self.attachments.retain(|(n, _)| n != &label);
-        self.attachments.push((label, body));
+        self.attachments.push((label, body.into()));
     }
 
     fn send_ide_prompt(&mut self, prompt: String, ic: &IdeContext) {
@@ -990,7 +990,11 @@ impl App {
         if !ic.file.is_empty() {
             self.attach_ide_context(ic);
         }
-        if self.chatting && self.transport.is_some() && !self.chat.waiting {
+        if self.chatting
+            && self.transport.is_some()
+            && !self.chat.waiting
+            && (self.chat.supports_images || !crate::attachments::has_image(&self.attachments))
+        {
             let atts = std::mem::take(&mut self.attachments);
             let req = self.chat.prompt(prompt, &atts);
             if let Some(t) = &self.transport {
