@@ -72,8 +72,7 @@ fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
 /// (nx, ny) and animation time `t` in seconds.
 pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
     let (center, main_w, accent_off, accent_w, pulse) = match id {
-        ThemeId::DesktopLight | ThemeId::DesktopDark => return (0., 0.),
-        ThemeId::Tide => {
+        ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::Tide => {
             // Rolling Cognition ocean tide swell.
             let c = 0.54 - 0.17 * (nx * 3.55 - 0.15 - t * 0.44).sin()
                 + 0.13 * (nx - 0.45)
@@ -654,6 +653,8 @@ mod tests {
         let ember = theme_wave(ThemeId::Ember, 0.25, 0.60, 0.0);
         let moss = theme_wave(ThemeId::Moss, 0.25, 0.60, 0.0);
         assert_ne!(ember, moss);
+        assert!(theme_wave(ThemeId::DesktopLight, 0.45, 0.50, 0.0).0 > 0.);
+        assert!(theme_wave(ThemeId::DesktopDark, 0.45, 0.50, 0.0).0 > 0.);
     }
 
     #[test]

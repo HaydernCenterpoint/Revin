@@ -333,8 +333,9 @@ pub const PALETTES: [Palette; 13] = [
     },
 ];
 
+/// Keep one consistent UI layout across every theme palette.
 pub fn desktop() -> bool {
-    matches!(current_id(), ThemeId::DesktopLight | ThemeId::DesktopDark)
+    false
 }
 
 static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
@@ -644,6 +645,7 @@ mod tests {
             assert!(names.insert(id.palette().name));
         }
         assert_eq!(names.len(), PALETTES.len());
+        assert!(!desktop());
         let (base_tide, custom_tide) = rscode_theme_settings(ThemeId::Tide);
         assert_eq!(base_tide, "Default Light Modern");
         assert_eq!(custom_tide["focusBorder"], "#1F5BD8");
