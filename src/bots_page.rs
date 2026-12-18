@@ -167,7 +167,7 @@ pub struct BotsPageState {
     pub cached_bot_id: String,
     pub cached_messages: Vec<ChatItem>,
     pub last_saved_sig: (String, usize, usize),
-    pub width_cache: HashMap<(usize, usize, i32), f32>,
+    width_cache: HashMap<Id, f32>,
 }
 
 impl BotsPageState {
@@ -223,6 +223,29 @@ impl Default for BotsPageState {
 }
 
 impl BotsPageState {
+    fn bubble_width(&mut self, ui: &Ui, body: &str, max_width: f32) -> f32 {
+        // A replay can replace cached Markdown with different text of identical length.
+        let key = Id::unique((
+            body,
+            max_width.to_bits(),
+            ui.ctx().pixels_per_point().to_bits(),
+            theme::desktop(),
+        ));
+        *self.width_cache
+            .entry(key)
+            .or_insert_with(|| chat_markdown::bubble_width(ui, body, max_width))
+    }
+
+    fn load_cached_chat(&mut self, id: &str) {
+        self.width_cache.clear();
+        if self.cached_bot_id != id {
+            self.cached_bot_id = id.to_owned();
+            self.cached_messages = bot_cache_path(id)
+                .map(|p| cached_to_chat_items(&load_cached_bot_messages_from(&p)))
+                .unwrap_or_default();
+        }
+    }
+
     pub fn ensure_channel(&mut self) -> Sender<BotAsyncResult> {
         if self.tx.is_none() {
             let (tx, rx) = mpsc::channel();
@@ -344,10 +367,6 @@ impl BotsPageState {
                                 && bot.devin_id.is_empty()
                             {
                                 bot.devin_id = detail.devin_id.clone();
-                                if matches!(&self.active, Some(ActiveBot::Cloud(id)) if id == &bot_id) {
-                                    self.ready_session_to_open =
-                                        Some((bot_id.clone(), detail.devin_id.clone()));
-                                }
                             }
                             if matches!(&self.active, Some(ActiveBot::Cloud(id)) if id == &bot_id) {
                                 self.settings_name_buf = detail.name.clone();
@@ -468,64 +487,6 @@ fn bot_accent(bot: Option<&cloud::Bot>) -> Color32 {
         .unwrap_or_else(theme::primary)
 }
 
-pub fn parse_ordered_list_item(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim_start();
-    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
-    if digits == 0 || digits > 3 {
-        return None;
-    }
-    let rest = trimmed.get(digits..)?;
-    let body = rest.strip_prefix(". ")?;
-    Some((&trimmed[..digits + 1], body))
-}
-
-/// Measures the natural wrapped width of a markdown message so DM bubbles hug short text cleanly.
-pub fn measure_markdown_width(ui: &Ui, text: &str, max_width: f32) -> f32 {
-    let max_width = max_width.max(40.);
-    let mut best = 0.0_f32;
-    let mut in_code = false;
-    for line in text.lines() {
-        if line.starts_with("```") {
-            in_code = !in_code;
-            best = max_width;
-            continue;
-        }
-        if in_code {
-            best = max_width;
-            continue;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed.starts_with('|') && trimmed.matches('|').count() >= 2 {
-            return max_width;
-        }
-        let (indent, content) = if let Some((_, body)) = parse_ordered_list_item(line) {
-            (34., body)
-        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-            (26., &trimmed[2..])
-        } else if let Some(h) = line.strip_prefix("### ").or_else(|| line.strip_prefix("## ")).or_else(|| line.strip_prefix("# ")) {
-            (0., h)
-        } else {
-            (0., line)
-        };
-        let plain = strip_markdown_preview(content);
-        let mut job = text::LayoutJob::simple(
-            plain,
-            FontId::proportional(if theme::desktop() { 13.5 } else { 14. }),
-            theme::fg(),
-            (max_width - indent).max(20.),
-        );
-        job.wrap.max_width = (max_width - indent).max(20.);
-        let measured = ui.fonts_mut(|f| f.layout_job(job)).size().x + indent + 4.;
-        best = best.max(measured);
-        if best >= max_width {
-            return max_width;
-        }
-    }
-    best.clamp(14., max_width)
-}
 fn icon_button(ui: &mut Ui, r: Rect, icon: Icon, tip: &str, salt: &str) -> Response {
     let resp = hit(ui, r, salt).on_hover_text(tip);
     art::icon_resp(ui, r.center(), icon, 12.5, theme::fg2(), &resp);
@@ -618,26 +579,26 @@ impl App {
                 }
             }
         }
-        if self.bots_page.ensuring_session.is_some() {
-            return;
+        if self.bots_page.ensuring_session.is_none() {
+            self.finish_bot_start();
         }
+        // A detail or snapshot refresh can discover an existing session while
+        // the user is typing, including while another bot is starting.
+        if self.view == View::Bots
+            && self.selected.is_none()
+            && let Some(id) = &self.chat.draft_bot
+            && self.bots_page.ensuring_session.as_ref() != Some(id)
+            && let Some(bot) = self.active_cloud_bot()
+            && bot.id == *id
+            && !bot.devin_id.is_empty()
+        {
+            self.open_bot_session(bot);
+        }
+    }
+
+    fn finish_bot_start(&mut self) {
         let ready = self.bots_page.ready_session_to_open.take();
         let Some((bot_id, message, files)) = self.bots_page.pending_first_message.take() else {
-            if let Some((bot_id, devin_id)) = ready
-                && self.view == View::Bots
-                && self.active_cloud_bot_id() == Some(&bot_id)
-                && !self.chatting
-                && let Some(bot) = self.active_cloud_bot()
-            {
-                self.selected = Some(Selection::Cloud(devin_id.clone()));
-                self.connect_cloud_session_in_org(
-                    Some(bot.org_id.clone()),
-                    Some(devin_id),
-                    bot.name,
-                    String::new(),
-                    Vec::new(),
-                );
-            }
             return;
         };
         if self.view != View::Bots
@@ -712,13 +673,7 @@ impl App {
             return;
         };
         self.bots_page.active = Some(ActiveBot::Cloud(bot.id.clone()));
-        self.bots_page.width_cache.clear();
-        if self.bots_page.cached_bot_id != bot.id {
-            self.bots_page.cached_bot_id = bot.id.clone();
-            self.bots_page.cached_messages = bot_cache_path(&bot.id)
-                .map(|p| cached_to_chat_items(&load_cached_bot_messages_from(&p)))
-                .unwrap_or_default();
-        }
+        self.bots_page.load_cached_chat(id);
         self.bots_page.selected_memory_path.clear();
         self.bots_page.request_detail(&self.ctx.clone(), &bot);
         if !bot.avatar_url.is_empty() {
@@ -748,6 +703,10 @@ impl App {
             }
             return;
         }
+        self.open_bot_session(bot);
+    }
+
+    fn open_bot_session(&mut self, bot: cloud::Bot) {
         let sel = Selection::Cloud(bot.devin_id.clone());
         if !self.resume_tab_in(&sel, true) {
             self.selected = Some(sel);
@@ -759,21 +718,15 @@ impl App {
                 Vec::new(),
             );
         }
-        self.restore_bot_draft(id);
+        self.restore_bot_draft(&bot.id);
     }
 
     pub fn select_local_bot(&mut self, bot: LocalBot) {
         self.bots_page.narrow_picker = false;
         let id = bot.id.clone();
-        self.bots_page.width_cache.clear();
-        if self.bots_page.cached_bot_id != bot.id {
-            self.bots_page.cached_bot_id = bot.id.clone();
-            self.bots_page.cached_messages = bot_cache_path(&bot.id)
-                .map(|p| cached_to_chat_items(&load_cached_bot_messages_from(&p)))
-                .unwrap_or_default();
-        }
         self.open_bot_in_view(bot, true);
         if self.selected == Some(Selection::Aicore(id.clone())) {
+            self.bots_page.load_cached_chat(&id);
             self.bots_page.active = Some(ActiveBot::Local(id));
         }
     }
@@ -1236,8 +1189,10 @@ impl App {
             let bar = rect(pos2(area.center().x - composer_w * 0.5, transcript_bottom), composer_w, 30.);
             self.queue_bar(&mut child(ui, bar, "bot_queue"));
         }
+        let compact_header = top.width() < 340.;
+        let header_bottom = area.top() + 86.;
         let transcript_r = Rect::from_min_max(
-            pos2(area.left(), area.top() + 8.),
+            pos2(area.left(), header_bottom),
             pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
         );
         let col_w = transcript_r.width().min(700.);
@@ -1267,12 +1222,13 @@ impl App {
             self.bots_page.width_cache.clear();
         }
         ScrollArea::vertical()
+            .id_salt(("bot_messages", self.chat.tab_id, active_id))
             .auto_shrink([false, false])
             .stick_to_bottom(self.bots_page.scroll_to_bottom)
             .show(&mut transcript_ui, |ui| {
                 ui.set_width(col_w);
                 ui.set_max_width(col_w);
-                ui.add_space(82.);
+                ui.add_space(8.);
 
                 if display_items.is_empty() {
                     ui.vertical_centered(|ui| {
@@ -1299,12 +1255,7 @@ impl App {
                                 ui.add_space(8.);
                             }
                             let max_w = (col_w * 0.66).max(120.);
-                            let key = (index, body.len(), max_w.round() as i32);
-                            let content_w = *self
-                                .bots_page
-                                .width_cache
-                                .entry(key)
-                                .or_insert_with(|| measure_markdown_width(ui, &body, max_w));
+                            let content_w = self.bots_page.bubble_width(ui, &body, max_w);
                             let outer_w = content_w + 28.;
                             ui.horizontal_top(|ui| {
                                 let lead = (col_w - outer_w - 10.).max(0.);
@@ -1334,12 +1285,7 @@ impl App {
                             let show_name = last_speaker != Some(2);
                             let row_left = ui.cursor().left();
                             let max_w = (col_w - 48.).min(col_w * 0.72).max(160.);
-                            let key = (index, body.len(), max_w.round() as i32);
-                            let content_w = *self
-                                .bots_page
-                                .width_cache
-                                .entry(key)
-                                .or_insert_with(|| measure_markdown_width(ui, &body, max_w));
+                            let content_w = self.bots_page.bubble_width(ui, &body, max_w);
                             let mut bubble_rect = Rect::NOTHING;
                             ui.horizontal_top(|ui| {
                                 ui.add_space(34.);
@@ -1482,10 +1428,15 @@ impl App {
         // Floating top-center bot avatar badge with subtle fade scrim over scrolled messages.
         paint_top_fade(
             ui.painter(),
-            rect(pos2(area.left(), area.top()), area.width(), 78.),
+            rect(pos2(area.left(), header_bottom), area.width(), 8.),
             theme::bg(),
         );
-        let header_cx = col_r.center().x;
+        // Leave the four right-hand buttons clear when the bot list is open.
+        let header_cx = if compact_header {
+            (top.left() + 40. + top.right() - 136.) * 0.5
+        } else {
+            col_r.center().x
+        };
         let av_center = pos2(header_cx, area.top() + 34.);
         paint_avatar(ui, avatar_state.as_ref(), av_center, 22., &bot_name, accent);
         let name_w = (text_width(ui, &bot_name, semi(11.5)) + 16.).clamp(40., 180.);
@@ -1497,12 +1448,14 @@ impl App {
             Stroke::new(1., theme::border_subtle()),
             StrokeKind::Inside,
         );
-        ui.painter().text(
+        paint_label(
+            ui,
             name_pill.center(),
-            Align2::CENTER_CENTER,
-            short(&bot_name, 22),
+            &bot_name,
             semi(11.5),
             theme::fg(),
+            name_w - 12.,
+            Align2::CENTER_CENTER,
         );
         if use_cache && self.chatting {
             ui.painter().text(
@@ -1516,8 +1469,11 @@ impl App {
 
         let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
         let lh_label = "Local Hands";
-        let lh_w = (text_width(ui, lh_label, FontId::proportional(12.5)) + 36.)
-            .min((top.width() - 156.).max(52.));
+        let lh_w = if compact_header {
+            26.
+        } else {
+            text_width(ui, lh_label, FontId::proportional(12.5)) + 36.
+        };
         let lh = rect(pos2(top.left() + 12., top.center().y - 13.), lh_w, 26.);
         let lhr = hit(ui, lh, "bot_local_hands")
             .on_hover_text(format!("Local Hands · {}", folder_name));
@@ -1532,14 +1488,16 @@ impl App {
             theme::sub(),
             &lhr,
         );
-        centered_label(
-            ui,
-            pos2(lh.left() + 26., lh.center().y),
-            lh_label,
-            FontId::proportional(12.5),
-            theme::fg2(),
-            lh.width() - 30.,
-        );
+        if !compact_header {
+            centered_label(
+                ui,
+                pos2(lh.left() + 26., lh.center().y),
+                lh_label,
+                FontId::proportional(12.5),
+                theme::fg2(),
+                lh.width() - 30.,
+            );
+        }
         if lhr.clicked() {
             self.bots_page.local_hands_open = !self.bots_page.local_hands_open;
         }
@@ -1806,8 +1764,8 @@ impl App {
 
         if self.chat.is_aicore() {
             let slot = Rect::from_min_max(
-                pos2(attach_r.right() + 6., controls_y - 13.),
-                pos2(x + 8., controls_y + 13.),
+                pos2((slash_r.right() + 6.).min(x), controls_y - 13.),
+                pos2(x, controls_y + 13.),
             );
             self.session_mode_picker(ui, comp, Some(slot));
             return;
@@ -1818,8 +1776,8 @@ impl App {
             .and_then(|d| d.modes.clone())
             .unwrap_or_default();
         let current_mode = &modes.default_devin_mode;
-        let mode_label = format!("Normal / {}", cloud::format_devin_mode(current_mode));
-        let mw = (text_width(ui, &mode_label, FontId::proportional(12.)) + 18.).min((x - slash_r.right() - 12.).max(64.));
+        let mode_label = cloud::format_devin_mode(current_mode);
+        let mw = (text_width(ui, &mode_label, FontId::proportional(12.)) + 18.).min((x - slash_r.right() - 6.).max(0.));
         let mode_r = Rect::from_center_size(pos2(x - mw * 0.5, controls_y), vec2(mw, 26.));
         let mode_resp = hit(ui, mode_r, "bot_mode");
         if mode_resp.hovered() {
@@ -1831,7 +1789,7 @@ impl App {
             &mode_label,
             FontId::proportional(12.),
             theme::fg2(),
-            (mw - 14.).max(0.),
+            mw - 14.,
         );
         let mut next_mode: Option<String> = None;
         motion::menu(&mode_resp, 180., |ui| {
@@ -2305,25 +2263,25 @@ mod tests {
     }
 
     #[test]
-    fn ordered_list_items_parse_number_and_body() {
-        assert_eq!(
-            parse_ordered_list_item("1. **Power of the Item** by Yoshiaki"),
-            Some(("1.", "**Power of the Item** by Yoshiaki"))
-        );
-        assert_eq!(
-            parse_ordered_list_item("  12. Next item"),
-            Some(("12.", "Next item"))
-        );
-        assert_eq!(parse_ordered_list_item("Plain text"), None);
-        assert_eq!(parse_ordered_list_item("1.NoSpace"), None);
+    fn ordered_list_bubbles_keep_numbers_and_inline_styles() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            chat_markdown::show(ui, "12. *Next* item", Color32::BLACK);
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert_eq!(labels, ["12.", "Next item"]);
     }
 
     #[test]
     fn short_dm_bubbles_measure_compact_instead_of_full_width() {
         let ctx = Context::default();
         let mut output = ctx.run_ui(RawInput::default(), |ui| {
-            let short_w = measure_markdown_width(ui, "hi", 460.);
-            let long_w = measure_markdown_width(
+            let short_w = chat_markdown::bubble_width(ui, "hi", 460.);
+            let long_w = chat_markdown::bubble_width(
                 ui,
                 "can you find some songs that have the exact same heroic fantasy orchestral vibe from that soundtrack across multiple lines",
                 460.,

@@ -17,10 +17,44 @@ impl cache::ComputerMut<&str, Option<Arc<Node>>> for Parser {
     }
 }
 
-pub(super) fn show(ui: &mut Ui, body: &str, color: Color32) {
+fn document(ui: &Ui, body: &str) -> Option<Arc<Node>> {
     // Keep only recently drawn messages. Streaming text gets a new key on each change.
     type Documents = cache::FrameCache<Option<Arc<Node>>, Parser>;
-    let doc = ui.memory_mut(|m| m.caches.cache::<Documents>().get(body).clone());
+    ui.memory_mut(|m| m.caches.cache::<Documents>().get(body).clone())
+}
+
+fn body_style(color: Color32) -> TextFormat {
+    TextFormat {
+        font_id: FontId::proportional(if theme::desktop() { 13. } else { 14. }),
+        color,
+        line_height: Some(20.),
+        ..Default::default()
+    }
+}
+
+// Size short bot messages to their formatted text. Full blocks (tables, lists,
+// code) need the available bubble width for their own column and margin layout.
+pub(super) fn bubble_width(ui: &Ui, body: &str, max_width: f32) -> f32 {
+    let doc = document(ui, body);
+    let Some(Node::Root(root)) = doc.as_deref() else {
+        return max_width;
+    };
+    let mut width = 14_f32;
+    for node in &root.children {
+        if !matches!(node, Node::Paragraph(_)) {
+            return max_width;
+        }
+        let mut paragraph = Paragraph::default();
+        paragraph.append(node, body_style(theme::fg()));
+        paragraph.job.wrap.max_width = max_width;
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(paragraph.job));
+        width = width.max(galley.size().x + 4.);
+    }
+    width.min(max_width)
+}
+
+pub(super) fn show(ui: &mut Ui, body: &str, color: Color32) {
+    let doc = document(ui, body);
     let Some(Node::Root(root)) = doc.as_deref() else {
         ui.add(
             Label::new(RichText::new(body).color(color))
@@ -29,16 +63,9 @@ pub(super) fn show(ui: &mut Ui, body: &str, color: Color32) {
         );
         return;
     };
-    let font = FontId::proportional(if theme::desktop() { 13. } else { 14. });
-    let style = TextFormat {
-        font_id: font,
-        color,
-        line_height: Some(20.),
-        ..Default::default()
-    };
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 3.;
-        blocks(ui, &root.children, &style);
+        blocks(ui, &root.children, &body_style(color));
     });
 }
 

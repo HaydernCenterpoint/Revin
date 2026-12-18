@@ -64,22 +64,28 @@ impl App {
     }
 
     pub fn rail(&mut self, ui: &mut Ui, r: Rect) {
-        if r.height() < 370. {
+        self.unified_sidebar(ui, r, 0.);
+    }
+
+    /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
+    pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
+        // Keep the seven navigation rows clear of the footer at high zoom.
+        const MIN_HEIGHT: f32 = 374.;
+        if r.height() < MIN_HEIGHT {
             let mut rail = child(ui, r, "short_rail");
             ScrollArea::vertical()
                 .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut rail, |ui| {
                     let (content, _) =
-                        ui.allocate_exact_size(vec2(r.width(), 370.), Sense::hover());
-                    self.unified_sidebar(ui, content, 0.);
+                        ui.allocate_exact_size(vec2(r.width(), MIN_HEIGHT), Sense::hover());
+                    self.sidebar_content(ui, content, expand_t);
                 });
         } else {
-            self.unified_sidebar(ui, r, 0.);
+            self.sidebar_content(ui, r, expand_t);
         }
     }
 
-    /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
-    pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
+    fn sidebar_content(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
         let expand_t = expand_t.clamp(0., 1.);
         ui.painter().rect_filled(r, 0, theme::chrome());
         ui.painter().line_segment(
