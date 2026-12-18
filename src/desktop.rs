@@ -188,7 +188,7 @@ impl App {
         let mut picked_theme = None;
         section(ui, "Theme", |ui| {
             ui.label(
-                RichText::new("Pick a color palette for Devin Rust, the halftone wallpaper, and the embedded RSCode IDE.")
+                RichText::new("Pick a color palette for Devin Rust, the halftone wallpaper, and the embedded Devin IDE.")
                     .size(12.5)
                     .color(theme::sub()),
             );
@@ -534,7 +534,7 @@ impl App {
             ),
             ("Toggle sidebar", Action::Sidebar),
             ("Toggle terminal", Action::Terminal),
-            ("IDE view (RSCode + Devin AI)", Action::View(View::Editor)),
+            ("IDE view (Devin)", Action::View(View::Editor)),
             ("Split editor", Action::View(View::Split)),
             ("Bots", Action::View(View::Bots)),
             (

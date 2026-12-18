@@ -269,7 +269,7 @@ impl Host {
             .env("DEVIN_RUST_BRIDGE_TOKEN", bridge_token);
         let child = cmd
             .spawn()
-            .map_err(|e| format!("Failed to start RSCode: {e}"))?;
+            .map_err(|e| format!("Failed to start Devin IDE: {e}"))?;
         let job = create_kill_job();
         if job != 0 {
             unsafe {

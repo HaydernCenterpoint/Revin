@@ -972,7 +972,7 @@ impl App {
             for (view, label) in [
                 (View::Board, "Sessions"),
                 (View::Sessions, "Agents view"),
-                (View::Editor, "IDE view (RSCode)"),
+                (View::Editor, "IDE view (Devin)"),
                 (View::Split, "Split view"),
                 (View::Browser, "Browser"),
                 (View::Bots, "Bots"),

@@ -40,6 +40,7 @@ pub struct BotsPageState {
     pub sessions_active_expanded: bool,
     pub sessions_done_expanded: bool,
     pub show_archived: bool,
+    pub show_activity: bool,
     pub details: HashMap<String, cloud::BotDetail>,
     pub detail_errors: HashMap<String, String>,
     pub loading_detail: HashSet<String>,
@@ -86,6 +87,7 @@ impl Default for BotsPageState {
             sessions_active_expanded: true,
             sessions_done_expanded: false,
             show_archived: false,
+            show_activity: false,
             details: HashMap::new(),
             detail_errors: HashMap::new(),
             loading_detail: HashSet::new(),
@@ -550,6 +552,77 @@ fn render_inline_runs(ui: &mut Ui, line: &str, color: Color32) {
     });
 }
 
+pub fn parse_ordered_list_item(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim_start();
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    let rest = trimmed.get(digits..)?;
+    let body = rest.strip_prefix(". ")?;
+    Some((&trimmed[..digits + 1], body))
+}
+
+fn inline_layout_job(line: &str, color: Color32, max_width: f32) -> text::LayoutJob {
+    let mut job = text::LayoutJob::default();
+    job.wrap.max_width = max_width.max(1.);
+    for seg in parse_inline_segments(line) {
+        let format = TextFormat {
+            font_id: if seg.code {
+                FontId::monospace(12.5)
+            } else if seg.bold {
+                semi(13.5)
+            } else {
+                FontId::proportional(13.5)
+            },
+            color: if seg.url.is_some() { link_color() } else { color },
+            background: if seg.code { theme::surface_alt() } else { Color32::TRANSPARENT },
+            italics: seg.italic,
+            ..Default::default()
+        };
+        job.append(&seg.text, 0., format);
+    }
+    job
+}
+
+/// Measures the natural wrapped width of a markdown message so DM bubbles hug short text cleanly.
+pub fn measure_markdown_width(ui: &Ui, text: &str, max_width: f32) -> f32 {
+    let max_width = max_width.max(40.);
+    let mut best = 0.0_f32;
+    let mut in_code = false;
+    for line in text.lines() {
+        if line.starts_with("```") {
+            in_code = !in_code;
+            best = max_width;
+            continue;
+        }
+        if in_code {
+            best = max_width;
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (indent, content) = if let Some((_, body)) = parse_ordered_list_item(line) {
+            (34., body)
+        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+            (26., &trimmed[2..])
+        } else if let Some(h) = line.strip_prefix("### ").or_else(|| line.strip_prefix("## ")).or_else(|| line.strip_prefix("# ")) {
+            (0., h)
+        } else {
+            (0., line)
+        };
+        let job = inline_layout_job(content, theme::fg(), (max_width - indent).max(20.));
+        let measured = ui.fonts_mut(|f| f.layout_job(job)).size().x + indent + 4.;
+        best = best.max(measured);
+        if best >= max_width {
+            return max_width;
+        }
+    }
+    best.clamp(14., max_width)
+}
+
 pub fn render_bubble_markdown(ui: &mut Ui, text: &str, color: Color32) {
     let mut in_code = false;
     let mut code_lang = String::new();
@@ -589,19 +662,35 @@ pub fn render_bubble_markdown(ui: &mut Ui, text: &str, color: Color32) {
             continue;
         }
         if line.trim().is_empty() {
-            ui.add_space(5.);
+            ui.add_space(6.);
         } else if let Some(head) = line.strip_prefix("### ") {
             ui.label(RichText::new(head).font(semi(14.)).color(color));
         } else if let Some(head) = line.strip_prefix("## ") {
             ui.label(RichText::new(head).font(semi(14.5)).color(color));
         } else if let Some(head) = line.strip_prefix("# ") {
             ui.label(RichText::new(head).font(semi(15.)).color(color));
+        } else if let Some((num, body)) = parse_ordered_list_item(line) {
+            ui.horizontal_top(|ui| {
+                ui.add_space(10.);
+                ui.add_sized(
+                    vec2(18., 17.),
+                    Label::new(RichText::new(num).size(13.5).color(color)),
+                );
+                ui.vertical(|ui| {
+                    render_inline_runs(ui, body, color);
+                });
+            });
+            ui.add_space(3.);
         } else if line.trim_start().starts_with("- ") || line.trim_start().starts_with("* ") {
             let body = line.trim_start()[2..].to_string();
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
+                ui.add_space(10.);
                 ui.label(RichText::new("•").color(theme::sub()));
-                render_inline_runs(ui, &body, color);
+                ui.vertical(|ui| {
+                    render_inline_runs(ui, &body, color);
+                });
             });
+            ui.add_space(3.);
         } else {
             render_inline_runs(ui, line, color);
         }
@@ -624,25 +713,13 @@ fn paint_monogram(ui: &Ui, center: Pos2, radius: f32, name: &str, color: Color32
 fn paint_avatar(ui: &Ui, state: Option<&AvatarState>, center: Pos2, radius: f32, name: &str, accent: Color32) {
     let r = Rect::from_center_size(center, vec2(radius * 2., radius * 2.));
     if let Some(AvatarState::Ready(texture)) = state {
-        let _ = r;
-        let segments = 28usize;
-        let mut mesh = Mesh::default();
-        mesh.texture_id = texture.id();
-        mesh.vertices.push(epaint::Vertex { pos: center, uv: pos2(0.5, 0.5), color: Color32::WHITE });
-        for i in 0..=segments {
-            let angle = i as f32 / segments as f32 * std::f32::consts::TAU;
-            let (sin, cos) = angle.sin_cos();
-            mesh.vertices.push(epaint::Vertex {
-                pos: center + vec2(cos * radius, sin * radius),
-                uv: pos2(0.5 + cos * 0.5, 0.5 + sin * 0.5),
-                color: Color32::WHITE,
-            });
-        }
-        for i in 1..=segments {
-            mesh.indices.extend_from_slice(&[0, i as u32, (i + 1) as u32]);
-        }
-        ui.painter().add(Shape::mesh(mesh));
-        ui.painter().circle_stroke(center, radius, Stroke::new(1., theme::border_subtle()));
+        // Render transparent bot avatars unclipped so custom silhouettes (e.g. diamonds) keep their shape.
+        ui.painter().image(
+            texture.id(),
+            r,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color32::WHITE,
+        );
     } else {
         paint_monogram(ui, center, radius, name, accent);
     }
@@ -1169,47 +1246,290 @@ impl App {
             self.bots_page.request_avatar(&self.ctx.clone(), &avatar_url);
         }
 
-        let top = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 42.));
-        ui.painter().rect_filled(top, 0, theme::chrome());
-        ui.painter().line_segment([top.left_bottom(), top.right_bottom()], Stroke::new(1., theme::border_subtle()));
-        let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
-        let lh_label = format!("Local Hands · {}", short(&folder_name, 16));
-        let lh_w = (text_width(ui, &lh_label, FontId::proportional(11.5)) + 52.)
-            .clamp(124., 260.)
-            .min((top.width() - 156.).max(52.));
-        let lh = rect(pos2(top.left() + 14., top.center().y - 14.), lh_w, 28.);
-        let lhr = hit(ui, lh, "bot_local_hands").on_hover_text("Local Hands workspace");
-        ui.painter().rect_filled(lh, 14, theme::surface());
+        let top = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 40.));
+        let composer_w = (area.width() - 20.).min(700.);
+        let layout = Composer::new(composer_w, false);
+        let composer_h = layout
+            .height(
+                ui,
+                composer_w,
+                &self.bots_page.composer_draft,
+                !self.attachments.is_empty(),
+                0.,
+            )
+            .min((area.height() - 160.).max(130.))
+            + 16.
+            + if self.call.is_some() || self.want_call {
+                40.
+            } else {
+                0.
+            };
+        let transcript_r = Rect::from_min_max(
+            pos2(area.left(), area.top() + 8.),
+            pos2(area.right(), area.bottom() - composer_h),
+        );
+        let col_w = transcript_r.width().min(700.);
+        let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
+        let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
+        let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
+        let show_activity = self.bots_page.show_activity;
+        let active_tool_status = self.chat.items.iter().rev().find_map(|item| match item {
+            ChatItem::Tool(tool) if tool.status != "completed" && tool.status != "failed" => {
+                Some(tool.title.clone())
+            }
+            _ => None,
+        });
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(self.bots_page.scroll_to_bottom)
+            .show(&mut transcript_ui, |ui| {
+                ui.add_space(82.);
+
+                if self.chat.items.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(46.);
+                        let msg = if !self.chat.connected && self.chatting {
+                            format!("Connecting to {bot_name}...")
+                        } else {
+                            format!("Start a conversation with {bot_name}")
+                        };
+                        ui.label(RichText::new(msg).size(13.).color(theme::sub()));
+                    });
+                }
+
+                let mut last_speaker: Option<u8> = None;
+                for index in 0..self.chat.items.len() {
+                    let item = self.chat.items[index].clone();
+                    match item {
+                        ChatItem::User(body) => {
+                            if body.trim().is_empty() {
+                                continue;
+                            }
+                            if last_speaker == Some(2) {
+                                ui.add_space(8.);
+                            }
+                            let max_w = (col_w * 0.66).max(120.);
+                            let content_w = measure_markdown_width(ui, &body, max_w);
+                            let outer_w = content_w + 28.;
+                            ui.horizontal(|ui| {
+                                let lead = (ui.available_width() - outer_w - 8.).max(0.);
+                                ui.add_space(lead);
+                                Frame::new()
+                                    .fill(accent)
+                                    .corner_radius(18)
+                                    .inner_margin(Margin::symmetric(14, 9))
+                                    .show(ui, |ui| {
+                                        ui.set_width(content_w);
+                                        render_bubble_markdown(ui, &body, Color32::WHITE);
+                                    });
+                            });
+                            ui.add_space(8.);
+                            last_speaker = Some(1);
+                        }
+                        ChatItem::Assistant(body) => {
+                            if body.trim().is_empty() {
+                                continue;
+                            }
+                            if last_speaker == Some(1) {
+                                ui.add_space(6.);
+                            }
+                            let show_name = last_speaker != Some(2);
+                            let row_left = ui.cursor().left();
+                            let max_w = (col_w - 48.).min(col_w * 0.72).max(160.);
+                            let content_w = measure_markdown_width(ui, &body, max_w);
+                            let mut bubble_rect = Rect::NOTHING;
+                            ui.horizontal_top(|ui| {
+                                ui.add_space(34.);
+                                ui.vertical(|ui| {
+                                    if show_name {
+                                        ui.label(RichText::new(&bot_name).size(11.5).color(theme::sub()));
+                                        ui.add_space(3.);
+                                    }
+                                    let resp = Frame::new()
+                                        .fill(theme::surface())
+                                        .stroke(Stroke::new(1., theme::border_subtle()))
+                                        .corner_radius(16)
+                                        .inner_margin(Margin::symmetric(14, 10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(content_w);
+                                            render_bubble_markdown(ui, &body, theme::fg());
+                                        });
+                                    bubble_rect = resp.response.rect;
+                                });
+                            });
+                            if bubble_rect != Rect::NOTHING {
+                                paint_avatar(
+                                    ui,
+                                    avatar_state.as_ref(),
+                                    pos2(row_left + 13., bubble_rect.bottom() - 13.),
+                                    12.,
+                                    &bot_name,
+                                    accent,
+                                );
+                            }
+                            ui.add_space(10.);
+                            last_speaker = Some(2);
+                        }
+                        ChatItem::Thought { text, expanded } => {
+                            if !show_activity {
+                                continue;
+                            }
+                            let label = if expanded { "Hide thought" } else { "Thought" };
+                            let (row, resp) = hover_row(ui, 25.);
+                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 2.5, theme::sub());
+                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), label, 11.5, theme::sub(), row.width() - 60.);
+                            if resp.clicked()
+                                && let ChatItem::Thought { expanded: ex, .. } = &mut self.chat.items[index]
+                            {
+                                *ex = !*ex;
+                            }
+                            if expanded {
+                                ui.add(Label::new(RichText::new(text).size(11.5).color(theme::sub())).wrap());
+                            }
+                        }
+                        ChatItem::Tool(tool) => {
+                            if !show_activity {
+                                continue;
+                            }
+                            let (row, resp) = hover_row(ui, 27.);
+                            let color = match tool.status.as_str() {
+                                "completed" => theme::green(),
+                                "failed" => theme::red(),
+                                _ => theme::amber(),
+                            };
+                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 3., color);
+                            let status = tool.status.replace('_', " ");
+                            let summary = if !status.is_empty() && !tool.title.to_ascii_lowercase().ends_with(&status.to_ascii_lowercase()) {
+                                format!("{} · {}", tool.title, status)
+                            } else {
+                                tool.title.clone()
+                            };
+                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), &summary, 11.5, theme::sub(), row.width() - 60.);
+                            if resp.clicked()
+                                && let ChatItem::Tool(tc) = &mut self.chat.items[index]
+                            {
+                                tc.expanded = !tc.expanded;
+                            }
+                            if tool.expanded {
+                                Frame::new().fill(theme::surface_alt()).corner_radius(8).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                                    let text = if tool.output.is_empty() { tool.input.clone() } else { tool.output.clone() };
+                                    ui.add(Label::new(RichText::new(short(&text, 1800)).monospace().size(11.).color(theme::fg2())).wrap());
+                                });
+                            }
+                        }
+                        ChatItem::Notice(body) => {
+                            if body.trim().is_empty() {
+                                continue;
+                            }
+                            ui.add_space(3.);
+                            ui.horizontal(|ui| {
+                                ui.add_space(34.);
+                                let lower = body.to_ascii_lowercase();
+                                let notice_icon = if lower.contains("call") || lower.contains("voice") { Icon::Phone } else { Icon::Sparkles };
+                                let (icon_r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                                snapicon::paint(ui.painter(), icon_r.center(), notice_icon, 10.5, theme::sub(), 0.);
+                                ui.label(RichText::new(strip_markdown_preview(&body)).size(11.5).color(theme::sub()));
+                            });
+                            ui.add_space(4.);
+                        }
+                    }
+                }
+
+                if self.chat.waiting {
+                    let row_left = ui.cursor().left();
+                    let mut bubble_rect = Rect::NOTHING;
+                    let wait_label = active_tool_status.or_else(|| {
+                        self.active_cloud_bot().and_then(|bot| {
+                            self.bots_page.details.get(&bot.id).and_then(|d| d.working_summary.clone())
+                        })
+                    });
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(34.);
+                        let resp = Frame::new()
+                            .fill(theme::surface())
+                            .stroke(Stroke::new(1., theme::border_subtle()))
+                            .corner_radius(16)
+                            .inner_margin(Margin::symmetric(14, 9))
+                            .show(ui, |ui| {
+                                if let Some(label) = wait_label {
+                                    ui.label(RichText::new(short(&label, 64)).size(12.).color(theme::sub()));
+                                } else {
+                                    ui.label(RichText::new("● ● ●").size(11.5).color(theme::sub()));
+                                }
+                            });
+                        bubble_rect = resp.response.rect;
+                    });
+                    if bubble_rect != Rect::NOTHING {
+                        paint_avatar(
+                            ui,
+                            avatar_state.as_ref(),
+                            pos2(row_left + 13., bubble_rect.bottom() - 13.),
+                            12.,
+                            &bot_name,
+                            accent,
+                        );
+                    }
+                }
+                ui.add_space(16.);
+            });
+
+        // Floating top-center bot avatar badge with subtle fade scrim over scrolled messages.
+        let bg = theme::bg();
+        for step in 0..8 {
+            let band_y = transcript_r.top() + step as f32 * 9.;
+            let alpha = ((1. - step as f32 / 8.).powf(1.5) * 235.) as u8;
+            let band = rect(pos2(area.left(), band_y), area.width(), 9.5);
+            ui.painter().rect_filled(
+                band,
+                0,
+                Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), alpha),
+            );
+        }
+        let header_cx = col_r.center().x;
+        let av_center = pos2(header_cx, area.top() + 34.);
+        paint_avatar(ui, avatar_state.as_ref(), av_center, 22., &bot_name, accent);
+        let name_w = (text_width(ui, &bot_name, semi(11.5)) + 16.).clamp(40., 180.);
+        let name_pill = Rect::from_center_size(pos2(header_cx, av_center.y + 24.), vec2(name_w, 20.));
+        ui.painter().rect_filled(name_pill, 10, theme::surface());
         ui.painter().rect_stroke(
-            lh,
-            14,
+            name_pill,
+            10,
             Stroke::new(1., theme::border_subtle()),
             StrokeKind::Inside,
         );
+        ui.painter().text(
+            name_pill.center(),
+            Align2::CENTER_CENTER,
+            short(&bot_name, 22),
+            semi(11.5),
+            theme::fg(),
+        );
+
+        let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
+        let lh_label = "Local Hands";
+        let lh_w = (text_width(ui, lh_label, FontId::proportional(12.5)) + 36.)
+            .min((top.width() - 156.).max(52.));
+        let lh = rect(pos2(top.left() + 12., top.center().y - 13.), lh_w, 26.);
+        let lhr = hit(ui, lh, "bot_local_hands")
+            .on_hover_text(format!("Local Hands · {}", folder_name));
+        if lhr.hovered() || self.bots_page.local_hands_open {
+            ui.painter().rect_filled(lh, 7, theme::tint(14));
+        }
         art::icon_resp(
             ui,
-            pos2(lh.left() + 15., lh.center().y),
+            pos2(lh.left() + 12., lh.center().y),
             Icon::Monitor,
-            12.,
-            theme::fg2(),
+            13.,
+            theme::sub(),
             &lhr,
         );
         centered_label(
             ui,
-            pos2(lh.left() + 31., lh.center().y),
-            &lh_label,
-            FontId::proportional(11.5),
+            pos2(lh.left() + 26., lh.center().y),
+            lh_label,
+            FontId::proportional(12.5),
             theme::fg2(),
-            lh.width() - 50.,
-        );
-        ui.painter().circle_filled(
-            pos2(lh.right() - 12., lh.center().y),
-            3.,
-            if self.hub.ready {
-                theme::green()
-            } else {
-                theme::sub()
-            },
+            lh.width() - 30.,
         );
         if lhr.clicked() {
             self.bots_page.local_hands_open = !self.bots_page.local_hands_open;
@@ -1252,6 +1572,8 @@ impl App {
         let mut mark_read = false;
         let mut archive: Option<bool> = None;
         motion::menu(&more, 180., |ui| {
+            ui.checkbox(&mut self.bots_page.show_activity, "Show activity & thoughts");
+            ui.separator();
             if ui.button("Refresh detail").clicked() { refresh_detail = true; }
             if ui.button("Mark as read").clicked() { mark_read = true; }
             if let Some(bot) = self.active_cloud_bot() {
@@ -1278,171 +1600,6 @@ impl App {
                 });
             }
         }
-
-        let composer_w = (area.width() - 20.).min(700.);
-        let layout = Composer::new(composer_w, false);
-        let composer_h = layout
-            .height(
-                ui,
-                composer_w,
-                &self.bots_page.composer_draft,
-                !self.attachments.is_empty(),
-                0.,
-            )
-            .min((area.height() - 160.).max(130.))
-            + 16.
-            + if self.call.is_some() || self.want_call {
-                40.
-            } else {
-                0.
-            };
-        let transcript_r = Rect::from_min_max(
-            pos2(area.left(), top.bottom()),
-            pos2(area.right(), area.bottom() - composer_h),
-        );
-        let col_w = transcript_r.width().min(780.);
-        let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
-        let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .stick_to_bottom(self.bots_page.scroll_to_bottom)
-            .show(&mut transcript_ui, |ui| {
-                ui.add_space(18.);
-                let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
-                ui.vertical_centered(|ui| {
-                    let (ar, _) = ui.allocate_exact_size(vec2(56., 56.), Sense::hover());
-                    ui.painter().circle_filled(ar.center(), 31., accent.gamma_multiply(0.16));
-                    paint_avatar(ui, avatar_state.as_ref(), ar.center(), 26., &bot_name, accent);
-                    ui.add_space(5.);
-                    ui.label(RichText::new(&bot_name).font(semi(14.5)).color(theme::fg()));
-                    let status = self.active_cloud_bot().and_then(|bot| {
-                        self.bots_page.details.get(&bot.id).and_then(|d| d.working_summary.clone())
-                    });
-                    if self.chat.waiting || status.is_some() {
-                        let label = status.unwrap_or_else(|| "Thinking...".into());
-                        Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(11).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-                            ui.label(RichText::new(short(&label, 80)).size(11.5).color(theme::sub()));
-                        });
-                    }
-                });
-                ui.add_space(18.);
-
-                if self.chat.items.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(46.);
-                        let msg = if !self.chat.connected && self.chatting {
-                            format!("Connecting to {bot_name}...")
-                        } else {
-                            format!("Start a conversation with {bot_name}")
-                        };
-                        ui.label(RichText::new(msg).size(13.).color(theme::sub()));
-                    });
-                }
-
-                for index in 0..self.chat.items.len() {
-                    let item = self.chat.items[index].clone();
-                    match item {
-                        ChatItem::User(body) => {
-                            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                                Frame::new()
-                                    .fill(accent)
-                                    .corner_radius(16)
-                                    .inner_margin(Margin::symmetric(13, 9))
-                                    .show(ui, |ui| {
-                                        ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-                                            ui.set_max_width(col_w * 0.66);
-                                            render_bubble_markdown(ui, &body, Color32::WHITE);
-                                        });
-                                    });
-                            });
-                            ui.add_space(7.);
-                        }
-                        ChatItem::Assistant(body) => {
-                            ui.horizontal_top(|ui| {
-                                let (av, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                                paint_avatar(ui, avatar_state.as_ref(), av.center(), 11., &bot_name, accent);
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(&bot_name).size(10.5).color(theme::sub()));
-                                    Frame::new()
-                                        .fill(theme::surface())
-                                        .stroke(Stroke::new(1., theme::border_subtle()))
-                                        .corner_radius(14)
-                                        .inner_margin(Margin::symmetric(13, 9))
-                                        .show(ui, |ui| {
-                                            ui.set_max_width(col_w * 0.72);
-                                            render_bubble_markdown(ui, &body, theme::fg());
-                                        });
-                                });
-                            });
-                            ui.add_space(8.);
-                        }
-                        ChatItem::Thought { text, expanded } => {
-                            let label = if expanded { "Hide thought" } else { "Thought" };
-                            let (row, resp) = hover_row(ui, 25.);
-                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 2.5, theme::sub());
-                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), label, 11.5, theme::sub(), row.width() - 60.);
-                            if resp.clicked()
-                                && let ChatItem::Thought { expanded: ex, .. } = &mut self.chat.items[index]
-                            {
-                                *ex = !*ex;
-                            }
-                            if expanded {
-                                ui.add(Label::new(RichText::new(text).size(11.5).color(theme::sub())).wrap());
-                            }
-                        }
-                        ChatItem::Tool(tool) => {
-                            let (row, resp) = hover_row(ui, 27.);
-                            let color = match tool.status.as_str() {
-                                "completed" => theme::green(),
-                                "failed" => theme::red(),
-                                _ => theme::amber(),
-                            };
-                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 3., color);
-                            let status = tool.status.replace('_', " ");
-                            let summary = if !status.is_empty() && !tool.title.to_ascii_lowercase().ends_with(&status.to_ascii_lowercase()) {
-                                format!("{} · {}", tool.title, status)
-                            } else {
-                                tool.title.clone()
-                            };
-                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), &summary, 11.5, theme::sub(), row.width() - 60.);
-                            if resp.clicked()
-                                && let ChatItem::Tool(tc) = &mut self.chat.items[index]
-                            {
-                                tc.expanded = !tc.expanded;
-                            }
-                            if tool.expanded {
-                                Frame::new().fill(theme::surface_alt()).corner_radius(8).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-                                    let text = if tool.output.is_empty() { tool.input.clone() } else { tool.output.clone() };
-                                    ui.add(Label::new(RichText::new(short(&text, 1800)).monospace().size(11.).color(theme::fg2())).wrap());
-                                });
-                            }
-                        }
-                        ChatItem::Notice(body) => {
-                            ui.add_space(3.);
-                            ui.horizontal(|ui| {
-                                ui.add_space(34.);
-                                let lower = body.to_ascii_lowercase();
-                                let notice_icon = if lower.contains("call") || lower.contains("voice") { Icon::Phone } else { Icon::Sparkles };
-                                let (icon_r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
-                                snapicon::paint(ui.painter(), icon_r.center(), notice_icon, 10.5, theme::sub(), 0.);
-                                ui.label(RichText::new(strip_markdown_preview(&body)).size(11.5).color(theme::sub()));
-                            });
-                            ui.add_space(4.);
-                        }
-                    }
-                }
-
-                if self.chat.waiting {
-                    ui.horizontal_top(|ui| {
-                        let (av, _) = ui.allocate_exact_size(vec2(28., 28.), Sense::hover());
-                        paint_avatar(ui, avatar_state.as_ref(), av.center(), 11., &bot_name, accent);
-                        Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(14).inner_margin(Margin::symmetric(13, 9)).show(ui, |ui| {
-                            ui.label(RichText::new("● ● ●").size(12.).color(theme::sub()));
-                        });
-                    });
-                }
-                ui.add_space(16.);
-            });
 
         if !self.chat.permissions.is_empty() {
             let comp_top = area.bottom() - composer_h;
@@ -1544,11 +1701,33 @@ impl App {
             );
         });
         let controls_y = layout.toolbar_top(comp) + 14.;
-        let attach_r = Rect::from_center_size(pos2(comp.left() + 26., controls_y), vec2(28., 28.));
-        let attach = hit(ui, attach_r, "bot_attach").on_hover_text("Attach files");
-        art::icon_resp(ui, attach_r.center(), Icon::Paperclip, 13.5, theme::fg2(), &attach);
+        let attach_r = Rect::from_center_size(pos2(comp.left() + 24., controls_y), vec2(26., 26.));
+        let attach = hit(ui, attach_r, "bot_attach").on_hover_text("Add files");
+        art::icon_resp(ui, attach_r.center(), Icon::Plus, 14., theme::fg2(), &attach);
         if attach.clicked() {
             self.attach_file();
+        }
+        let slash_r = Rect::from_center_size(pos2(comp.left() + 52., controls_y), vec2(26., 26.));
+        let slash = hit(ui, slash_r, "bot_slash").on_hover_text("Quick commands");
+        art::icon_resp(ui, slash_r.center(), Icon::SlashBox, 13.5, theme::fg2(), &slash);
+        let mut insert_prompt: Option<&str> = None;
+        motion::menu(&slash, 210., |ui| {
+            for (label, text) in [
+                ("Summarize active work", "Give me a quick status update on what you're working on."),
+                ("Check inbox items", "Check my open inbox items and tell me what needs attention."),
+                ("Review recent changes", "Review the latest changes in this repository."),
+            ] {
+                if ui.button(label).clicked() {
+                    insert_prompt = Some(text);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(text) = insert_prompt {
+            if !self.bots_page.composer_draft.is_empty() && !self.bots_page.composer_draft.ends_with(' ') {
+                self.bots_page.composer_draft.push(' ');
+            }
+            self.bots_page.composer_draft.push_str(text);
         }
 
         let mut x = comp.right() - layout.inset - 14.;
@@ -1556,11 +1735,25 @@ impl App {
         let can_send = !self.bots_page.composer_draft.trim().is_empty() || !self.attachments.is_empty();
         let sending = self.chat.waiting;
         let send_resp = hit(ui, send_r, "bot_send").on_hover_text(if sending { "Stop" } else { "Send" });
-        ui.painter().circle_filled(send_r.center(), 14.5, if sending { theme::red().gamma_multiply(0.88) } else if can_send { theme::primary() } else { theme::surface_alt() });
-        if sending {
-            ui.painter().rect_filled(Rect::from_center_size(send_r.center(), vec2(8., 8.)), 1.5, theme::on_primary());
+        let send_fill = if sending {
+            theme::red().gamma_multiply(0.88)
+        } else if can_send {
+            theme::fg()
         } else {
-            ui.painter().text(send_r.center(), Align2::CENTER_CENTER, "↑", FontId::proportional(16.), if can_send { theme::on_primary() } else { theme::sub() });
+            theme::tint(34)
+        };
+        let send_ink = if sending {
+            Color32::WHITE
+        } else if can_send {
+            theme::bg()
+        } else {
+            theme::bg().gamma_multiply(0.8)
+        };
+        ui.painter().circle_filled(send_r.center(), 13.5, send_fill);
+        if sending {
+            ui.painter().rect_filled(Rect::from_center_size(send_r.center(), vec2(8., 8.)), 1.5, send_ink);
+        } else {
+            art::arrow_up(ui.painter(), send_r.center(), send_ink);
         }
         if send_resp.clicked() {
             if sending {
@@ -1572,15 +1765,25 @@ impl App {
         if enter_send && can_send {
             self.send_bot_prompt();
         }
-        x -= 36.;
-        let voice_r = Rect::from_center_size(pos2(x, controls_y), vec2(28., 28.));
+        x -= 32.;
+        let voice_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
         let in_call = self.call.is_some() || self.want_call;
         let voice = hit(ui, voice_r, "bot_voice").on_hover_text(if in_call { "End voice call" } else { "Start voice call" });
-        art::icon_resp(ui, voice_r.center(), Icon::Waveform, 14., if in_call { theme::primary() } else { theme::fg2() }, &voice);
+        art::icon_resp(ui, voice_r.center(), Icon::Waveform, 13.5, if in_call { theme::primary() } else { theme::fg2() }, &voice);
         if voice.clicked() {
             if in_call { self.end_call(); } else { self.start_call(); }
         }
-        x -= 34.;
+        x -= 28.;
+        let mic_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
+        let mic = hit(ui, mic_r, "bot_mic").on_hover_text("Dictate");
+        art::icon_resp(ui, mic_r.center(), Icon::Mic, 13.5, theme::fg2(), &mic);
+        if mic.clicked() {
+            ui.ctx().memory_mut(|m| m.request_focus(prompt_id));
+            if let Err(msg) = voice::start_dictation() {
+                self.notice = msg.into();
+            }
+        }
+        x -= 24.;
 
         let current_mode = self.active_cloud_bot()
             .and_then(|bot| self.bots_page.details.get(&bot.id))
@@ -1588,12 +1791,20 @@ impl App {
             .map(|m| m.default_devin_mode)
             .unwrap_or_else(|| "normal".into());
         let mode_label = format!("Normal / {}", cloud::format_devin_mode(&current_mode));
-        let mw = mode_label.len() as f32 * 6.3 + 24.;
-        let mode_r = Rect::from_center_size(pos2(x - mw * 0.5 + 8., controls_y), vec2(mw, 27.));
+        let mw = (text_width(ui, &mode_label, FontId::proportional(12.)) + 18.).min((x - slash_r.right() - 12.).max(64.));
+        let mode_r = Rect::from_center_size(pos2(x - mw * 0.5, controls_y), vec2(mw, 26.));
         let mode_resp = hit(ui, mode_r, "bot_mode");
-        ui.painter().rect_filled(mode_r, 13.5, theme::surface_alt());
-        ui.painter().rect_stroke(mode_r, 13.5, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
-        ui.painter().text(mode_r.center(), Align2::CENTER_CENTER, mode_label, FontId::proportional(11.5), theme::fg2());
+        if mode_resp.hovered() {
+            ui.painter().rect_filled(mode_r, 8, theme::tint(14));
+        }
+        centered_label(
+            ui,
+            pos2(mode_r.left() + 8., mode_r.center().y),
+            &mode_label,
+            FontId::proportional(12.),
+            theme::fg2(),
+            mw - 14.,
+        );
         let mut next_mode: Option<String> = None;
         motion::menu(&mode_resp, 180., |ui| {
             for mode in ["normal", "fast", "max", "lite", "gpt-6-3-astra"] {
@@ -2077,5 +2288,38 @@ mod tests {
         assert_eq!(needs.len(), 1);
         assert_eq!(snoozed.len(), 1);
         assert_eq!(done.len(), 2);
+    }
+
+    #[test]
+    fn ordered_list_items_parse_number_and_body() {
+        assert_eq!(
+            parse_ordered_list_item("1. **Power of the Item** by Yoshiaki"),
+            Some(("1.", "**Power of the Item** by Yoshiaki"))
+        );
+        assert_eq!(
+            parse_ordered_list_item("  12. Next item"),
+            Some(("12.", "Next item"))
+        );
+        assert_eq!(parse_ordered_list_item("Plain text"), None);
+        assert_eq!(parse_ordered_list_item("1.NoSpace"), None);
+    }
+
+    #[test]
+    fn short_dm_bubbles_measure_compact_instead_of_full_width() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let short_w = measure_markdown_width(ui, "hi", 460.);
+            let long_w = measure_markdown_width(
+                ui,
+                "can you find some songs that have the exact same heroic fantasy orchestral vibe from that soundtrack across multiple lines",
+                460.,
+            );
+            assert!(short_w < 60., "expected compact bubble width, got {short_w}");
+            assert!(
+                long_w > 360. && long_w <= 460.,
+                "expected wrapped width within (360, 460], got {long_w}"
+            );
+        });
+        output.textures_delta.clear();
     }
 }

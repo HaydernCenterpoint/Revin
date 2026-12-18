@@ -1,7 +1,7 @@
 {
   "name": "devin-ai-bridge",
   "displayName": "Devin AI Bridge",
-  "description": "Connects RSCode IDE view to Devin Rust AI panel (active file, selection, diagnostics, and quick AI commands).",
+  "description": "Connects Devin IDE view to Devin AI panel (active file, selection, diagnostics, and quick AI commands).",
   "publisher": "devin",
   "version": "0.1.0",
   "engines": {

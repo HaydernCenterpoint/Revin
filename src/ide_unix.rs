@@ -45,7 +45,7 @@ impl Host {
             .env("DEVIN_RUST_BRIDGE_PORT", bridge_port.to_string())
             .env("DEVIN_RUST_BRIDGE_TOKEN", bridge_token)
             .spawn()
-            .map_err(|e| format!("Failed to start RSCode: {e}"))?;
+            .map_err(|e| format!("Failed to start Devin IDE: {e}"))?;
         self.child = Some(child);
         Ok(())
     }
