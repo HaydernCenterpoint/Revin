@@ -67,6 +67,8 @@ pub struct Preferences {
     pub board: board::Board,
     pub split_fraction: Option<f32>,
     pub zoom: f32,
+    pub high_contrast: bool,
+    pub wide_chat: bool,
     pub hide_thoughts: bool,
     pub show_finished: bool,
     pub show_permissions: bool,
@@ -90,6 +92,8 @@ impl Default for Preferences {
             board: Default::default(),
             split_fraction: None,
             zoom: 1.,
+            high_contrast: false,
+            wide_chat: false,
             hide_thoughts: false,
             show_finished: true,
             show_permissions: true,
@@ -132,6 +136,7 @@ pub struct Desktop {
     pub sidebar_overlay: bool,
     pub automations: automations::Automations,
     pub palette: bool,
+    pub(super) closed_tab: Option<sessions::ClosedTab>,
     pub analysis: Option<analysis::Request>,
     pub query: String,
     cursor: usize,
@@ -258,6 +263,25 @@ fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>
         Action::Hosted(_) => (snapicon::Icon::Globe, "Web", None),
         Action::Theme(id) => (snapicon::Icon::Sparkles, "Theme", Some(id.palette().primary)),
     }
+}
+
+fn paint_shortcut(ui: &Ui, right: f32, y: f32, shortcut: &str) -> f32 {
+    let mut keys: Vec<_> = shortcut.split('+').collect();
+    if cfg!(target_os = "macos") {
+        if keys.starts_with(&["Cmd", "Shift"]) {
+            keys.swap(0, 1);
+        }
+        for part in &mut keys {
+            *part = match *part {
+                "Cmd" => "⌘",
+                "Ctrl" => "⌃",
+                "Shift" => "⇧",
+                "Alt" => "⌥",
+                symbol => symbol,
+            };
+        }
+    }
+    model_picker::paint_shortcut_caps(ui, right, y, &keys)
 }
 
 fn paint_keycap_pill(ui: &Ui, r: Rect, label: &str) {
@@ -593,14 +617,39 @@ impl App {
         let mut changed = false;
         let shifted = &mut self.prefs.desktop.shifted_shortcuts;
         ui.horizontal_wrapped(|ui| {
-            let width = (ui.available_width() - 212.).max(160.);
+            let width =
+                (ui.available_width() - if theme::desktop() { 110. } else { 212. }).max(110.);
             let (r, _) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
             search_field(ui, r, &mut self.desktop.shortcut_filter, "Search shortcuts");
-            ui.selectable_value(&mut self.desktop.modified_shortcuts, false, "All");
-            ui.selectable_value(&mut self.desktop.modified_shortcuts, true, "Modified");
-            if ui
-                .add_enabled(!shifted.is_empty(), Button::new("Reset all"))
-                .clicked()
+            if theme::desktop() {
+                let (tabs, _) = ui.allocate_exact_size(vec2(102., 26.), Sense::hover());
+                ui.painter().rect_filled(tabs, 7, theme::surface_alt());
+                for (modified, label, offset, width) in
+                    [(false, "All", 2., 32.), (true, "Modified", 34., 66.)]
+                {
+                    let tab = rect(tabs.min + vec2(offset, 2.), width, 22.);
+                    let response = hit(ui, tab, label);
+                    if response.clicked() {
+                        self.desktop.modified_shortcuts = modified;
+                    }
+                    let active = self.desktop.modified_shortcuts == modified;
+                    selection_fill(ui, tab, &response, active);
+                    ui.painter().text(
+                        tab.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(12.),
+                        if active { theme::fg() } else { theme::fg2() },
+                    );
+                }
+            } else {
+                ui.selectable_value(&mut self.desktop.modified_shortcuts, false, "All");
+                ui.selectable_value(&mut self.desktop.modified_shortcuts, true, "Modified");
+            }
+            if !theme::desktop()
+                && ui
+                    .add_enabled(!shifted.is_empty(), Button::new("Reset all"))
+                    .clicked()
             {
                 shifted.clear();
                 changed = true;
@@ -608,23 +657,38 @@ impl App {
         });
         ui.add_space(26.);
         let query = self.desktop.shortcut_filter.trim().to_lowercase();
-        section(ui, "General", |ui| {
+        let frame = card_frame().inner_margin(Margin::symmetric(18, 5));
+        account::section_with_frame(ui, "General", frame, |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             let mut found = false;
-            for (key, label) in [
-                (Key::N, "New session"),
-                (Key::K, "Command palette"),
-                (Key::B, "Toggle sidebar"),
-                (Key::E, "Switch Agents / IDE view"),
-                (Key::Comma, "App Settings"),
-                (Key::J, "Toggle terminal"),
-                (Key::Backtick, "Toggle terminal"),
-                (Key::L, "Quote chat or code selection"),
-                (Key::I, "Request an edit to selected code"),
-                (Key::Enter, "Send or queue a message"),
-                (Key::S, "Save file"),
-                (Key::F, "Find in editor or settings"),
-                (Key::H, "Replace in editor"),
+            let base = platform::SHORTCUT;
+            let shifted_base = format!("{base}Shift+");
+            for (key, label, prefix) in [
+                (Key::N, "New session", base),
+                (Key::OpenBracket, "Back", base),
+                (Key::CloseBracket, "Forward", base),
+                (Key::L, "Copy link", &shifted_base),
+                (Key::K, "Command palette", base),
+                (Key::Questionmark, "Show keyboard shortcuts", "Shift+"),
+                (Key::A, "Search sessions", &shifted_base),
+                (Key::ArrowUp, "Previous session", "Alt+"),
+                (Key::ArrowDown, "Next session", "Alt+"),
+                (Key::W, "Close window tab", base),
+                (Key::Tab, "Next window tab", "Ctrl+"),
+                (Key::Tab, "Previous window tab", "Ctrl+Shift+"),
+                (Key::T, "New window tab", base),
+                (Key::T, "Reopen closed window tab", &shifted_base),
+                (Key::B, "Toggle sidebar", base),
+                (Key::E, "Switch Agents / IDE view", base),
+                (Key::Comma, "App Settings", base),
+                (Key::J, "Toggle terminal", base),
+                (Key::Backtick, "Toggle terminal", base),
+                (Key::L, "Quote chat or code selection", base),
+                (Key::I, "Request an edit to selected code", base),
+                (Key::Enter, "Send or queue a message", base),
+                (Key::S, "Save file", base),
+                (Key::F, "Find in editor or settings", base),
+                (Key::H, "Replace in editor", base),
             ] {
                 let editable = matches!(
                     key,
@@ -634,17 +698,33 @@ impl App {
                 let symbol = match key {
                     Key::Comma => ",",
                     Key::Backtick => "`",
+                    Key::OpenBracket => "[",
+                    Key::CloseBracket => "]",
+                    Key::Questionmark => "?",
+                    Key::ArrowUp => "↑",
+                    Key::ArrowDown => "↓",
                     _ => key.name(),
                 };
-                let base = platform::SHORTCUT;
+                let alternate = match key {
+                    Key::OpenBracket => Some(format!("{base}←")),
+                    Key::CloseBracket => Some(format!("{base}→")),
+                    Key::ArrowUp => Some("Alt+K".into()),
+                    Key::ArrowDown => Some("Alt+J".into()),
+                    Key::Tab if prefix == "Ctrl+" => Some(format!("{shifted_base}]")),
+                    Key::Tab => Some(format!("{shifted_base}[")),
+                    _ => None,
+                };
                 let shortcut = if modified {
-                    format!("{base}Shift+{symbol}")
+                    format!("{shifted_base}{symbol}")
                 } else {
-                    format!("{base}{symbol}")
+                    format!("{prefix}{symbol}")
                 };
                 if (self.desktop.modified_shortcuts && !modified)
                     || (!label.to_lowercase().contains(&query)
-                        && !shortcut.to_lowercase().contains(&query))
+                        && !shortcut.to_lowercase().contains(&query)
+                        && !alternate
+                            .as_ref()
+                            .is_some_and(|s| s.to_lowercase().contains(&query)))
                 {
                     continue;
                 }
@@ -654,21 +734,30 @@ impl App {
                 } else {
                     ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover())
                 };
-                let keys = shortcut.split('+').collect::<Vec<_>>();
-                let width = model_picker::paint_keycaps(
-                    ui,
-                    row.right() - 8.,
-                    row.center().y,
-                    &keys,
-                    theme::fg2(),
-                );
+                let inset = if row.width() > 520. { 56. } else { 8. };
+                let right = row.right() - inset;
+                let mut width = 0.;
+                if row.width() >= 380.
+                    && let Some(alt) = alternate
+                {
+                    width = paint_shortcut(ui, right, row.center().y, &alt);
+                    ui.painter().text(
+                        pos2(right - width - 5., row.center().y),
+                        Align2::CENTER_CENTER,
+                        "·",
+                        FontId::proportional(12.),
+                        theme::fg2(),
+                    );
+                    width += 13.;
+                }
+                width += paint_shortcut(ui, right - width, row.center().y, &shortcut);
                 centered_label(
                     ui,
-                    row.left_center() + vec2(6., 0.),
+                    row.left_center(),
                     label,
                     FontId::proportional(14.),
                     theme::fg(),
-                    row.width() - width - 25.,
+                    row.width() - width - inset - 17.,
                 );
                 if editable {
                     let anchor = resp.on_hover_text("Change shortcut");
@@ -701,58 +790,149 @@ impl App {
     pub fn notifications(&mut self, ui: &mut Ui) {
         let p = &mut self.prefs.desktop;
         let mut changed = false;
-        section(ui, "Session inbox on this device", |ui| {
-            for (label, detail, enabled) in [
+        let notifications = format!("{DEVIN_WEB}/settings/notifications");
+        if theme::desktop() {
+            Frame::new()
+                .fill(theme::surface())
+                .inner_margin(Margin::symmetric(14, 9))
+                .corner_radius(18)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_top(|ui| {
+                        let (icon, _) = ui.allocate_exact_size(vec2(14., 16.), Sense::hover());
+                        ui.painter().circle_stroke(
+                            icon.center(),
+                            6.,
+                            Stroke::new(1., theme::fg2()),
+                        );
+                        ui.painter().text(
+                            icon.center(),
+                            Align2::CENTER_CENTER,
+                            "i",
+                            semi(10.),
+                            theme::fg2(),
+                        );
+                        ui.add(Label::new("Mobile push needs the Devin mobile app, signed in with notifications allowed.").wrap());
+                    });
+                });
+            ui.add_space(6.);
+        }
+        let inbox = |ui: &mut Ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 12.;
+            for (label, detail, local) in [
                 (
                     "My sessions",
-                    "Notify me when a turn finishes",
-                    &mut p.show_finished,
+                    "Sessions that need you, finish, or can be restarted.",
+                    Some(&mut p.show_finished),
+                ),
+                (
+                    "Usage & billing",
+                    "Usage limits, budgets and contract dates.",
+                    None,
                 ),
                 (
                     "Requests & approvals",
-                    "Requests waiting for your approval",
-                    &mut p.show_permissions,
+                    "Requests waiting on you, and answers to your own requests.",
+                    Some(&mut p.show_permissions),
                 ),
                 (
-                    "Session errors",
-                    "Failed commands and connection errors",
-                    &mut p.show_errors,
+                    "Automations & integrations",
+                    "Failed runs, disconnected integrations and disabled webhooks.",
+                    None,
                 ),
                 (
-                    "Background alerts",
-                    "Highlight the app when it’s in the background",
-                    &mut p.flash_window,
+                    "Security",
+                    "Changes to your organization’s security settings.",
+                    None,
                 ),
             ] {
-                let slot = settings_row(ui, label, detail, 36.);
-                let response = hit(ui, slot, label).on_hover_text(label);
+                let id = ui.make_persistent_id(("notification_group", label));
+                let mut expanded = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+                let mut header = row;
+                header.max.x -= 50.;
+                let response = hit(ui, header, label).on_hover_text(detail);
                 if response.clicked() {
-                    *enabled = !*enabled;
-                    changed = true;
+                    expanded = !expanded;
+                    ui.data_mut(|d| d.insert_temp(id, expanded));
                 }
-                let track = Rect::from_center_size(slot.center(), vec2(36., 18.));
-                ui.painter().rect_filled(
-                    track,
-                    9,
-                    if *enabled {
-                        theme::primary()
+                art::chevron(
+                    ui.painter(),
+                    row.left_center() + vec2(12., 0.),
+                    if expanded { Vec2::Y } else { Vec2::X },
+                    theme::sub(),
+                );
+                let mut text = child(
+                    ui,
+                    Rect::from_min_max(header.min + vec2(36., 0.), header.max),
+                    label,
+                );
+                settings_row(&mut text, label, detail, 0.);
+                let action =
+                    Rect::from_center_size(row.right_center() - vec2(19., 0.), vec2(38., 21.));
+                if let Some(enabled) = local {
+                    let mut toggle = child(ui, action, &format!("toggle_{label}"));
+                    let tip = if label == "My sessions" {
+                        "Notify me when a turn finishes on this device"
                     } else {
-                        theme::tint(35)
-                    },
-                );
-                ui.painter().circle_filled(
-                    track.center() + vec2(if *enabled { 9. } else { -9. }, 0.),
-                    7.,
-                    Color32::WHITE,
-                );
+                        "Notify me about requests on this device"
+                    };
+                    if model_picker::toggle_switch(&mut toggle, label, *enabled)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        *enabled = !*enabled;
+                        changed = true;
+                    }
+                } else {
+                    let link = hit(ui, action, &format!("manage_{label}"))
+                        .on_hover_text("Manage in Devin");
+                    art::icon_resp(
+                        ui,
+                        action.center(),
+                        snapicon::Icon::ExternalLink,
+                        15.,
+                        theme::fg2(),
+                        &link,
+                    );
+                    if link.clicked() {
+                        cloud::open_url(&notifications);
+                    }
+                }
+                if expanded {
+                    ui.indent(id, |ui| {
+                        if label == "My sessions" {
+                            changed |= ui
+                                .checkbox(&mut p.show_errors, "Session errors on this device")
+                                .changed();
+                            changed |= ui
+                                .checkbox(
+                                    &mut p.flash_window,
+                                    "Highlight the app when it’s in the background",
+                                )
+                                .changed();
+                        }
+                        ui.hyperlink_to(format!("Manage {label} in Devin"), &notifications);
+                    });
+                }
             }
+        };
+        if theme::desktop() {
+            ui.add_space(26.);
+            card_frame()
+                .inner_margin(Margin::symmetric(18, 11))
+                .fill(theme::desktop_card())
+                .show(ui, inbox);
+        } else {
+            section(ui, "Session inbox on this device", inbox);
+        }
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Open inbox").clicked() {
                 self.desktop.inbox = true;
             }
-            ui.hyperlink_to(
-                "Cloud and mobile notifications",
-                format!("{DEVIN_WEB}/settings/notifications"),
-            );
+            ui.hyperlink_to("Cloud and mobile notifications", &notifications);
         });
         if changed {
             self.save_prefs();
@@ -760,22 +940,81 @@ impl App {
     }
 
     pub fn connections(&mut self, ui: &mut Ui) {
-        section(ui, "Integrations", |ui| {
-            let slot = settings_row(
-                ui,
-                "MCPs are now in Customize",
-                "Connect your MCPs alongside skills, rules and plugins",
-                149.,
-            );
-            if ui.place(slot, Button::new("Go to Customize")).clicked() {
+        let frame = card_frame().fill(theme::desktop_card());
+        let banner = frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("MCPs are now in Customize").font(semi(14.)));
+            ui.label(RichText::new("Connect your MCPs alongside skills, rules, and hooks across cloud and local plugins.").color(theme::fg2()));
+            ui.add_space(4.);
+            if ui.add(Button::new(RichText::new("Go to Customize").color(theme::bg())).fill(theme::fg())).clicked() {
                 self.open_tools(ToolsTab::Mcp);
             }
-            let slot = settings_row(ui, "Cloud connections", "Manage your linked accounts", 166.);
-            if ui.place(slot, Button::new("Manage in browser")).clicked() {
-                cloud::open_url(&format!("{DEVIN_WEB}/settings/connections"));
-            }
         });
-        section(ui, "Connected tools", |ui| {
+        let bounds = banner.response.rect.shrink(3.);
+        ui.painter().vline(
+            bounds.left(),
+            bounds.y_range(),
+            Stroke::new(3., theme::primary()),
+        );
+        ui.add_space(28.);
+        let connections = format!("{DEVIN_WEB}/settings/connections");
+        for (group, title, detail, action) in [
+            (
+                None,
+                "Devin University",
+                "Learn how to use Devin most effectively",
+                "Open Connections",
+            ),
+            (
+                Some("iMessage"),
+                "Phone number or Apple ID",
+                "Link your number from a Bot’s settings",
+                "Open Bots",
+            ),
+            (
+                Some("ChatGPT subscription"),
+                "ChatGPT account",
+                "Link your account to use your ChatGPT plan in Devin.",
+                "Manage in browser",
+            ),
+        ] {
+            if let Some(group) = group {
+                ui.label(RichText::new(group).font(semi(14.)));
+                if group == "iMessage" {
+                    ui.label(
+                        RichText::new("The number or Apple ID you text your Bots from")
+                            .color(theme::fg2()),
+                    );
+                }
+                ui.add_space(6.);
+            }
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let open = if ui.available_width() >= 520. {
+                    let width = text_width(ui, action, FontId::proportional(14.)) + 28.;
+                    let slot = settings_row(ui, title, detail, width);
+                    ui.place(slot, Button::new(action)).clicked()
+                } else {
+                    ui.strong(title);
+                    ui.label(detail);
+                    ui.button(action).clicked()
+                };
+                if open {
+                    if group == Some("iMessage") {
+                        self.open_bots_page();
+                    } else {
+                        cloud::open_url(&connections);
+                    }
+                }
+                if group == Some("ChatGPT subscription") {
+                    ui.add_space(6.);
+                    ui.label("Use your ChatGPT plan");
+                    ui.label(RichText::new("Manage supported models and subscription preferences in Devin Connections.").color(theme::fg2()));
+                }
+            });
+            ui.add_space(28.);
+        }
+        section(ui, "Integrations", |ui| {
             ui.label(if self.hub.ready {
                 "Devin CLI connected"
             } else {
@@ -883,16 +1122,90 @@ impl App {
         self.desktop.category = Category::All;
     }
 
+    fn adjacent_session(&mut self, forward: bool) {
+        let entries = self.matching_sessions();
+        let current = entries
+            .iter()
+            .position(|entry| Some(&entry.sel) == self.selected.as_ref());
+        let target = match (current, forward) {
+            (Some(index), true) => entries.get(index + 1),
+            (Some(index), false) => index.checked_sub(1).and_then(|i| entries.get(i)),
+            (None, true) => entries.first(),
+            (None, false) => entries.last(),
+        };
+        if let Some(entry) = target {
+            self.open_entry(entry.clone());
+        }
+    }
+
     pub fn desktop_shortcuts(&mut self, ctx: &Context) {
         if ctx.memory(|m| m.top_modal_layer().is_some()) || !self.chat.permissions.is_empty() {
             return;
         }
+        let pressed = |modifiers: Modifiers, key: Key| {
+            ctx.input_mut(|input| {
+                let count = input.events.len();
+                input.events.retain(|event| {
+                    !matches!(
+                        event,
+                        Event::Key { key: k, pressed: true, modifiers: m, .. }
+                            if *k == key && m.matches_exact(modifiers)
+                    )
+                });
+                input.events.len() != count
+            })
+        };
         let key = |k: Key| {
             let mut modifiers = Modifiers::COMMAND;
             modifiers.shift = self.prefs.desktop.shifted_shortcuts.contains(k.name());
-            ctx.input_mut(|i| i.modifiers.shift == modifiers.shift && i.consume_key(modifiers, k))
+            pressed(modifiers, k)
         };
-        if key(Key::K) {
+        let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
+        let typing = ctx.egui_wants_keyboard_input();
+        if pressed(shifted, Key::A) {
+            self.open_command_palette();
+            self.desktop.category = Category::Sessions;
+        } else if pressed(shifted, Key::L) {
+            if self.chatting && self.chat.is_cloud() && !self.chat.web_url.is_empty() {
+                ctx.copy_text(self.chat.web_url.clone());
+                self.notice = "Copied session link".into();
+            } else {
+                self.notice = "Open a Cloud session to copy its link.".into();
+            }
+        } else if !typing
+            && (pressed(Modifiers::SHIFT, Key::Questionmark)
+                || pressed(Modifiers::SHIFT, Key::Slash))
+        {
+            self.open_settings(SettingsTab::Shortcuts);
+        } else if pressed(Modifiers::CTRL, Key::Tab) || pressed(shifted, Key::CloseBracket) {
+            self.select_window_tab(0);
+        } else if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
+            || pressed(shifted, Key::OpenBracket)
+        {
+            self.select_window_tab(self.background.len().saturating_sub(1));
+        } else if pressed(Modifiers::COMMAND, Key::W) {
+            self.close_window_tab();
+        } else if pressed(shifted, Key::T) {
+            self.reopen_window_tab();
+        } else if pressed(Modifiers::COMMAND, Key::T) {
+            self.new_window_tab();
+        } else if pressed(Modifiers::COMMAND, Key::OpenBracket)
+            || (!typing && pressed(Modifiers::COMMAND, Key::ArrowLeft))
+        {
+            self.navigate_history(false);
+        } else if pressed(Modifiers::COMMAND, Key::CloseBracket)
+            || (!typing && pressed(Modifiers::COMMAND, Key::ArrowRight))
+        {
+            self.navigate_history(true);
+        } else if !typing
+            && (pressed(Modifiers::ALT, Key::ArrowUp) || pressed(Modifiers::ALT, Key::K))
+        {
+            self.adjacent_session(false);
+        } else if !typing
+            && (pressed(Modifiers::ALT, Key::ArrowDown) || pressed(Modifiers::ALT, Key::J))
+        {
+            self.adjacent_session(true);
+        } else if key(Key::K) {
             self.open_command_palette();
         } else if key(Key::N) {
             self.open_new();
@@ -1044,7 +1357,7 @@ impl App {
             }
         }
         for (i, tab) in self.background.iter().enumerate() {
-            choices.push((&tab.chat.title, Action::Tab(i)));
+            choices.push((tab.title(), Action::Tab(i)));
         }
         for (i, e) in entries.iter().enumerate() {
             choices.push((&e.title, Action::Session(i)));
@@ -1357,7 +1670,7 @@ impl App {
             Some(Action::Inbox) => self.desktop.inbox = true,
             Some(Action::Session(i)) => self.open_entry(entries[i].clone()),
             Some(Action::SessionLayout { list }) => self.open_session_layout(list),
-            Some(Action::Tab(i)) => self.activate_tab(i),
+            Some(Action::Tab(i)) => self.select_window_tab(i),
             Some(Action::Child) => self.start_child(),
             Some(Action::Export) => self.export_chat(),
             Some(Action::Analysis(profile)) => {

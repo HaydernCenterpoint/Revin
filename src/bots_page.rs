@@ -863,12 +863,23 @@ impl App {
         }
         if self.bots_page.active.is_none() {
             self.bots_page.sidebar_open = true;
-            ui.painter().text(center.center(), Align2::CENTER_CENTER,
-                "Select or create a bot", semi(14.), theme::sub());
+            if self.loading_bots() {
+                art::devin_logo_sized(ui.painter(), center.center(), 44., theme::desktop_card());
+            } else {
+                ui.painter().text(center.center(), Align2::CENTER_CENTER,
+                    "Select or create a bot", semi(14.), theme::sub());
+            }
         } else {
             self.bot_chat_area(ui, center, area.width() < 520.);
         }
         self.bot_modals(ui, area);
+    }
+
+    fn loading_bots(&self) -> bool {
+        theme::desktop()
+            && self.cloud.loading
+            && self.cloud.snap.bots.is_empty()
+            && self.prefs.bots.is_empty()
     }
 
     fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect, narrow: bool) {
@@ -947,6 +958,36 @@ impl App {
         );
         let mut body_ui = child(ui, body_r, "bots_sidebar_body");
         ScrollArea::vertical().auto_shrink([false, false]).show(&mut body_ui, |ui| {
+            if self.loading_bots() {
+                let fill = theme::desktop_card();
+                ui.add_space(4.);
+                for _ in 0..3 {
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
+                    ui.painter().circle_filled(row.left_center() + vec2(28., 0.), 18., fill);
+                    let width = (row.width() - 68.).clamp(0., 164.);
+                    for (dy, fraction) in [(-14., 0.66), (4., 1.)] {
+                        ui.painter().rect_filled(rect(row.left_center() + vec2(58., dy), width * fraction, 12.), 4, fill);
+                    }
+                }
+                if self.cloud.snap.sessions.is_empty() {
+                    ui.add_space(6.);
+                    ui.separator();
+                    ui.add_space(10.);
+                    let (panel, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 190.), Sense::hover());
+                    let start = panel.min + vec2(10., 0.);
+                    ui.painter().text(start, Align2::LEFT_TOP, "Sessions", semi(13.), theme::fg());
+                    ui.painter().rect_filled(rect(start + vec2(0., 36.), 112., 16.), 4, fill);
+                    let width = (panel.width() - 42.).clamp(0., 188.);
+                    for index in 0..3 {
+                        let row = start + vec2(0., 64. + index as f32 * 45.);
+                        ui.painter().rect_filled(rect(row, 16., 18.), 5, fill);
+                        ui.painter().rect_filled(rect(row + vec2(24., 0.), width, 16.), 5, fill);
+                        ui.painter().rect_filled(rect(row + vec2(24., 22.), width.min(80.), 12.), 4, fill);
+                    }
+                    return;
+                }
+            }
             let mut open_session = None;
             let mut select_cloud: Option<String> = None;
             let mut select_local: Option<LocalBot> = None;

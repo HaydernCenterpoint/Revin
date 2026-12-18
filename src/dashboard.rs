@@ -484,6 +484,52 @@ impl App {
         count_days(self.hub.sessions.iter().map(|s| s.created_at.as_str()))
     }
 
+    pub(super) fn local_usage(&self, ui: &mut Ui) {
+        let start = Local::now().date_naive() - Days::new(29);
+        let days = self.local_session_days();
+        let counts = (0..30)
+            .map(|i| {
+                let date = start + Days::new(i);
+                (date, days.get(&date).copied().unwrap_or_default())
+            })
+            .collect::<Vec<_>>();
+        let max = counts.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+        let total: u64 = counts.iter().map(|(_, n)| *n).sum();
+        ui.label(RichText::new("Local usage").font(semi(15.)));
+        ui.label(
+            RichText::new("Local Devin sessions started over the last 30 days").color(theme::fg2()),
+        );
+        card_frame().fill(theme::desktop_card()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(format!("{total} sessions")).size(17.));
+            let (chart, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 120.), Sense::hover());
+            let step = chart.width() / counts.len() as f32;
+            for (i, (date, count)) in counts.iter().enumerate() {
+                let left = chart.left() + i as f32 * step;
+                let height = chart.height() * *count as f32 / max as f32;
+                let bar = rect(
+                    pos2(left, chart.bottom() - height.max(1.)),
+                    (step - 3.).max(1.),
+                    height.max(1.),
+                );
+                let fill = if *count == 0 {
+                    theme::border()
+                } else {
+                    theme::primary()
+                };
+                ui.painter().rect_filled(bar, 2, fill);
+                if let Some(pos) = response.hover_pos()
+                    && (left..left + step).contains(&pos.x)
+                {
+                    response
+                        .clone()
+                        .on_hover_text(format!("{date} · {count} sessions"));
+                }
+            }
+        });
+    }
+
     /// GitHub PRs you authored, per local day they were opened and per day they were merged.
     fn github_pr_days(&self) -> (HashMap<NaiveDate, u64>, HashMap<NaiveDate, u64>) {
         let login = &self.github.login;

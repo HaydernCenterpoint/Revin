@@ -77,23 +77,34 @@ impl App {
 
     /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
     pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
-        // Keep the seven navigation rows clear of the footer at high zoom.
-        const MIN_HEIGHT: f32 = 374.;
-        if r.height() < MIN_HEIGHT {
+        // Reserve scrollable space for sessions below the expanded navigation.
+        let sessions = theme::desktop()
+            && !self.desktop_shell()
+            && matches!(self.view, View::Board | View::Split)
+            && r.width() >= 180.;
+        let min_height = if sessions {
+            510.
+        } else if self.desktop_shell() {
+            // Five rows above the divider and four controls in the footer.
+            196. + 158.
+        } else {
+            374.
+        };
+        if r.height() < min_height {
             let mut rail = child(ui, r, "short_rail");
             ScrollArea::vertical()
                 .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut rail, |ui| {
                     let (content, _) =
-                        ui.allocate_exact_size(vec2(r.width(), MIN_HEIGHT), Sense::hover());
-                    self.sidebar_content(ui, content, expand_t);
+                        ui.allocate_exact_size(vec2(r.width(), min_height), Sense::hover());
+                    self.sidebar_content(ui, content, expand_t, sessions);
                 });
         } else {
-            self.sidebar_content(ui, r, expand_t);
+            self.sidebar_content(ui, r, expand_t, sessions);
         }
     }
 
-    fn sidebar_content(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
+    fn sidebar_content(&mut self, ui: &mut Ui, r: Rect, expand_t: f32, sessions: bool) {
         let expand_t = expand_t.clamp(0., 1.);
         let desktop = self.desktop_shell();
         let background = if desktop {
@@ -106,6 +117,67 @@ impl App {
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
         );
+        let nav_bottom = if sessions {
+            self.session_navigation(ui, r, expand_t)
+        } else {
+            self.rail_navigation(ui, r, expand_t)
+        };
+        self.sidebar_footer(ui, r, expand_t, nav_bottom, background);
+    }
+
+    fn session_navigation(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) -> f32 {
+        use snapicon::Icon;
+        let mut y = r.top() + 15.;
+        for (icon, label) in [
+            (Icon::Plus, "New session"),
+            (Icon::Clock, "Automations"),
+            (Icon::ShieldCheck, "Security"),
+            (Icon::GitPr, "Review"),
+            (Icon::BookOpen, "Wiki"),
+            (Icon::Sliders, "Customize"),
+        ] {
+            let mut row = r;
+            if icon == Icon::Plus {
+                for (offset, action, name) in
+                    [(24., Icon::Bot, "Bots"), (54., Icon::Inbox, "Inbox")]
+                {
+                    let center = pos2(r.right() - offset, y);
+                    let button = hit(ui, Rect::from_center_size(center, vec2(28., 28.)), name)
+                        .on_hover_text(name);
+                    art::icon_resp(ui, center, action, 14., theme::fg2(), &button);
+                    if button.clicked() {
+                        if action == Icon::Bot {
+                            self.open_bots_page();
+                        } else {
+                            self.desktop.inbox = true;
+                        }
+                    }
+                }
+                row.max.x -= 64.;
+            }
+            if self
+                .sidebar_item(ui, row, y, icon, label, false, expand_t)
+                .clicked()
+            {
+                match icon {
+                    Icon::Plus => {
+                        self.open_new();
+                        self.goto_view(View::Sessions);
+                    }
+                    Icon::Clock => self.open_settings(SettingsTab::Automations),
+                    Icon::ShieldCheck => self.browse(&format!("{DEVIN_WEB}/settings/security")),
+                    Icon::GitPr => self.show_panel(SidePanel::Review),
+                    Icon::BookOpen => self.browse(&format!("{DEVIN_WEB}/wiki")),
+                    _ => self.open_tools(tools_view::ToolsTab::Plugins),
+                }
+            }
+            y += 31.;
+        }
+        y - 16.
+    }
+
+    fn rail_navigation(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) -> f32 {
+        let desktop = self.desktop_shell();
         let x = r.left() + RAIL_W * 0.5;
         let step = if desktop { 38. } else { 34. };
         let mut row_y = r.top() + if desktop { 22. } else { 24. };
@@ -306,8 +378,21 @@ impl App {
             None => {}
         }
 
+        row_y + 22.
+    }
+
+    fn sidebar_footer(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        expand_t: f32,
+        nav_bottom: f32,
+        background: Color32,
+    ) {
+        use snapicon::Icon;
+        let desktop = self.desktop_shell();
+        let x = r.left() + RAIL_W * 0.5;
         let footer_top = r.bottom() - if desktop { 158. } else { 122. };
-        let nav_bottom = row_y + 22.;
         let list_alpha = ((expand_t - 0.15) / 0.85).clamp(0., 1.);
         if list_alpha > 0.01 && r.width() > 90. && footer_top - nav_bottom > 44. {
             ui.painter().hline(
@@ -320,7 +405,7 @@ impl App {
                 pos2(r.right(), footer_top - 4.),
             );
             let mut mid = ui.new_child(UiBuilder::new().id_salt("sidebar_sessions").max_rect(mid_rect));
-            mid.set_clip_rect(mid_rect);
+            mid.set_clip_rect(ui.clip_rect().intersect(mid_rect));
             mid.multiply_opacity(list_alpha);
             let list_top = self.sessions_header(&mut mid, mid_rect);
             self.session_list_ui(

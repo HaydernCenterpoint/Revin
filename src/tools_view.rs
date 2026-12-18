@@ -246,14 +246,14 @@ impl App {
         );
         let mut body = child(ui, body_r.translate(vec2(0., (1. - t) * 10.)), "tools_body");
         body.multiply_opacity(t);
-        self.tool_content(&mut body);
+        self.tool_content(&mut body, false);
     }
 
-    fn tool_content(&mut self, body: &mut Ui) {
+    fn tool_content(&mut self, body: &mut Ui, focus_filter: bool) {
         match self.tools_tab {
             Mcp => self.tools_mcp(body),
             Models => self.tools_models(body),
-            Plugins => self.installed_plugins(body),
+            Plugins => self.installed_plugins(body, focus_filter),
             RulesSkills | Skills | Rules => self.tools_rules_skills(body),
             Account => self.tools_account(body),
         }
@@ -288,6 +288,23 @@ impl App {
                 semi(14.),
                 theme::fg(),
             );
+            let inbox = hit(
+                ui,
+                rect(side.right_top() + vec2(-36., 7.), 28., 28.),
+                "customize_inbox",
+            )
+            .on_hover_text("Inbox");
+            art::icon_resp(
+                ui,
+                inbox.rect.center(),
+                Icon::Inbox,
+                16.,
+                theme::fg2(),
+                &inbox,
+            );
+            if inbox.clicked() {
+                self.desktop.inbox = true;
+            }
         }
         let mut nav = child(
             ui,
@@ -369,15 +386,38 @@ impl App {
         let width = (panel.width() - 32.).min(700.);
         let x = panel.center().x - width / 2.;
         let y = panel.top() + if panel.height() >= 560. { 124. } else { 30. };
-        let title = if self.tools_tab == Plugins {
-            "Installed plugins"
+        let plugins = self.tools_tab == Plugins;
+        let mut focus_filter = false;
+        if plugins {
+            let org = &self.cloud.snap.billing.org_name;
+            let title = if org.is_empty() {
+                "Installed plugins".to_owned()
+            } else {
+                format!("Installed plugins in {org}")
+            };
+            centered_label(ui, pos2(x, y), &title, semi(17.), theme::fg(), width - 98.);
+            let search = hit(
+                ui,
+                rect(pos2(x + width - 94., y - 14.), 28., 28.),
+                "customize_search",
+            )
+            .on_hover_text("Search plugins");
+            art::icon_resp(
+                ui,
+                search.rect.center(),
+                Icon::Search,
+                15.,
+                theme::fg2(),
+                &search,
+            );
+            focus_filter = search.clicked();
         } else {
-            name
-        };
-        centered_label(ui, pos2(x, y), title, semi(17.), theme::fg(), width - 90.);
+            centered_label(ui, pos2(x, y), name, semi(17.), theme::fg(), width - 90.);
+        }
+        let refresh_x = x + width - if slug.is_empty() { 30. } else { 60. };
         let refresh = hit(
             ui,
-            rect(pos2(x + width - 30., y - 14.), 28., 28.),
+            rect(pos2(refresh_x, y - 14.), 28., 28.),
             "customize_refresh",
         )
         .on_hover_text("Refresh");
@@ -395,7 +435,7 @@ impl App {
         if !slug.is_empty() {
             let manage = hit(
                 ui,
-                rect(pos2(x + width - 64., y - 14.), 28., 28.),
+                rect(pos2(x + width - 30., y - 14.), 28., 28.),
                 "customize_manage",
             )
             .on_hover_text(format!("Manage {name} in Devin Cloud"));
@@ -411,9 +451,12 @@ impl App {
                 self.browse(&format!("{}/customize?tab={slug}", account::DEVIN_WEB));
             }
         }
-        let bounds = Rect::from_min_max(pos2(x, y + 30.), pos2(x + width, panel.bottom() - 16.));
+        let bounds = Rect::from_min_max(
+            pos2(x, y + if plugins { 19. } else { 30. }),
+            pos2(x + width, panel.bottom() - 16.),
+        );
         let mut body = child(ui, bounds, "customize_content");
-        self.tool_content(&mut body);
+        self.tool_content(&mut body, focus_filter);
     }
 
     fn tools_mcp(&mut self, ui: &mut Ui) {
@@ -604,13 +647,24 @@ impl App {
         }
     }
 
-    fn installed_plugins(&mut self, ui: &mut Ui) {
+    fn installed_plugins(&mut self, ui: &mut Ui, focus_filter: bool) {
         ui.label(RichText::new("Bundles of rules, skills, hooks, MCPs, and subagents installed across cloud and local").color(theme::fg2()));
         ui.add_space(18.);
-        let (field, _) =
-            ui.allocate_exact_size(vec2(ui.available_width().min(360.), 30.), Sense::hover());
-        search_field(ui, field, &mut self.skill_filter, "Search plugins");
-        ui.add_space(12.);
+        let search_id = ui.make_persistent_id("plugin_search");
+        if focus_filter
+            || !self.skill_filter.is_empty()
+            || ui.data(|data| data.get_temp::<bool>(search_id).unwrap_or_default())
+        {
+            let (field, _) =
+                ui.allocate_exact_size(vec2(ui.available_width().min(360.), 30.), Sense::hover());
+            let search = search_field(ui, field, &mut self.skill_filter, "Search plugins");
+            if focus_filter {
+                search.request_focus();
+            }
+            let focused = search.has_focus() || focus_filter;
+            ui.data_mut(|data| data.insert_temp(search_id, focused));
+            ui.add_space(12.);
+        }
         let filter = self.skill_filter.trim().to_lowercase();
         let plugins: Vec<_> = self
             .hub
@@ -624,7 +678,32 @@ impl App {
                 let columns = if ui.available_width() >= 540. { 2 } else { 1 };
                 if plugins.is_empty() {
                     if self.hub.loading {
-                        ui.spinner();
+                        let fill = theme::desktop_card();
+                        let (heading, _) = ui.allocate_exact_size(vec2(96., 20.), Sense::hover());
+                        ui.painter().rect_filled(heading, 6, fill);
+                        for _ in 0..2 {
+                            ui.columns(columns, |panes| {
+                                for pane in panes {
+                                    let (row, _) = pane.allocate_exact_size(
+                                        vec2(pane.available_width(), 52.),
+                                        Sense::hover(),
+                                    );
+                                    let start = row.left_center() - vec2(0., 18.);
+                                    pane.painter().rect_filled(rect(start, 36., 36.), 8, fill);
+                                    for (dy, fraction) in [(4., 0.45), (24., 0.72)] {
+                                        pane.painter().rect_filled(
+                                            rect(
+                                                start + vec2(48., dy),
+                                                (row.width() - 48.).max(0.) * fraction,
+                                                10.,
+                                            ),
+                                            4,
+                                            fill,
+                                        );
+                                    }
+                                }
+                            });
+                        }
                     } else if !self.hub.ready && !self.hub.last_error.is_empty() {
                         ui.colored_label(theme::red(), &self.hub.last_error);
                     } else if !filter.is_empty() {

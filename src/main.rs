@@ -531,19 +531,23 @@ struct App {
 }
 
 impl App {
-    pub fn goto_view(&mut self, v: View) {
-        self.desktop.sidebar_overlay = false;
-        let page = match v {
+    fn page(&self, v: View) -> Page {
+        match v {
             View::Settings => Page::Settings(self.settings_tab),
             View::Tools => Page::Tools(self.tools_tab),
             _ => Page::View(v),
-        };
+        }
+    }
+
+    pub fn goto_view(&mut self, v: View) {
+        self.desktop.sidebar_overlay = false;
+        let page = self.page(v);
         if self.nav_history.get(self.nav_pos) != Some(&page) {
             self.nav_history.truncate(self.nav_pos + 1);
             self.nav_history.push(page);
             self.nav_pos = self.nav_history.len() - 1;
-            self.view = v;
         }
+        self.view = v;
     }
 
     pub fn set_theme(&mut self, id: theme::ThemeId) {
@@ -1181,12 +1185,11 @@ impl App {
 
         // Back / forward through visited views.
         let nav = rect(pos2(nav_x, y - 14.), 52., 28.);
-        let back_ok = self.nav_pos > 0;
-        let fwd_ok = self.nav_pos + 1 < self.nav_history.len();
+        let back_ok = self.history_target(false).is_some();
+        let fwd_ok = self.history_target(true).is_some();
         let back_r = rect(nav.min, 26., 28.);
         if hit(ui, back_r, "tb_back").clicked() && back_ok {
-            self.nav_pos -= 1;
-            self.restore_view();
+            self.navigate_history(false);
         }
         art::chevron(
             &p,
@@ -1196,8 +1199,7 @@ impl App {
         );
         let fwd_r = rect(nav.min + vec2(26., 0.), 26., 28.);
         if hit(ui, fwd_r, "tb_fwd").clicked() && fwd_ok {
-            self.nav_pos += 1;
-            self.restore_view();
+            self.navigate_history(true);
         }
         art::chevron(
             &p,
@@ -1386,8 +1388,21 @@ impl App {
         }
     }
 
-    fn restore_view(&mut self) {
-        let page = self.nav_history[self.nav_pos];
+    fn history_target(&self, forward: bool) -> Option<usize> {
+        if forward {
+            (self.nav_pos + 1 < self.nav_history.len()).then_some(self.nav_pos + 1)
+        } else {
+            self.nav_pos.checked_sub(1)
+        }
+    }
+
+    fn navigate_history(&mut self, forward: bool) {
+        let Some(index) = self.history_target(forward) else {
+            return;
+        };
+        self.nav_pos = index;
+        self.desktop.sidebar_overlay = false;
+        let page = self.nav_history[index];
         self.view = page.view();
         match page {
             Page::Settings(tab) => {
@@ -1483,6 +1498,9 @@ impl eframe::App for App {
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
         self.art.animated = self.prefs.desktop.animated_bg;
         let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
+        if signed_in {
+            self.desktop_shortcuts(&ctx);
+        }
         let ease = emath::easing::cubic_out;
         let agents = signed_in && self.agents_window(screen.width());
         let desktop = signed_in && self.desktop_shell();
@@ -1528,9 +1546,6 @@ impl eframe::App for App {
             self.terminal_drawer(&mut drawer, term_rect);
         }
 
-        if signed_in {
-            self.desktop_shortcuts(&ctx);
-        }
         if desktop {
             ui.painter().rect_filled(area, 0, theme::window_bar());
             area.max -= vec2(6., 6.);
@@ -1829,6 +1844,7 @@ fn main() -> eframe::Result {
             let prefs_path = dir.join("prefs.json");
             let history = store::load_for_startup(&path);
             let prefs = store::load_prefs(&prefs_path);
+            theme::set_high_contrast(prefs.desktop.high_contrast);
             theme::apply_visuals(ctx, prefs.theme);
             if let Some(color) = prefs.desktop.icon_color {
                 ctx.send_viewport_cmd(ViewportCommand::Icon(Some(

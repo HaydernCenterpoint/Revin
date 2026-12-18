@@ -8,6 +8,8 @@ impl App {
         theme::desktop()
             && match self.view {
                 View::Sessions => self.chatting,
+                View::Board => self.needs_sidebar_overlay(),
+                View::Split => self.chat.is_cloud() || self.needs_sidebar_overlay(),
                 View::Editor => false,
                 _ => true,
             }
@@ -85,7 +87,14 @@ impl App {
             }
         }
         let start = x + 162.;
-        let width = (end - start - 34.).min(160.);
+        // Reserve the overflow button while more tabs might follow.
+        let overflow_width = 30.;
+        let reserve = if self.background.is_empty() {
+            0.
+        } else {
+            overflow_width
+        };
+        let width = (end - start - 34. - reserve).min(160.);
         if width >= 56. {
             let tab = rect(pos2(start, y - 14.), width, 28.);
             ui.painter().rect_filled(tab, 6, theme::tint(15));
@@ -116,22 +125,71 @@ impl App {
                 self.open_command_palette();
             }
         }
-        let plus_x = if width >= 56. {
+        let mut plus_x = if width >= 56. {
             start + width + 18.
         } else {
             start + 12.
         };
+        let mut select = None;
+        for (index, tab) in self.background.iter().enumerate() {
+            let reserve = if index + 1 == self.background.len() {
+                0.
+            } else {
+                overflow_width
+            };
+            let width = (end - plus_x - 20. - reserve).min(160.);
+            if width < 92. {
+                if plus_x + 12. > end {
+                    break;
+                }
+                let bounds = Rect::from_center_size(pos2(plus_x, y), vec2(24., 24.));
+                let more = hit(ui, bounds, "hidden_tabs").on_hover_text("More tabs");
+                art::icon_resp(ui, bounds.center(), Icon::More, 14., theme::fg2(), &more);
+                motion::menu_end(&more, 210., |ui| {
+                    ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                        for (i, hidden) in self.background.iter().enumerate().skip(index) {
+                            if ui
+                                .add(Button::new(hidden.title()).truncate().frame(false))
+                                .clicked()
+                            {
+                                select = Some(i);
+                            }
+                        }
+                    });
+                });
+                plus_x += overflow_width;
+                break;
+            }
+            let bounds = rect(pos2(plus_x - 14., y - 14.), width, 28.);
+            let response =
+                hit(ui, bounds, &format!("window_tab_{index}")).on_hover_text(tab.title());
+            selection_fill(ui, bounds, &response, false);
+            centered_label(
+                ui,
+                bounds.left_center() + vec2(10., 0.),
+                tab.title(),
+                FontId::proportional(13.),
+                theme::fg2(),
+                width - 20.,
+            );
+            if response.clicked() {
+                select = Some(index);
+            }
+            plus_x += width + 4.;
+        }
+        if let Some(index) = select {
+            self.select_window_tab(index);
+        }
         if plus_x + 12. <= end {
             let plus = hit(
                 ui,
                 rect(pos2(plus_x - 12., y - 12.), 24., 24.),
                 "desktop_new",
             )
-            .on_hover_text("New session");
+            .on_hover_text("New window tab");
             art::icon_resp(ui, plus.rect.center(), Icon::Plus, 14., theme::fg2(), &plus);
             if plus.clicked() {
-                self.open_new();
-                self.goto_view(View::Sessions);
+                self.new_window_tab();
             }
         }
     }
@@ -143,11 +201,12 @@ impl App {
 
     pub(super) fn needs_sidebar_overlay(&self) -> bool {
         let width = self.ctx.content_rect().width();
-        self.desktop_shell()
+        theme::desktop()
             && match self.view {
                 View::Browser => width < 860.,
                 View::Split => !self.agents_window(width),
-                View::Board | View::Sessions => width < 760.,
+                View::Board => width < 760.,
+                View::Sessions => self.chatting && width < 760.,
                 _ => false,
             }
     }
@@ -183,27 +242,20 @@ impl App {
 
     fn history_buttons(&mut self, ui: &mut Ui, center: Pos2, salt: &str) {
         for (forward, offset) in [(false, -14.5), (true, 14.5)] {
-            let next = if forward {
-                self.nav_pos.checked_add(1)
-            } else {
-                self.nav_pos.checked_sub(1)
-            };
-            let target = next.filter(|&index| index < self.nav_history.len());
             let direction = if forward { 1. } else { -1. };
             let c = center + vec2(offset, 0.);
             let r = Rect::from_center_size(c, vec2(24., 24.));
-            let enabled = target.is_some();
+            let enabled = self.history_target(forward).is_some();
             let ink = if enabled {
                 theme::fg2()
             } else {
                 theme::fg2().gamma_multiply(0.65)
             };
-            if let Some(index) = target {
+            if enabled {
                 let label = if forward { "Forward" } else { "Back" };
                 let response = hit(ui, r, &format!("{salt}_{label}")).on_hover_text(label);
                 if response.clicked() {
-                    self.nav_pos = index;
-                    self.restore_view();
+                    self.navigate_history(forward);
                 }
             }
             let tip = c + vec2(5. * direction, 0.);
