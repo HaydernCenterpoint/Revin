@@ -120,13 +120,17 @@ fn value_row(ui: &mut Ui, label: &str, value: &str) {
 
 /// Titled card used by every Settings tab.
 pub(super) fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).font(semi(13.5)).color(theme::fg()));
+    ui.label(RichText::new(title).font(semi(14.)).color(theme::fg()));
     ui.add_space(6.);
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
     });
-    ui.add_space(18.);
+    ui.add_space(if theme::desktop() {
+        36. - ui.spacing().item_spacing.y
+    } else {
+        18.
+    });
 }
 
 fn kv(ui: &mut Ui, key: &str, value: &str) {
@@ -408,7 +412,10 @@ impl App {
     }
 
     pub fn settings_screen(&mut self, ui: &mut Ui, area: Rect) {
-        self.backdrop(ui, area);
+        let desktop = theme::desktop();
+        if !desktop {
+            self.backdrop(ui, area);
+        }
         let tabs = [
             (SettingsTab::Account, '\u{e77b}', "Account", "Profile, plan usage, connected services, and sign-in"),
             (SettingsTab::Desktop, '\u{e7f4}', "Desktop", "Color themes, wallpaper motion, interface scale, and shortcuts"),
@@ -422,13 +429,21 @@ impl App {
             (SettingsTab::About, '\u{e897}', "About", "Version details, runtime paths, and diagnostics"),
         ];
         let col_w = (area.width() - 48.).min(1040.);
-        let shell = Rect::from_min_max(
-            pos2(area.center().x - col_w / 2., area.top() + 18.),
-            pos2(area.center().x + col_w / 2., area.bottom() - 18.),
-        );
-        let nav_w = 200.;
+        let shell = if desktop {
+            area
+        } else {
+            Rect::from_min_max(
+                pos2(area.center().x - col_w / 2., area.top() + 18.),
+                pos2(area.center().x + col_w / 2., area.bottom() - 18.),
+            )
+        };
+        let narrow = shell.width() < 700.;
+        let nav_w = if narrow { 52. } else { 200. };
         let nav_r = Rect::from_min_max(shell.min, pos2(shell.left() + nav_w, shell.max.y));
-        let main_r = Rect::from_min_max(pos2(nav_r.right(), shell.top()), shell.max);
+        let mut main_r = Rect::from_min_max(pos2(nav_r.right(), shell.top()), shell.max);
+        if desktop {
+            main_r = main_r.shrink2(vec2(((main_r.width() - 700.) * 0.5).max(0.), 0.));
+        }
 
         // Elevated frosted two-pane Settings window shell.
         let p = ui.painter().clone();
@@ -446,38 +461,52 @@ impl App {
             ch.b(),
             if theme::is_light() { 244 } else { 240 },
         );
-        p.rect_filled(shell, 14, main_fill);
-        p.rect_filled(
-            nav_r,
-            CornerRadius { nw: 14, sw: 14, ne: 0, se: 0 },
-            nav_fill,
-        );
+        if desktop {
+            p.rect_filled(shell, 0, bg);
+            p.rect_filled(nav_r, 0, ch);
+        } else {
+            p.rect_filled(shell, 14, main_fill);
+            p.rect_filled(
+                nav_r,
+                CornerRadius {
+                    nw: 14,
+                    sw: 14,
+                    ne: 0,
+                    se: 0,
+                },
+                nav_fill,
+            );
+            p.rect_stroke(
+                shell,
+                14,
+                Stroke::new(1., theme::border()),
+                StrokeKind::Inside,
+            );
+        }
         p.line_segment(
             [pos2(nav_r.right(), shell.top()), pos2(nav_r.right(), shell.bottom())],
             Stroke::new(1., theme::border_subtle()),
         );
-        p.rect_stroke(shell, 14, Stroke::new(1., theme::border()), StrokeKind::Inside);
+        if !narrow {
+            p.text(
+                pos2(nav_r.left() + 18., nav_r.top() + 26.),
+                Align2::LEFT_CENTER,
+                "Settings",
+                semi(18.),
+                theme::fg(),
+            );
+            let theme_sub = format!("{} theme", self.prefs.theme.palette().name);
+            p.text(
+                pos2(nav_r.left() + 18., nav_r.top() + 45.),
+                Align2::LEFT_CENTER,
+                theme_sub,
+                FontId::proportional(11.5),
+                theme::sub(),
+            );
+        }
 
-        // Left navigation header.
-        p.text(
-            pos2(nav_r.left() + 18., nav_r.top() + 26.),
-            Align2::LEFT_CENTER,
-            "Settings",
-            semi(18.),
-            theme::fg(),
-        );
-        let theme_sub = format!("{} theme", self.prefs.theme.palette().name);
-        p.text(
-            pos2(nav_r.left() + 18., nav_r.top() + 45.),
-            Align2::LEFT_CENTER,
-            theme_sub,
-            FontId::proportional(11.5),
-            theme::sub(),
-        );
-
-        // Sliding active pill + left accent bar for the Settings tabs.
-        let nav_top = nav_r.top() + 66.;
-        let step = ((nav_r.height() - 82.) / tabs.len() as f32).clamp(24., 36.);
+        let nav_top = nav_r.top() + if narrow { 10. } else { 66. };
+        let step = ((nav_r.bottom() - nav_top - 10.) / tabs.len() as f32).clamp(24., 36.);
         let row_y = |i: usize| nav_top + i as f32 * step;
         let active = tabs
             .iter()
@@ -487,65 +516,83 @@ impl App {
             ui.ctx()
                 .animate_value_with_time(Id::unique("settings_tab_slide"), row_y(active), 0.2);
         let pill_r = rect(pos2(nav_r.left() + 10., y), nav_w - 20., step - 4.);
-        p.rect_filled(
-            pill_r,
-            8,
-            theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.22 }),
-        );
-        p.rect_filled(
-            rect(pos2(pill_r.left() + 2., pill_r.top() + 6.), 3., (pill_r.height() - 12.).max(8.)),
-            2,
-            theme::primary(),
-        );
+        let selected = if desktop {
+            theme::tint(16)
+        } else {
+            theme::primary().gamma_multiply(0.16)
+        };
+        p.rect_filled(pill_r, 6, selected);
         for (i, (tab, icon, label, _)) in tabs.into_iter().enumerate() {
             let r = rect(pos2(nav_r.left() + 10., row_y(i)), nav_w - 20., step - 4.);
             let resp = hit(ui, r, label);
+            let resp = if narrow {
+                resp.on_hover_text(label)
+            } else {
+                resp
+            };
             if resp.clicked() {
                 self.settings_tab = tab;
             }
             let is_cur = tab == self.settings_tab;
-            let color = if is_cur { theme::primary() } else { theme::fg2() };
+            let color = if is_cur || resp.hovered() {
+                theme::fg()
+            } else {
+                theme::fg2()
+            };
             art::glyph_resp(
                 ui,
-                pos2(r.left() + 20., r.center().y),
+                if narrow {
+                    r.center()
+                } else {
+                    pos2(r.left() + 20., r.center().y)
+                },
                 icon,
                 13.,
                 color,
                 &resp,
             );
+            if narrow {
+                continue;
+            }
             ui.painter().text(
                 pos2(r.left() + 38., r.center().y),
                 Align2::LEFT_CENTER,
                 label,
-                if is_cur { semi(13.5) } else { FontId::proportional(13.5) },
+                if is_cur {
+                    semi(13.)
+                } else {
+                    FontId::proportional(13.)
+                },
                 color,
             );
         }
 
         // Right pane header bar.
         let (_, active_icon, active_title, active_desc) = tabs[active];
-        let hdr_h = 64.;
-        let hdr_r = rect(main_r.min, main_r.width(), hdr_h);
+        let padding = if desktop { 30. } else { 24. };
+        let top = if desktop { 40. } else { 16. };
+        let hdr_r = rect(main_r.min, main_r.width(), top + 48.);
         art::glyph(
             &p,
-            pos2(hdr_r.left() + 30., hdr_r.top() + 26.),
+            pos2(hdr_r.left() + padding + 8., hdr_r.top() + top + 10.),
             active_icon,
             15.,
             theme::primary(),
         );
         p.text(
-            pos2(hdr_r.left() + 48., hdr_r.top() + 26.),
+            pos2(hdr_r.left() + padding + 24., hdr_r.top() + top + 10.),
             Align2::LEFT_CENTER,
             active_title,
             semi(17.),
             theme::fg(),
         );
-        p.text(
-            pos2(hdr_r.left() + 24., hdr_r.top() + 47.),
-            Align2::LEFT_CENTER,
+        centered_label(
+            ui,
+            pos2(hdr_r.left() + padding, hdr_r.top() + top + 31.),
             active_desc,
-            FontId::proportional(12.5),
+            FontId::proportional(13.),
             theme::sub(),
+            hdr_r.width() - 2. * padding,
         );
         p.line_segment(
             [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
@@ -558,8 +605,8 @@ impl App {
             motion::OPEN,
         );
         let body_r = Rect::from_min_max(
-            pos2(main_r.left() + 24., hdr_r.bottom() + 14.),
-            pos2(main_r.right() - 24., main_r.bottom() - 16.),
+            pos2(main_r.left() + padding, hdr_r.bottom() + 14.),
+            pos2(main_r.right() - padding, main_r.bottom() - 16.),
         );
         let mut body = child(
             ui,
@@ -567,6 +614,9 @@ impl App {
             "settings_body",
         );
         body.multiply_opacity(t);
+        if desktop {
+            body.spacing_mut().interact_size.y = 28.;
+        }
         ScrollArea::vertical()
             .id_salt(self.settings_tab)
             .show(&mut body, |ui| {

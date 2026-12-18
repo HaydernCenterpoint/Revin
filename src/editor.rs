@@ -723,7 +723,15 @@ impl App {
         } else {
             self.sidebar
         };
-        if show_explorer {
+        if show_explorer && area.width() < 488. {
+            if self.editor.tabs.is_empty() && self.editor.diff_view.is_none() {
+                self.explorer(ui, area);
+                return;
+            }
+            let explorer = rect(area.min, area.width(), area.height() * 0.4);
+            self.explorer(&mut child(ui, explorer, "stacked_explorer"), explorer);
+            area.min.y = explorer.bottom();
+        } else if show_explorer {
             self.explorer(ui, rect(area.min, 248., area.height()));
             area.min.x += 248.;
         }

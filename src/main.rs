@@ -16,6 +16,7 @@ mod browser;
 mod byom;
 mod chat;
 mod cloud;
+mod composer;
 mod dashboard;
 mod desktop;
 mod directory;
@@ -44,6 +45,7 @@ mod workspaces;
 mod ws;
 
 use chrono::Local;
+use composer::Composer;
 use eframe::egui::*;
 use std::{env, fs, path::PathBuf};
 use store::{Prefs, Session};
@@ -253,7 +255,7 @@ fn composer_toolbar_top(r: Rect) -> f32 {
 fn composer_frame(ui: &Ui, r: Rect, radius: u8) {
     let p = ui.painter();
     if theme::desktop() {
-        p.rect_filled(r, radius, theme::bg());
+        p.rect_filled(r, radius, theme::surface());
         p.rect_stroke(r, radius, Stroke::new(1., theme::border()), StrokeKind::Inside);
         return;
     }

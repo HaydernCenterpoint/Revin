@@ -119,7 +119,11 @@ impl Browser {
         area: Rect,
         chatting: bool,
     ) -> Option<String> {
-        let mut panel = child(ui, area.shrink(6.), "browser");
+        let mut panel = child(ui, area.shrink(8.), "browser");
+        if theme::desktop() {
+            panel.painter().rect_filled(area, 0, theme::bg());
+            panel.spacing_mut().interact_size.y = 28.;
+        }
         let ui = &mut panel;
         if let Some(rx) = &self.location
             && let Some(address) = rx.try_iter().last()
@@ -152,6 +156,8 @@ impl Browser {
             }
             let address = ui.add(
                 TextEdit::singleline(&mut self.address)
+                    .align(Align2::LEFT_CENTER)
+                    .font(FontId::proportional(13.))
                     .desired_width((ui.available_width() - 52.).max(120.))
                     .hint_text("https:// or http://localhost:port"),
             );

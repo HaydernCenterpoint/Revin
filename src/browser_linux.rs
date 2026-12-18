@@ -30,6 +30,8 @@ impl Browser {
         panel.heading("Open in your default browser");
         let address = panel.add(
             TextEdit::singleline(&mut self.address)
+                .align(Align2::LEFT_CENTER)
+                .font(FontId::proportional(13.))
                 .desired_width(f32::INFINITY)
                 .hint_text("https:// or http://localhost:port"),
         );

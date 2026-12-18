@@ -842,7 +842,21 @@ impl App {
         }
         ui.painter().rect_filled(area, 0, theme::bg());
         let mut left = area;
-        let side_w = if self.bots_page.sidebar_open { 236. } else { 0. };
+        let drawer_w = if self.bots_page.settings_open {
+            320.
+        } else {
+            0.
+        };
+        if area.width() - drawer_w < 300. {
+            self.bot_settings_drawer(ui, area);
+            self.bot_modals(ui, area);
+            return;
+        }
+        let side_w = if self.bots_page.sidebar_open && area.width() - drawer_w >= 520. {
+            236.
+        } else {
+            0.
+        };
         if side_w > 0. {
             left.max.x = area.left() + side_w;
             self.bots_sidebar(ui, left);
@@ -1160,14 +1174,43 @@ impl App {
         ui.painter().line_segment([top.left_bottom(), top.right_bottom()], Stroke::new(1., theme::border_subtle()));
         let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
         let lh_label = format!("Local Hands · {}", short(&folder_name, 16));
-        let lh_w = (text_width(ui, &lh_label, FontId::proportional(11.5)) + 52.).clamp(124., 260.);
+        let lh_w = (text_width(ui, &lh_label, FontId::proportional(11.5)) + 52.)
+            .clamp(124., 260.)
+            .min((top.width() - 156.).max(52.));
         let lh = rect(pos2(top.left() + 14., top.center().y - 14.), lh_w, 28.);
         let lhr = hit(ui, lh, "bot_local_hands").on_hover_text("Local Hands workspace");
         ui.painter().rect_filled(lh, 14, theme::surface());
-        ui.painter().rect_stroke(lh, 14, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
-        art::icon_resp(ui, pos2(lh.left() + 15., lh.center().y), Icon::Monitor, 12., theme::fg2(), &lhr);
-        ui.painter().text(pos2(lh.left() + 31., lh.center().y), Align2::LEFT_CENTER, lh_label, FontId::proportional(11.5), theme::fg2());
-        ui.painter().circle_filled(pos2(lh.right() - 12., lh.center().y), 3., if self.hub.ready { theme::green() } else { theme::sub() });
+        ui.painter().rect_stroke(
+            lh,
+            14,
+            Stroke::new(1., theme::border_subtle()),
+            StrokeKind::Inside,
+        );
+        art::icon_resp(
+            ui,
+            pos2(lh.left() + 15., lh.center().y),
+            Icon::Monitor,
+            12.,
+            theme::fg2(),
+            &lhr,
+        );
+        centered_label(
+            ui,
+            pos2(lh.left() + 31., lh.center().y),
+            &lh_label,
+            FontId::proportional(11.5),
+            theme::fg2(),
+            lh.width() - 50.,
+        );
+        ui.painter().circle_filled(
+            pos2(lh.right() - 12., lh.center().y),
+            3.,
+            if self.hub.ready {
+                theme::green()
+            } else {
+                theme::sub()
+            },
+        );
         if lhr.clicked() {
             self.bots_page.local_hands_open = !self.bots_page.local_hands_open;
         }
@@ -1236,8 +1279,27 @@ impl App {
             }
         }
 
-        let composer_h = 112. + if self.call.is_some() || self.want_call { 42. } else { 0. };
-        let transcript_r = Rect::from_min_max(pos2(area.left(), top.bottom()), pos2(area.right(), area.bottom() - composer_h));
+        let composer_w = (area.width() - 20.).min(700.);
+        let layout = Composer::new(composer_w, false);
+        let composer_h = layout
+            .height(
+                ui,
+                composer_w,
+                &self.bots_page.composer_draft,
+                !self.attachments.is_empty(),
+                0.,
+            )
+            .min((area.height() - 160.).max(130.))
+            + 16.
+            + if self.call.is_some() || self.want_call {
+                40.
+            } else {
+                0.
+            };
+        let transcript_r = Rect::from_min_max(
+            pos2(area.left(), top.bottom()),
+            pos2(area.right(), area.bottom() - composer_h),
+        );
         let col_w = transcript_r.width().min(780.);
         let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
         let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
@@ -1409,7 +1471,6 @@ impl App {
             });
         }
 
-        let composer_w = (area.width() - 52.).clamp(320., 680.);
         let mut y = area.bottom() - composer_h + 8.;
         if self.call.is_some() || self.want_call {
             let cr = rect(pos2(area.center().x - composer_w * 0.5, y), composer_w, 34.);
@@ -1435,29 +1496,35 @@ impl App {
             y += 40.;
         }
 
-        let comp = rect(pos2(area.center().x - composer_w * 0.5, y), composer_w, area.bottom() - y - 8.);
-        ui.painter().rect_filled(comp, 16, theme::surface());
-        ui.painter().rect_stroke(comp, 16, Stroke::new(1., theme::border()), StrokeKind::Inside);
-
-        let mut text_top = comp.top() + 10.;
+        let comp = rect(
+            pos2(area.center().x - composer_w * 0.5, y),
+            composer_w,
+            area.bottom() - y - 8.,
+        );
+        ui.painter()
+            .rect_filled(comp, layout.radius, theme::surface());
+        ui.painter().rect_stroke(
+            comp,
+            layout.radius,
+            Stroke::new(1., theme::border()),
+            StrokeKind::Inside,
+        );
+        let padding = layout.inset + 4.;
+        let mut text_top = comp.top() + padding;
         if !self.attachments.is_empty() {
-            let mut row_ui = child(ui, rect(pos2(comp.left() + 12., text_top), comp.width() - 24., 24.), "bot_attachment_chips");
-            row_ui.horizontal_wrapped(|ui| {
-                let mut remove = None;
-                for (i, (name, _)) in self.attachments.iter().enumerate() {
-                    Frame::new().fill(theme::surface_alt()).corner_radius(8).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(short(name, 28)).size(11.).color(theme::fg2()));
-                            if ui.small_button("×").clicked() { remove = Some(i); }
-                        });
-                    });
-                }
-                if let Some(i) = remove { self.attachments.remove(i); }
-            });
-            text_top += 29.;
+            let row = rect(
+                pos2(comp.left() + padding, text_top),
+                comp.width() - padding * 2.,
+                24.,
+            );
+            self.attachment_chips(&mut child(ui, row, "bot_attachment_chips"));
+            text_top += 40.;
         }
 
-        let input_rect = Rect::from_min_max(pos2(comp.left() + 16., text_top), pos2(comp.right() - 16., comp.bottom() - 40.));
+        let input_rect = Rect::from_min_max(
+            pos2(comp.left() + padding, text_top),
+            pos2(comp.right() - padding, layout.toolbar_top(comp)),
+        );
         let mut input_ui = child(ui, input_rect, "bot_prompt_input");
         let prompt_id = Id::unique("bot_prompt_text");
         let focused = input_ui.ctx().memory(|m| m.has_focus(prompt_id));
@@ -1476,7 +1543,7 @@ impl App {
                     .hint_text(RichText::new(format!("Ask {} to build features, fix bugs, or work on your code", bot_name)).color(theme::sub())),
             );
         });
-        let controls_y = comp.bottom() - 21.;
+        let controls_y = layout.toolbar_top(comp) + 14.;
         let attach_r = Rect::from_center_size(pos2(comp.left() + 26., controls_y), vec2(28., 28.));
         let attach = hit(ui, attach_r, "bot_attach").on_hover_text("Attach files");
         art::icon_resp(ui, attach_r.center(), Icon::Paperclip, 13.5, theme::fg2(), &attach);
@@ -1484,7 +1551,7 @@ impl App {
             self.attach_file();
         }
 
-        let mut x = comp.right() - 24.;
+        let mut x = comp.right() - layout.inset - 14.;
         let send_r = Rect::from_center_size(pos2(x, controls_y), vec2(29., 29.));
         let can_send = !self.bots_page.composer_draft.trim().is_empty() || !self.attachments.is_empty();
         let sending = self.chat.waiting;

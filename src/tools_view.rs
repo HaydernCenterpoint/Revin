@@ -40,35 +40,73 @@ fn key_values(ui: &mut Ui, salt: &str, rows: &[(&str, String)]) {
 
 impl App {
     pub fn tools_screen(&mut self, ui: &mut Ui, area: Rect) {
-        self.backdrop(ui, area);
-        let col_w = (area.width() - 48.).clamp(560., 1020.);
+        let desktop = theme::desktop();
+        if desktop {
+            ui.painter().rect_filled(area, 0, theme::bg());
+        } else {
+            self.backdrop(ui, area);
+        }
+        let col_w = if desktop {
+            area.width().min(700.)
+        } else {
+            (area.width() - 48.).min(1020.)
+        };
+        let margin = if desktop { 0. } else { 18. };
         let shell = Rect::from_min_max(
-            pos2(area.center().x - col_w / 2., area.top() + 18.),
-            pos2(area.center().x + col_w / 2., area.bottom() - 18.),
+            pos2(area.center().x - col_w / 2., area.top() + margin),
+            pos2(area.center().x + col_w / 2., area.bottom() - margin),
         );
-        let hdr_h = 98.;
+        let hdr_h = if desktop { 122. } else { 98. };
         let hdr_r = rect(shell.min, shell.width(), hdr_h);
         let p = ui.painter().clone();
-        let bg = theme::bg();
-        let ch = theme::chrome();
-        p.rect_filled(
-            shell,
-            14,
-            Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), if theme::is_light() { 236 } else { 228 }),
-        );
-        p.rect_filled(
-            hdr_r,
-            CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
-            Color32::from_rgba_unmultiplied(ch.r(), ch.g(), ch.b(), if theme::is_light() { 244 } else { 240 }),
-        );
+        if !desktop {
+            let bg = theme::bg();
+            let ch = theme::chrome();
+            p.rect_filled(
+                shell,
+                14,
+                Color32::from_rgba_unmultiplied(
+                    bg.r(),
+                    bg.g(),
+                    bg.b(),
+                    if theme::is_light() { 236 } else { 228 },
+                ),
+            );
+            p.rect_filled(
+                hdr_r,
+                CornerRadius {
+                    nw: 14,
+                    ne: 14,
+                    sw: 0,
+                    se: 0,
+                },
+                Color32::from_rgba_unmultiplied(
+                    ch.r(),
+                    ch.g(),
+                    ch.b(),
+                    if theme::is_light() { 244 } else { 240 },
+                ),
+            );
+            p.rect_stroke(
+                shell,
+                14,
+                Stroke::new(1., theme::border()),
+                StrokeKind::Inside,
+            );
+        }
         p.line_segment(
             [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
             Stroke::new(1., theme::border_subtle()),
         );
-        p.rect_stroke(shell, 14, Stroke::new(1., theme::border()), StrokeKind::Inside);
-
-        let left = shell.left() + 24.;
-        let top = shell.top() + 16.;
+        let padding = if shell.width() < 420. {
+            12.
+        } else if desktop {
+            30.
+        } else {
+            24.
+        };
+        let left = shell.left() + padding;
+        let top = shell.top() + hdr_h - 82.;
         snapicon::paint(&p, pos2(left + 9., top + 13.), snapicon::Icon::Wrench, 15., theme::primary(), 0.);
         p.text(
             pos2(left + 26., top + 13.),
@@ -77,17 +115,22 @@ impl App {
             semi(18.),
             theme::fg(),
         );
-        p.text(
+        centered_label(
+            ui,
             pos2(left, top + 34.),
-            Align2::LEFT_CENTER,
             "MCP servers, model catalog, rules, skills, and Devin Cloud usage",
-            FontId::proportional(12.5),
+            FontId::proportional(13.),
             theme::sub(),
+            shell.width() - padding * 2. - 44.,
         );
 
+        let compact = shell.width() < 580.;
         let labels: Vec<String> = TABS
             .iter()
             .map(|tab| match tab {
+                ToolsTab::Mcp if compact => "MCP".into(),
+                ToolsTab::RulesSkills if compact => "Rules & skills".into(),
+                ToolsTab::Account if compact => "Billing".into(),
                 ToolsTab::Mcp => format!("MCP servers  {}", self.hub.mcp_servers.len()),
                 ToolsTab::Models => format!("Models  {}", self.catalog.models.len()),
                 ToolsTab::RulesSkills => {
@@ -97,11 +140,23 @@ impl App {
             })
             .collect();
         let active = TABS.iter().position(|t| *t == self.tools_tab).unwrap_or(0);
-        if let Some(i) = segmented(ui, pos2(left, top + 48.), &labels, active, "tools_tabs") {
+        if shell.width() < 420. {
+            let tabs = rect(pos2(left, top + 48.), shell.width() - padding * 2., 30.);
+            let mut tabs_ui = child(ui, tabs, "tools_tabs");
+            ComboBox::from_id_salt("section")
+                .width(tabs.width())
+                .selected_text(&labels[active])
+                .show_ui(&mut tabs_ui, |ui| {
+                    for (tab, label) in TABS.into_iter().zip(&labels) {
+                        ui.selectable_value(&mut self.tools_tab, tab, label);
+                    }
+                });
+        } else if let Some(i) = segmented(ui, pos2(left, top + 48.), &labels, active, "tools_tabs")
+        {
             self.tools_tab = TABS[i];
         }
 
-        let refresh_r = rect(pos2(shell.right() - 24. - 34., top + 2.), 34., 30.);
+        let refresh_r = rect(pos2(shell.right() - padding - 34., top + 2.), 34., 30.);
         pill(ui, refresh_r);
         let refresh = hit(ui, refresh_r.shrink(2.), "tools_refresh")
             .on_hover_text("Refresh MCP servers, models, skills and billing");
@@ -123,7 +178,7 @@ impl App {
         let t = motion::appear(ui.ctx(), ui.scope_id().with(("tools_tab", tab_index)), motion::OPEN);
         let body_r = Rect::from_min_max(
             pos2(left, hdr_r.bottom() + 14.),
-            pos2(shell.right() - 24., shell.bottom() - 16.),
+            pos2(shell.right() - padding, shell.bottom() - 16.),
         );
         let mut body = child(ui, body_r.translate(vec2(0., (1. - t) * 10.)), "tools_body");
         body.multiply_opacity(t);
@@ -550,4 +605,3 @@ impl App {
         });
     }
 }
-

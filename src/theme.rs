@@ -324,7 +324,7 @@ pub const PALETTES: [Palette; 13] = [
             false,
             false,
             rgb(20, 20, 20),
-            rgb(30, 30, 30),
+            rgb(31, 31, 31),
             rgb(88, 150, 255),
             rgb(127, 173, 255),
             rgb(20, 20, 20),
@@ -471,6 +471,10 @@ pub fn apply_visuals(ctx: &Context, id: ThemeId) {
     visuals.selection.bg_fill = p.primary.gamma_multiply(if p.light { 0.22 } else { 0.34 });
     visuals.selection.stroke = Stroke::new(1., p.primary);
     visuals.override_text_color = Some(p.fg);
+    if desktop() {
+        // egui resolves placeholder colors from the active style, even for RichText.
+        visuals.weak_text_color = Some(tint(102));
+    }
 
     let inactive = p.surface_alt;
     let hovered = mix(p.surface_alt, p.fg, if p.light { 8 } else { 10 });
