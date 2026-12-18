@@ -1428,6 +1428,7 @@ impl eframe::App for App {
         let screen = ui.max_rect();
         ui.painter().rect_filled(screen, 0, theme::chrome());
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
+        self.art.animated = self.prefs.desktop.animated_bg;
         self.title_bar(ui, screen);
 
         let mut area = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);

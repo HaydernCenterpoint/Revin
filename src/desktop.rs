@@ -74,6 +74,7 @@ pub struct Preferences {
     pub editor_size: f32,
     pub word_wrap: bool,
     pub queue: bool,
+    pub animated_bg: bool,
 }
 
 impl Default for Preferences {
@@ -89,6 +90,7 @@ impl Default for Preferences {
             editor_size: 14.,
             word_wrap: false,
             queue: true,
+            animated_bg: true,
         }
     }
 }
@@ -268,6 +270,9 @@ impl App {
                 .changed();
             changed |= ui
                 .checkbox(&mut p.queue, "Queue follow-ups while an agent is working")
+                .changed();
+            changed |= ui
+                .checkbox(&mut p.animated_bg, "Animated theme background")
                 .changed();
         });
         section(ui, "Instructions for new aicore connections", |ui| {

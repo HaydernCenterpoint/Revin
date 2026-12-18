@@ -11,6 +11,7 @@ pub struct Horizon {
     /// The whole window below the title bar. The wallpaper is laid out on this rect, so opening
     /// the sidebar or the terminal reveals or covers it without stretching it.
     pub canvas: Rect,
+    pub animated: bool,
 }
 
 /// Stable per-pixel noise in 0..1 so the dither pattern does not shimmer when the texture is rebuilt.
@@ -58,16 +59,101 @@ fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Organic Polymet wave field returning (density 0..1, accent_mix 0..1) at normalized (nx, ny).
-fn wave_field(nx: f32, ny: f32) -> (f32, f32) {
-    let arch = 0.50 - 0.18 * (nx * std::f32::consts::PI * 1.12 - 0.30).sin() + 0.16 * (nx - 0.45);
-    let ripple = 0.024 * (nx * 11.0 + ny * 4.0).sin();
-    let d = ny - arch + ripple;
-    let main = (-(d / 0.185).powi(2)).exp();
-    let d_accent = d - 0.025 * (nx * 7.2 + 0.9).cos();
-    let accent = (-(d_accent / 0.068).powi(2)).exp();
-    let density = (main * 0.95 + accent * 0.35).clamp(0., 1.);
-    let mix = (accent * 1.18).clamp(0., 1.);
+/// Per-theme custom Polymet wave field returning (density 0..1, accent_mix 0..1) at normalized
+/// (nx, ny) and animation time `t` in seconds.
+pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
+    let (center, main_w, accent_off, accent_w, pulse) = match id {
+        ThemeId::Tide => {
+            // Rolling Cognition ocean tide swell.
+            let c = 0.54 - 0.17 * (nx * 3.55 - 0.15 - t * 0.44).sin()
+                + 0.13 * (nx - 0.45)
+                + 0.024 * (nx * 9.0 + t * 0.85).cos();
+            let ao = 0.028 * (nx * 6.5 - t * 1.15).sin();
+            let p = 0.92 + 0.08 * (nx * 5.0 - t * 1.35).sin();
+            (c, 0.175, ao, 0.068, p)
+        }
+        ThemeId::Ember => {
+            // Rising diagonal solar-ember ribbon with thermal shimmer.
+            let c = 0.72 - 0.46 * nx + 0.032 * (nx * 6.2 - t * 0.75).sin()
+                + 0.015 * (nx * 13.0 + t * 1.4).cos();
+            let ao = 0.018 * (nx * 8.0 - t * 1.3).cos();
+            let p = 0.93 + 0.07 * (nx * 7.0 - t * 1.8).sin();
+            (c, 0.165, ao, 0.056, p)
+        }
+        ThemeId::Moss => {
+            // Organic forest V-valley wave swaying gently.
+            let c = 0.37 + 0.25 * (nx * std::f32::consts::PI).sin()
+                + 0.028 * (nx * 7.2 + t * 0.55).cos();
+            let ao = 0.024 * (nx * 5.5 - t * 0.8).sin();
+            let p = 0.94 + 0.06 * (nx * 4.5 + t * 0.95).sin();
+            (c, 0.168, ao, 0.062, p)
+        }
+        ThemeId::Clay => {
+            // Sculptural terracotta desert arch.
+            let c = 0.62 - 0.22 * (nx * 3.2 - 0.15).sin()
+                + 0.022 * (nx * 5.2 - t * 0.36).sin();
+            let ao = -0.026 + 0.02 * (nx * 6.0 + t * 0.55).cos();
+            let p = 0.95 + 0.05 * (nx * 4.0 - t * 0.75).sin();
+            (c, 0.172, ao, 0.060, p)
+        }
+        ThemeId::Dusk => {
+            // Pulsing diagonal synth-wave ribbon.
+            let c = 0.36 + 0.26 * nx
+                + 0.036 * (nx * 8.2 - t * 1.05).sin()
+                + 0.016 * (nx * 14.0 + t * 1.65).cos();
+            let ao = 0.022 * (nx * 9.5 - t * 1.45).sin();
+            let p = 0.90 + 0.10 * (nx * 6.5 - t * 2.1).sin();
+            (c, 0.178, ao, 0.064, p)
+        }
+        ThemeId::Fern => {
+            // Calm rising botanical swell.
+            let c = 0.66 - 0.28 * nx + 0.038 * (nx * 5.0 - t * 0.44).sin();
+            let ao = 0.02 * (nx * 6.4 + t * 0.7).sin();
+            let p = 0.94 + 0.06 * (nx * 4.2 - t * 0.85).cos();
+            (c, 0.175, ao, 0.068, p)
+        }
+        ThemeId::Cherry => {
+            // Kinetic peaked chevron crest.
+            let peak = 1.0 - (nx * 2.1 - 0.92).abs().min(1.0);
+            let c = 0.58 - 0.22 * peak + 0.026 * (nx * 9.2 - t * 1.25).sin();
+            let ao = 0.024 * (nx * 7.8 + t * 1.5).cos();
+            let p = 0.90 + 0.10 * (nx * 8.0 - t * 2.2).sin();
+            (c, 0.170, ao, 0.060, p)
+        }
+        ThemeId::Saffron => {
+            // Golden silk V-ribbon with inner cobalt stream.
+            let c = 0.41 + 0.19 * (nx * 3.1 + 0.2).sin()
+                + 0.026 * (nx * 7.0 - t * 0.65).sin();
+            let ao = 0.018 * (nx * 8.5 + t * 1.05).sin();
+            let p = 0.94 + 0.06 * (nx * 5.5 - t * 1.1).sin();
+            (c, 0.172, ao, 0.064, p)
+        }
+        ThemeId::Abyss => {
+            // Bioluminescent deep-sea arch current.
+            let c = 0.58 - 0.22 * (nx * 3.4 - 0.20 - t * 0.34).sin()
+                + 0.026 * (nx * 8.0 + t * 0.78).cos();
+            let ao = 0.026 * (nx * 6.8 - t * 1.05).sin();
+            let p = 0.91 + 0.09 * (nx * 5.8 - t * 1.45).sin();
+            (c, 0.175, ao, 0.065, p)
+        }
+        ThemeId::Bloom => {
+            // Floating petal S-ribbon.
+            let c = 0.48 + 0.15 * (nx * 4.4 - 0.60 - t * 0.52).sin()
+                + 0.022 * (nx * 8.5 + t * 0.85).cos();
+            let ao = 0.024 * (nx * 6.2 - t * 0.95).cos();
+            let p = 0.93 + 0.07 * (nx * 5.0 - t * 1.2).sin();
+            (c, 0.175, ao, 0.066, p)
+        }
+        ThemeId::DevinDark => {
+            let c = 0.50 - 0.18 * (nx * std::f32::consts::PI * 1.12 - 0.30).sin();
+            (c, 0.18, 0.0, 0.065, 1.0)
+        }
+    };
+    let d = ny - center;
+    let main = (-(d / main_w).powi(2)).exp();
+    let accent = (-((d - accent_off) / accent_w).powi(2)).exp();
+    let density = ((main * 0.96 + accent * 0.34) * pulse).clamp(0., 1.);
+    let mix = (accent * 1.2).clamp(0., 1.);
     (density, mix)
 }
 
@@ -90,7 +176,7 @@ fn build_glass(ctx: &Context, id: ThemeId) -> TextureHandle {
             .map(|i| {
                 let nx = (i % w) as f32 / w as f32;
                 let ny = (i / w) as f32 / h as f32;
-                let (density, mix) = wave_field(nx, ny);
+                let (density, mix) = theme_wave(id, nx, ny, 0.);
                 let wave_col = lerp_rgb(p.primary, p.accent, mix);
                 let tint = density * if p.light { 0.09 } else { 0.16 };
                 lerp_rgb(p.surface, wave_col, tint)
@@ -100,85 +186,115 @@ fn build_glass(ctx: &Context, id: ThemeId) -> TextureHandle {
     ctx.load_texture("glass", ColorImage::new([w, h], pixels), TextureOptions::LINEAR)
 }
 
-fn paint_sparkle(pixels: &mut [Color32], w: usize, h: usize, cx: f32, cy: f32, r: f32, col: Color32, cross: bool) {
-    let mut draw_dot = |dx: f32, dy: f32, rad: f32| {
-        let x0 = ((cx + dx - rad - 1.).floor().max(0.)) as usize;
-        let x1 = ((cx + dx + rad + 1.).ceil().min((w - 1) as f32)) as usize;
-        let y0 = ((cy + dy - rad - 1.).floor().max(0.)) as usize;
-        let y1 = ((cy + dy + rad + 1.).ceil().min((h - 1) as f32)) as usize;
-        for py in y0..=y1 {
-            for px in x0..=x1 {
-                let dist = ((px as f32 - (cx + dx)).powi(2) + (py as f32 - (cy + dy)).powi(2)).sqrt();
-                let alpha = (rad + 0.5 - dist).clamp(0., 1.);
-                if alpha > 0. {
-                    let idx = py * w + px;
-                    pixels[idx] = lerp_rgb(pixels[idx], col, alpha);
-                }
-            }
-        }
-    };
-    draw_dot(0., 0., r);
-    if cross {
-        let off = r * 2.2 + 1.2;
-        let sat = (r * 0.45).max(0.9);
-        draw_dot(off, 0., sat);
-        draw_dot(-off, 0., sat);
-        draw_dot(0., off, sat);
-        draw_dot(0., -off, sat);
+fn push_disc(mesh: &mut epaint::Mesh, center: Pos2, radius: f32, color: Color32, segs: usize) {
+    if radius < 0.45 {
+        return;
+    }
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.push(epaint::Vertex {
+        pos: center,
+        uv: epaint::WHITE_UV,
+        color,
+    });
+    for i in 0..segs {
+        let a = i as f32 * (std::f32::consts::TAU / segs as f32);
+        mesh.vertices.push(epaint::Vertex {
+            pos: pos2(center.x + radius * a.cos(), center.y + radius * a.sin()),
+            uv: epaint::WHITE_UV,
+            color,
+        });
+    }
+    for i in 0..segs {
+        let next = if i + 1 == segs { 1 } else { (i + 2) as u32 };
+        mesh.indices.push(base);
+        mesh.indices.push(base + 1 + i as u32);
+        mesh.indices.push(base + next);
     }
 }
 
-fn build_polymet_wallpaper(ctx: &Context, size: [usize; 2], id: ThemeId) -> TextureHandle {
-    let [w, h] = size;
+/// Paints the GPU-batched animated Polymet halftone dot-wave and drifting sparkles directly on `canvas`.
+fn paint_animated_polymet(ui: &Ui, canvas: Rect, painted: Rect, id: ThemeId, time: f32) {
     let p = id.palette();
-    let mut pixels = vec![p.bg; w * h];
-    let cell = 6.0_f32;
-    let cols = ((w as f32) / cell).ceil() as usize;
-    let rows = ((h as f32) / cell).ceil() as usize;
-    for row in 0..rows {
-        let cy = (row as f32 + 0.5) * cell;
-        let ny = cy / h as f32;
-        for col in 0..cols {
-            let cx = (col as f32 + 0.5) * cell;
-            let nx = cx / w as f32;
-            let (density, mix) = wave_field(nx, ny);
-            if density < 0.06 {
+    let painter = ui.painter().with_clip_rect(painted);
+    painter.rect_filled(painted, 0, p.bg);
+
+    let cell = 13.0_f32;
+    let cw = canvas.width().max(1.);
+    let ch = canvas.height().max(1.);
+    let col_start = (((painted.left() - canvas.left()) / cell).floor().max(0.)) as usize;
+    let col_end = (((painted.right() - canvas.left()) / cell).ceil().max(0.)) as usize;
+    let row_start = (((painted.top() - canvas.top()) / cell).floor().max(0.)) as usize;
+    let row_end = (((painted.bottom() - canvas.top()) / cell).ceil().max(0.)) as usize;
+
+    let mut mesh = epaint::Mesh::default();
+    for row in row_start..=row_end {
+        let cy = canvas.top() + (row as f32 + 0.5) * cell;
+        let ny = (cy - canvas.top()) / ch;
+        for col in col_start..=col_end {
+            let cx = canvas.left() + (col as f32 + 0.5) * cell;
+            let nx = (cx - canvas.left()) / cw;
+            let (density, mix) = theme_wave(id, nx, ny, time);
+            if density < 0.07 {
                 continue;
             }
-            let rad = (density.powf(0.88) * 0.56 * cell).clamp(0.4, 0.55 * cell);
+            let rad = (density.powf(0.88) * 0.54 * cell).clamp(0.6, 0.53 * cell);
             let dot_col = lerp_rgb(p.primary, p.accent, mix);
-            let x0 = ((cx - rad - 1.).floor().max(0.)) as usize;
-            let x1 = ((cx + rad + 1.).ceil().min((w - 1) as f32)) as usize;
-            let y0 = ((cy - rad - 1.).floor().max(0.)) as usize;
-            let y1 = ((cy + rad + 1.).ceil().min((h - 1) as f32)) as usize;
-            for py in y0..=y1 {
-                for px in x0..=x1 {
-                    let dist = ((px as f32 - cx).powi(2) + (py as f32 - cy).powi(2)).sqrt();
-                    let alpha = (rad + 0.55 - dist).clamp(0., 1.);
-                    if alpha > 0. {
-                        let idx = py * w + px;
-                        pixels[idx] = lerp_rgb(pixels[idx], dot_col, alpha);
-                    }
-                }
-            }
+            push_disc(&mut mesh, pos2(cx, cy), rad, dot_col, 10);
         }
     }
+
+    // Animated 4-dot geometric sparkles and drifting stars customized per theme.
     let star_col = if p.light { p.primary } else { p.accent };
-    for (sx, sy, r, cross) in [
-        (0.08, 0.14, 2.2, true),
-        (0.24, 0.09, 1.8, false),
-        (0.42, 0.16, 2.0, true),
-        (0.71, 0.11, 2.3, true),
-        (0.89, 0.18, 1.7, false),
-        (0.14, 0.84, 1.8, false),
-        (0.32, 0.90, 2.2, true),
-        (0.64, 0.86, 2.1, true),
-        (0.84, 0.82, 1.7, false),
-        (0.93, 0.68, 2.0, true),
-    ] {
-        paint_sparkle(&mut pixels, w, h, sx * w as f32, sy * h as f32, r, star_col, cross);
+    let drift_up = matches!(id, ThemeId::Ember | ThemeId::Moss | ThemeId::Cherry);
+    for (i, &(sx, sy, base_r, cross)) in [
+        (0.08, 0.14, 3.6, true),
+        (0.24, 0.09, 2.8, false),
+        (0.42, 0.16, 3.2, true),
+        (0.58, 0.08, 2.5, false),
+        (0.71, 0.12, 3.8, true),
+        (0.89, 0.18, 2.7, false),
+        (0.14, 0.84, 2.8, false),
+        (0.32, 0.90, 3.6, true),
+        (0.52, 0.88, 2.6, false),
+        (0.68, 0.85, 3.5, true),
+        (0.84, 0.82, 2.7, false),
+        (0.93, 0.68, 3.4, true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let phase = i as f32 * 1.17;
+        let twinkle = 0.65 + 0.35 * (time * 1.9 + phase).sin();
+        let dx = (time * 0.55 + phase).sin() * 7.0;
+        let dy = if drift_up {
+            -(((time * 10.0 + phase * 18.0) % 60.0) - 30.0) * 0.35
+        } else {
+            (time * 0.72 + phase * 1.3).cos() * 6.0
+        };
+        let c = pos2(canvas.left() + sx * cw + dx, canvas.top() + sy * ch + dy);
+        if !painted.expand(24.).contains(c) {
+            continue;
+        }
+        let col = if i % 3 == 0 {
+            lerp_rgb(star_col, p.primary, 0.4)
+        } else {
+            star_col
+        };
+        let r = base_r * twinkle;
+        push_disc(&mut mesh, c, r, col, 10);
+        if cross {
+            let off = r * 2.1 + 2.4;
+            let sat = (r * 0.46).max(1.2);
+            push_disc(&mut mesh, pos2(c.x + off, c.y), sat, col, 8);
+            push_disc(&mut mesh, pos2(c.x - off, c.y), sat, col, 8);
+            push_disc(&mut mesh, pos2(c.x, c.y + off), sat, col, 8);
+            push_disc(&mut mesh, pos2(c.x, c.y - off), sat, col, 8);
+        }
     }
-    ctx.load_texture("horizon", ColorImage::new(size, pixels), TextureOptions::LINEAR)
+
+    if !mesh.is_empty() {
+        painter.add(Shape::mesh(mesh));
+    }
 }
 
 impl Horizon {
@@ -190,6 +306,7 @@ impl Horizon {
             glass,
             glass_theme: id,
             canvas: Rect::NOTHING,
+            animated: true,
         }
     }
 
@@ -208,50 +325,73 @@ impl Horizon {
         let id = theme::current_id();
         self.sync_theme(ui.ctx(), id);
         let canvas = if self.canvas.is_positive() { self.canvas } else { area };
+        // Fill the full visible height even while a screen transition slides `area` down.
+        let painted = Rect::from_x_y_ranges(area.x_range(), area.y_range().union(ui.clip_rect().y_range()))
+            .intersect(canvas);
+        let time = if self.animated {
+            ui.ctx().request_repaint();
+            ui.input(|i| i.time) as f32
+        } else {
+            0.
+        };
+
+        if !id.palette().classic_horizon {
+            paint_animated_polymet(ui, canvas, painted, id, time);
+            return painted;
+        }
+
         let ppp = ui.ctx().pixels_per_point();
-        let div = if id.palette().classic_horizon { 3. } else { 2. };
         let size = [
-            ((canvas.width() * ppp) / div).ceil().max(1.) as usize,
-            ((canvas.height() * ppp) / div).ceil().max(1.) as usize,
+            ((canvas.width() * ppp) / 3.).ceil().max(1.) as usize,
+            ((canvas.height() * ppp) / 3.).ceil().max(1.) as usize,
         ];
         if self
             .grain
             .as_ref()
             .is_none_or(|(_, current, tid)| *current != size || *tid != id)
         {
-            let texture = if id.palette().classic_horizon {
-                let [w, h] = size;
-                const BAYER: [f32; 16] = [
-                    0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.,
-                ];
-                let pixels = (0..w * h)
-                    .map(|i| {
-                        let (x, y) = ((i % w) as u32, (i / w) as u32);
-                        let [r, g, b] = band(x as f32 / w as f32, y as f32 / h as f32, 0.);
-                        let threshold = (BAYER[((y % 4) * 4 + x % 4) as usize] + 0.5) / 16.;
-                        let flicker = 0.8 + 0.4 * hash(x, y, 1);
-                        let channel = |light: f32, salt: u32| {
-                            let level = light * flicker / 255. * 5.;
-                            let quantized =
-                                (level + threshold - 0.5).round().clamp(0., 5.) / 5. * 255.;
-                            let speck = hash(x, y, salt).powi(12) * 70.;
-                            (7. + quantized * 0.94 + speck).min(255.) as u8
-                        };
-                        Color32::from_rgb(channel(r, 2), channel(g, 3), channel(b, 4))
-                    })
-                    .collect();
-                ui.ctx()
-                    .load_texture("horizon", ColorImage::new(size, pixels), TextureOptions::NEAREST)
-            } else {
-                build_polymet_wallpaper(ui.ctx(), size, id)
-            };
+            let [w, h] = size;
+            const BAYER: [f32; 16] = [
+                0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.,
+            ];
+            let pixels = (0..w * h)
+                .map(|i| {
+                    let (x, y) = ((i % w) as u32, (i / w) as u32);
+                    let [r, g, b] = band(x as f32 / w as f32, y as f32 / h as f32, 0.);
+                    let threshold = (BAYER[((y % 4) * 4 + x % 4) as usize] + 0.5) / 16.;
+                    let flicker = 0.8 + 0.4 * hash(x, y, 1);
+                    let channel = |light: f32, salt: u32| {
+                        let level = light * flicker / 255. * 5.;
+                        let quantized =
+                            (level + threshold - 0.5).round().clamp(0., 5.) / 5. * 255.;
+                        let speck = hash(x, y, salt).powi(12) * 70.;
+                        (7. + quantized * 0.94 + speck).min(255.) as u8
+                    };
+                    Color32::from_rgb(channel(r, 2), channel(g, 3), channel(b, 4))
+                })
+                .collect();
+            let texture = ui
+                .ctx()
+                .load_texture("horizon", ColorImage::new(size, pixels), TextureOptions::NEAREST);
             self.grain = Some((texture, size, id));
         }
-        // Fill the full visible height even while a screen transition slides `area` down.
-        let painted = Rect::from_x_y_ranges(area.x_range(), area.y_range().union(ui.clip_rect().y_range()))
-            .intersect(canvas);
         if let Some((texture, _, _)) = &self.grain {
             ui.painter().image(texture.id(), painted, self.uv(painted), Color32::WHITE);
+        }
+        // Gentle animated starlight shimmer on the classic Devin Dark Horizon.
+        if self.animated {
+            let p = ui.painter().with_clip_rect(painted);
+            for i in 0..18 {
+                let f = i as f32;
+                let sx = hash(i as u32 + 11, 3, 7);
+                let sy = hash(i as u32 + 29, 9, 13);
+                let pos = pos2(canvas.left() + sx * canvas.width(), canvas.top() + sy * canvas.height());
+                if !painted.contains(pos) {
+                    continue;
+                }
+                let alpha = ((0.25 + 0.75 * ((time * 1.4 + f * 1.7).sin() * 0.5 + 0.5)) * 160.) as u8;
+                p.circle_filled(pos, 1.35, Color32::from_white_alpha(alpha));
+            }
         }
         painted
     }
@@ -265,9 +405,16 @@ impl Horizon {
 
     /// Frosted glass card: a blurred copy of the band behind it plus a hairline border.
     pub fn panel(&self, ui: &Ui, r: Rect, radius: u8) {
-        let shape = epaint::RectShape::filled(r, radius, Color32::WHITE)
-            .with_texture(self.glass.id(), self.uv(r));
-        ui.painter().add(shape);
+        let p = theme::current();
+        if p.classic_horizon {
+            let shape = epaint::RectShape::filled(r, radius, Color32::WHITE)
+                .with_texture(self.glass.id(), self.uv(r));
+            ui.painter().add(shape);
+        } else {
+            let alpha = if p.light { 226 } else { 216 };
+            let fill = Color32::from_rgba_unmultiplied(p.surface.r(), p.surface.g(), p.surface.b(), alpha);
+            ui.painter().rect_filled(r, radius, fill);
+        }
         ui.painter().rect_stroke(
             r,
             radius,
@@ -350,5 +497,20 @@ pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
 pub fn status_mark(p: &Painter, base: Pos2, color: Color32) {
     p.line_segment([base, base + vec2(0., -16.)], Stroke::new(4., color));
     p.line_segment([base + vec2(0., -16.), base + vec2(-3.5, -12.5)], Stroke::new(3., color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_waves_animate_over_time_and_differ_across_palettes() {
+        let t0 = theme_wave(ThemeId::Tide, 0.45, 0.50, 0.0);
+        let t1 = theme_wave(ThemeId::Tide, 0.45, 0.50, 2.2);
+        assert_ne!(t0, t1);
+        let ember = theme_wave(ThemeId::Ember, 0.25, 0.60, 0.0);
+        let moss = theme_wave(ThemeId::Moss, 0.25, 0.60, 0.0);
+        assert_ne!(ember, moss);
+    }
 }
 
