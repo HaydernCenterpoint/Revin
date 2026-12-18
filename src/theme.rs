@@ -374,7 +374,7 @@ pub fn surface() -> Color32 {
 }
 pub fn window_bar() -> Color32 {
     if current_id() == ThemeId::DesktopDark {
-        Color32::from_gray(48)
+        Color32::from_rgb(49, 50, 50)
     } else {
         chrome()
     }
@@ -551,6 +551,16 @@ pub fn apply_visuals(ctx: &Context, id: ThemeId) {
     visuals.widgets.noninteractive.bg_fill = p.surface;
     ctx.all_styles_mut(|style| {
         style.visuals = visuals.clone();
+        let scroll = &mut style.spacing.scroll;
+        scroll.floating_width = 5.;
+        scroll.bar_width = 10.;
+        scroll.bar_outer_margin = super::RESIZE_MARGIN;
+        scroll.handle_min_length = 24.;
+        scroll.dormant_handle_opacity = if high_contrast() { 0.7 } else { 0.36 };
+        scroll.active_handle_opacity = if high_contrast() { 0.9 } else { 0.58 };
+        scroll.interact_handle_opacity = if high_contrast() { 1. } else { 0.72 };
+        scroll.active_background_opacity = 0.;
+        scroll.interact_background_opacity = 0.;
     });
 }
 

@@ -867,6 +867,7 @@ impl App {
             self.bots_page.sidebar_open = true;
             if self.loading_bots() {
                 art::devin_logo_sized(ui.painter(), center.center(), 44., theme::desktop_card());
+                self.bot_loading_preview(ui, center);
             } else {
                 ui.painter().text(center.center(), Align2::CENTER_CENTER,
                     "Select or create a bot", semi(14.), theme::sub());
@@ -882,6 +883,52 @@ impl App {
             && self.cloud.loading
             && self.cloud.snap.bots.is_empty()
             && self.prefs.bots.is_empty()
+    }
+
+    fn bot_loading_preview(&self, ui: &Ui, area: Rect) {
+        if area.height() < 320. {
+            return;
+        }
+        let p = ui.painter();
+        let fill = theme::desktop_card();
+        let avatar = Rect::from_center_size(area.center_top() + vec2(0., 39.), Vec2::splat(60.));
+        p.rect_filled(avatar, 14, fill);
+        p.rect_filled(
+            Rect::from_center_size(avatar.center_bottom() + vec2(0., 22.), vec2(98., 32.)),
+            16,
+            fill,
+        );
+
+        // Reserve the composer without binding the previous session's draft to an unknown bot.
+        let width = (area.width() - 20.).min(712.);
+        let layout = Composer::session(width, true);
+        let height = layout.height(ui, width, "", false, 0.);
+        let field = Rect::from_center_size(
+            area.center_bottom() - vec2(0., 9. + height / 2.),
+            vec2(width, height),
+        );
+        p.rect_filled(field, layout.radius, fill);
+        p.rect_stroke(
+            field,
+            layout.radius,
+            Stroke::new(1., theme::border()),
+            StrokeKind::Inside,
+        );
+        p.rect_filled(
+            rect(field.min + vec2(18., 20.), 172_f32.min(width - 36.), 12.),
+            5,
+            theme::tint(16),
+        );
+        let y = layout.toolbar_top(field) + 14.;
+        for x in [
+            field.left() + 27.,
+            field.left() + 55.,
+            field.right() - 82.,
+            field.right() - 54.,
+        ] {
+            p.circle_filled(pos2(x, y), 7., theme::tint(16));
+        }
+        p.circle_filled(pos2(field.right() - 27., y), 14., theme::tint(46));
     }
 
     fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect, narrow: bool) {
@@ -912,9 +959,15 @@ impl App {
                 self.bots_page.narrow_picker = false;
             }
         } else {
-            ui.painter().text(pos2(header.left() + 2., header.center().y), Align2::LEFT_CENTER, "Bots", semi(15.), theme::fg());
+            ui.painter().text(
+                pos2(header.left() + 3., header.center().y),
+                Align2::LEFT_CENTER,
+                "Bots",
+                semi(if desktop { 14. } else { 15. }),
+                theme::fg(),
+            );
         }
-        let mut x = header.right() - 15.;
+        let mut x = header.right() - if desktop { 10. } else { 15. };
         let more_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
         let more = icon_button(ui, more_r, Icon::More, "More", "bots_more");
         x -= 29.;
@@ -955,14 +1008,16 @@ impl App {
         }
 
         let body_r = Rect::from_min_max(
-            pos2(r.left() + 8., r.top() + if desktop { 43. } else { 48. }),
-            pos2(r.right() - 8., r.bottom() - 8.),
+            pos2(r.left(), r.top() + if desktop { 43. } else { 48. }),
+            pos2(r.right(), r.bottom() - 8.),
         );
         let mut body_ui = child(ui, body_r, "bots_sidebar_body");
-        ScrollArea::vertical().auto_shrink([false, false]).show(&mut body_ui, |ui| {
+        body_ui.spacing_mut().scroll.bar_outer_margin = 1.;
+        scroll_column(&mut body_ui, ScrollArea::vertical(), body_r.width() - 16., |ui| {
             if self.loading_bots() {
                 let fill = theme::desktop_card();
-                ui.add_space(4.);
+                ui.spacing_mut().item_spacing.y = 6.;
+                ui.add_space(2.);
                 for _ in 0..3 {
                     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
                     ui.painter().circle_filled(row.left_center() + vec2(28., 0.), 18., fill);
@@ -974,7 +1029,7 @@ impl App {
                 if self.cloud.snap.sessions.is_empty() {
                     ui.add_space(6.);
                     ui.separator();
-                    ui.add_space(10.);
+                    ui.add_space(7.);
                     let (panel, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 190.), Sense::hover());
                     let start = panel.min + vec2(10., 0.);
@@ -1282,9 +1337,8 @@ impl App {
             pos2(area.left(), header_bottom),
             pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
         );
-        let col_w = transcript_r.width().min(column_width);
-        let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
-        let mut transcript_ui = child(ui, col_r, "bot_transcript_col");
+        let col_w = composer_w;
+        let mut transcript_ui = child(ui, transcript_r, "bot_transcript_col");
         let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
         let show_activity = self.bots_page.show_activity;
         let active_tool_status = self.chat.items.iter().rev().find_map(|item| match item {
@@ -1318,13 +1372,14 @@ impl App {
             desktop,
             &bot_name,
         ));
-        ScrollArea::vertical()
+        let scroll = ScrollArea::vertical()
             .id_salt(("bot_messages", self.chat.tab_id, active_id))
-            .auto_shrink([false, false])
-            .stick_to_bottom(self.bots_page.scroll_to_bottom)
-            .show(&mut transcript_ui, |ui| {
-                ui.set_width(col_w);
-                ui.set_max_width(col_w);
+            .stick_to_bottom(self.bots_page.scroll_to_bottom);
+        scroll_column(
+            &mut transcript_ui,
+            scroll,
+            col_w,
+            |ui| {
                 ui.add_space(8.);
 
                 if display_items.is_empty() {
@@ -1541,7 +1596,8 @@ impl App {
                     }
                 }
                 ui.add_space(16.);
-            });
+            },
+        );
 
         // Floating top-center bot avatar badge with subtle fade scrim over scrolled messages.
         paint_top_fade(
@@ -1553,7 +1609,7 @@ impl App {
         let header_cx = if compact_header {
             (top.left() + 40. + top.right() - 136.) * 0.5
         } else {
-            col_r.center().x
+            area.center().x
         };
         let radius = if large_avatar { 30. } else { 19. };
         let av_center = pos2(header_cx, area.top() + radius + 9.);
@@ -1726,7 +1782,7 @@ impl App {
 
         if !self.chat.permissions.is_empty() {
             let comp_top = transcript_bottom;
-            let pr = rect(pos2(col_r.center().x - col_w * 0.5 + 12., comp_top - 68.), col_w - 24., 58.);
+            let pr = rect(pos2(area.center().x - col_w * 0.5 + 12., comp_top - 68.), col_w - 24., 58.);
             let mut permission_ui = child(ui, pr, "bot_permission_card");
             Frame::new().fill(theme::surface_alt()).stroke(Stroke::new(1., theme::amber().gamma_multiply(0.45))).corner_radius(12).inner_margin(Margin::symmetric(12, 8)).show(&mut permission_ui, |ui| {
                 ui.set_width(pr.width() - 24.);
@@ -1990,9 +2046,9 @@ impl App {
     fn bot_settings_drawer(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter().rect_filled(area, 0, theme::chrome());
         ui.painter().line_segment([area.left_top(), area.left_bottom()], Stroke::new(1., theme::border_subtle()));
-        let inner = area.shrink2(vec2(18., 16.));
+        let inner = area.shrink2(vec2(0., 16.));
         let mut su = child(ui, inner, "bot_settings_inner");
-        ScrollArea::vertical().auto_shrink([false, false]).show(&mut su, |ui| {
+        scroll_column(&mut su, ScrollArea::vertical(), inner.width() - 36., |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Bot settings").font(semi(14.)).color(theme::fg()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

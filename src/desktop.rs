@@ -2,6 +2,8 @@ use super::*;
 use account::{DEVIN_WEB, SettingsTab, section};
 use serde::{Deserialize, Serialize};
 use tools_view::ToolsTab;
+mod marketplace;
+mod notifications;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Server {
@@ -149,6 +151,7 @@ pub struct Desktop {
     filter: String,
     pub settings_search: String,
     agent_filter: String,
+    gallery: marketplace::Gallery,
     shortcut_filter: String,
     editor_settings: bool,
     modified_shortcuts: bool,
@@ -339,14 +342,17 @@ fn university_icon(p: &Painter, center: Pos2) {
 
 impl App {
     fn app_controls(&mut self, ui: &mut Ui) {
-        section(ui, "General", |ui| {
+        let general = card_frame().inner_margin(Margin::symmetric(18, 11));
+        account::section_with_frame(ui, "General", general, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.;
+            ui.spacing_mut().button_padding = vec2(6., 3.);
             let action = settings_row(
                 ui,
                 "Customize application icon",
-                "Choose a color for the window icon",
-                100.,
+                "Choose a preset color for the application icon",
+                80.,
             );
-            let anchor = ui.place(action, Button::new("Customize"));
+            let anchor = ui.place(action, Button::new(RichText::new("Customize").size(13.)));
             motion::menu(&anchor, 164., |ui| {
                 for (label, color) in [
                     ("Midnight", None),
@@ -372,29 +378,17 @@ impl App {
             let open = settings_row(
                 ui,
                 "Open editor settings",
-                "Font size and line wrapping",
-                68.,
+                "Change the editor font size and line wrapping",
+                50.,
             );
-            if ui.place(open, Button::new("Open")).clicked() {
+            if ui
+                .place(open, Button::new(RichText::new("Open").size(13.)))
+                .clicked()
+            {
                 self.desktop.editor_settings = true;
             }
         });
-        section(ui, "Extensions", |ui| {
-            let action = settings_row(
-                ui,
-                "Extension marketplace",
-                "Browse extensions for Devin IDE",
-                86.,
-            );
-            if ui.place(action, Button::new("Browse")).clicked() {
-                self.open_editor_mode(ide::IdeEngine::RsCode);
-                self.ide.open_extensions();
-            }
-            let plugins = settings_row(ui, "Plugins", "Manage skills, rules and MCP servers", 86.);
-            if ui.place(plugins, Button::new("Manage")).clicked() {
-                self.open_tools(ToolsTab::Plugins);
-            }
-        });
+        section(ui, "Extensions", |ui| self.marketplace_settings(ui));
         section(ui, "Agents", |ui| {
             use model_picker::SendTarget;
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
@@ -814,35 +808,21 @@ impl App {
     }
 
     pub fn notifications(&mut self, ui: &mut Ui) {
+        if self.cloud.snap.connected {
+            self.account_notifications(ui);
+            ui.add_space(20.);
+            ui.collapsing("Session inbox on this device", |ui| {
+                self.device_notifications(ui)
+            });
+        } else {
+            self.device_notifications(ui);
+        }
+    }
+
+    fn device_notifications(&mut self, ui: &mut Ui) {
         let p = &mut self.prefs.desktop;
         let mut changed = false;
         let notifications = format!("{DEVIN_WEB}/settings/notifications");
-        if theme::desktop() {
-            Frame::new()
-                .fill(theme::surface())
-                .inner_margin(Margin::symmetric(14, 9))
-                .corner_radius(18)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_top(|ui| {
-                        let (icon, _) = ui.allocate_exact_size(vec2(14., 16.), Sense::hover());
-                        ui.painter().circle_stroke(
-                            icon.center(),
-                            6.,
-                            Stroke::new(1., theme::fg2()),
-                        );
-                        ui.painter().text(
-                            icon.center(),
-                            Align2::CENTER_CENTER,
-                            "i",
-                            semi(10.),
-                            theme::fg2(),
-                        );
-                        ui.add(Label::new("Mobile push needs the Devin mobile app, signed in with notifications allowed.").wrap());
-                    });
-                });
-            ui.add_space(6.);
-        }
         let inbox = |ui: &mut Ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 12.;
@@ -946,7 +926,6 @@ impl App {
             }
         };
         if theme::desktop() {
-            ui.add_space(26.);
             card_frame()
                 .inner_margin(Margin::symmetric(18, 11))
                 .fill(theme::desktop_card())
@@ -1742,14 +1721,30 @@ impl App {
                                 );
                             }
                         }
-                        centered_label(
-                            ui,
-                            center + vec2(19., 0.),
-                            label,
-                            FontId::proportional(14.),
-                            theme::fg(),
-                            (end - center.x - 26.).max(0.),
-                        );
+                        let start = center + vec2(19., 0.);
+                        let available = (end - center.x - 26.).max(0.);
+                        let font = FontId::proportional(14.);
+                        if matches!(action, Action::New) {
+                            let title = centered_label(
+                                ui,
+                                start,
+                                "Start session",
+                                font.clone(),
+                                theme::fg(),
+                                available,
+                            );
+                            let suffix = title.right_center() + vec2(4., 0.);
+                            centered_label(
+                                ui,
+                                suffix,
+                                "with a prompt...",
+                                font,
+                                theme::fg2(),
+                                (end - suffix.x).max(0.),
+                            );
+                        } else {
+                            centered_label(ui, start, label, font, theme::fg(), available);
+                        }
                     }
                 });
                 let (footer, _) = ui.allocate_exact_size(vec2(width, 40.), Sense::hover());

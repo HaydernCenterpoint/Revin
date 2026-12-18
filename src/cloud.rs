@@ -2,6 +2,7 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use eframe::egui::Context;
 use serde_json::{Value, json};
 pub mod connections;
+pub mod notifications;
 pub mod quota;
 use std::{
     fs,
@@ -271,6 +272,7 @@ pub struct PrCycle {
 
 #[derive(Clone, Debug)]
 pub struct CloudSession {
+    pub pinned: bool,
     pub id: String,
     pub title: String,
     pub updated_at: String,
@@ -615,7 +617,7 @@ pub fn parse_user_status(v: &Value, billing: &mut CloudBilling) {
 pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
     let mut out: Vec<CloudSession> = Vec::new();
     let mut indices = std::collections::HashMap::<String, usize>::new();
-    let mut push_arr = |arr: &Value, is_done: bool, space: &str| {
+    let mut push_arr = |arr: &Value, is_done: bool, pinned: bool, space: &str| {
         let Some(list) = arr.as_array() else {
             return;
         };
@@ -628,7 +630,9 @@ pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
                 continue;
             };
             // Virtual sections and folders can contain the same session.
+            let pinned = pinned || item["is_pinned"].as_bool().unwrap_or(false);
             if let Some(&index) = indices.get(id) {
+                out[index].pinned |= pinned;
                 if !space.is_empty() {
                     out[index].space = space.to_owned();
                 }
@@ -647,6 +651,7 @@ pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
                 .or_else(|| item["acus"].as_f64())
                 .unwrap_or(0.0);
             out.push(CloudSession {
+                pinned,
                 id: id.to_string(),
                 title,
                 updated_at: updated,
@@ -677,7 +682,7 @@ pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
     if let Some(vs) = v["virtual_sections"].as_array() {
         for sec in vs {
             let is_done = sec["key"].as_str() == Some("done");
-            push_arr(&sec["sessions"], is_done, "");
+            push_arr(&sec["sessions"], is_done, sec["key"] == "pinned", "");
         }
     }
     if let Some(folders) = v["folders"].as_array() {
@@ -685,6 +690,7 @@ pub fn parse_cloud_sessions(v: &Value) -> Vec<CloudSession> {
             push_arr(
                 &f["sessions"],
                 f["archived"].as_bool().unwrap_or(false),
+                false,
                 f["name"].as_str().unwrap_or_default(),
             );
         }
@@ -925,6 +931,7 @@ pub fn parse_bot_templates(v: &Value) -> Vec<BotTemplate> {
 pub fn parse_session_info(v: &Value) -> Option<CloudSession> {
     let id = v["devin_id"].as_str().or_else(|| v["session_id"].as_str()).or_else(|| v["id"].as_str())?;
     Some(CloudSession {
+        pinned: v["is_pinned"].as_bool().unwrap_or(false),
         id: id.to_string(),
         title: v["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id).to_string(),
         updated_at: v["updated_at"].as_str().or_else(|| v["created_at"].as_str()).unwrap_or_default().to_string(),
@@ -1496,6 +1503,7 @@ pub struct BillingSample {
 
 #[derive(Default)]
 pub struct CloudState {
+    pub notifications: notifications::Settings,
     pub quota: quota::History,
     pub connections: connections::Connections,
     /// Last observation per day in this process. Omitted dates have no measurements.
@@ -1632,6 +1640,7 @@ impl CloudState {
                     || !s.connected
                 {
                     self.connections = Default::default();
+                    self.notifications = Default::default();
                 }
                 self.record_usage(&s.billing, Local::now().date_naive());
                 self.snap = s.clone();
@@ -1695,14 +1704,14 @@ mod tests {
             "virtual_sections": [{"key":"done", "sessions":[
                 {"id":"one", "title":"Original", "is_unread":true,
                  "pull_requests":[{"state":"closed","merged_at":"2026-10-10"}]}
-            ]}],
+            ]}, {"key":"pinned", "sessions":[{"id":"one"}]}],
             "folders":[{"name":"Team", "sessions":[
                 {"id":"one"}, {"id":"two","pull_requests":[]}, {"id":"three"}
             ]}]
         }));
         assert_eq!(sessions.len(), 3);
         assert_eq!(sessions[0].title, "Original");
-        assert!(sessions[0].done && sessions[0].unread);
+        assert!(sessions[0].done && sessions[0].unread && sessions[0].pinned);
         assert_eq!(sessions[0].space, "Team");
         assert_eq!(sessions[0].pull_request.as_deref(), Some("Merged"));
         assert_eq!(sessions[1].pull_request.as_deref(), Some("No PR"));

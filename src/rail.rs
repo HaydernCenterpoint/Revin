@@ -14,7 +14,7 @@ pub enum SidePanel {
 }
 
 impl App {
-    // Keep the seven navigation actions within the 185 px above the session
+    // Keep navigation within the 185 px above the session
     // list in Board and Split, including while the sidebar is animating.
     fn compact_navigation(&self) -> bool {
         theme::desktop() && matches!(self.view, View::Board | View::Split) && !self.desktop_shell()
@@ -33,7 +33,7 @@ impl App {
     ) -> Response {
         let row_w = (r.width() - 16.).max(36.);
         let height = if self.compact_navigation() {
-            24.
+            30.
         } else if self.desktop_shell() {
             36.
         } else {
@@ -64,7 +64,10 @@ impl App {
         if label_alpha > 0.01 && row.width() > 54. {
             let text_col = if active { theme::primary() } else { theme::fg() };
             ui.painter().text(
-                pos2(r.left() + 46., row_y),
+                pos2(
+                    r.left() + if self.compact_navigation() { 41. } else { 46. },
+                    row_y,
+                ),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(13.),
@@ -133,9 +136,40 @@ impl App {
     fn rail_navigation(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) -> f32 {
         let desktop = self.desktop_shell();
         let x = r.left() + RAIL_W * 0.5;
-        let (top, step, bottom) = if self.compact_navigation() {
-            (15., 26., 14.)
-        } else if desktop {
+        if self.compact_navigation() {
+            use snapicon::Icon;
+            for (index, (icon, label)) in [
+                (Icon::Plus, "New session"),
+                (Icon::Clock, "Automations"),
+                (Icon::ShieldCheck, "Security"),
+                (Icon::GitPr, "Review"),
+                (Icon::BookOpen, "Wiki"),
+                (Icon::Sliders, "Customize"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = r.top() + 15. + index as f32 * 31.;
+                let response = self.sidebar_item(ui, r, y, icon, label, false, expand_t);
+                if response.clicked() {
+                    match icon {
+                        Icon::Plus => {
+                            self.open_new();
+                            self.goto_view(View::Sessions);
+                        }
+                        Icon::Clock => self.open_settings(SettingsTab::Automations),
+                        Icon::ShieldCheck => self.browse(&format!("{DEVIN_WEB}/settings/security")),
+                        Icon::GitPr => self.show_panel(SidePanel::Review),
+                        Icon::BookOpen => self.browse(&format!("{DEVIN_WEB}/wiki")),
+                        Icon::Sliders => self.open_tools(tools_view::ToolsTab::Plugins),
+                        _ => unreachable!(),
+                    }
+                    break;
+                }
+            }
+            return r.top() + 185.;
+        }
+        let (top, step, bottom) = if desktop {
             (22., 38., 22.)
         } else {
             (24., 34., 22.)
@@ -143,7 +177,7 @@ impl App {
         let mut row_y = r.top() + top;
         let home_active = self.view == View::Sessions
             && self.side_panel == SidePanel::Sessions
-            && !self.chatting;
+            && (!self.chatting || desktop);
         if self
             .sidebar_item(
                 ui,
@@ -352,7 +386,7 @@ impl App {
         use snapicon::Icon;
         let desktop = self.desktop_shell();
         let x = r.left() + RAIL_W * 0.5;
-        let footer_top = r.bottom() - if desktop { 158. } else { 122. };
+        let footer_top = r.bottom() - if desktop { 156. } else { 122. };
         let list_alpha = ((expand_t - 0.15) / 0.85).clamp(0., 1.);
         if list_alpha > 0.01 && r.width() > 90. && footer_top - nav_bottom > 44. {
             ui.painter().hline(
@@ -371,8 +405,8 @@ impl App {
             self.session_list_ui(
                 &mut mid,
                 Rect::from_min_max(
-                    pos2(mid_rect.left() + 8., list_top),
-                    pos2(mid_rect.right() - 8., mid_rect.bottom()),
+                    pos2(mid_rect.left(), list_top),
+                    mid_rect.max,
                 ),
             );
         }
@@ -386,7 +420,7 @@ impl App {
             .sidebar_item(
                 ui,
                 r,
-                footer_top + 24.,
+                footer_top + if desktop { 23. } else { 24. },
                 snapicon::Icon::HelpCircle,
                 "Help",
                 false,
@@ -401,7 +435,7 @@ impl App {
                 .sidebar_item(
                     ui,
                     r,
-                    r.bottom() - 100.,
+                    r.bottom() - 95.,
                     Icon::Sliders,
                     "Customize",
                     self.view == View::Tools,
@@ -416,7 +450,7 @@ impl App {
             .sidebar_item(
                 ui,
                 r,
-                r.bottom() - 64.,
+                r.bottom() - if desktop { 57. } else { 64. },
                 snapicon::Icon::Settings,
                 "Settings",
                 in_settings,
@@ -431,7 +465,7 @@ impl App {
             });
         }
         let (name, _) = self.user_identity();
-        let avatar_y = r.bottom() - 24.;
+        let avatar_y = r.bottom() - if desktop { 19. } else { 24. };
         let avatar_c = pos2(x, avatar_y);
         let av_row = rect(
             pos2(r.left() + 8., avatar_y - 18.),

@@ -1,5 +1,7 @@
 //! Native browser child window. Page content is only added to a draft on request.
 use super::*;
+#[path = "browser_start.rs"]
+mod start;
 use snapicon::Icon;
 use std::sync::mpsc;
 use wry::{
@@ -105,6 +107,15 @@ fn toolbar_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Respons
 }
 
 impl Browser {
+    fn show_start_page(&self) -> bool {
+        self.view.is_none() && !self.navigate
+    }
+
+    fn go(&mut self, ctx: &Context) {
+        self.navigate = true;
+        ctx.request_repaint();
+    }
+
     pub fn visibility(&mut self, visible: bool) {
         if visible != self.visible
             && let Some(view) = &self.view
@@ -253,7 +264,10 @@ impl Browser {
                 platform::open_url(&self.address);
             }
             if self.view.is_some() && toolbar_button(ui, Icon::Close, "Close page", false).clicked() {
-                *self = Self::default();
+                *self = Self {
+                    split: self.split,
+                    ..Self::default()
+                };
             }
         });
         if !self.error.is_empty() {

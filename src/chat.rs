@@ -559,6 +559,79 @@ impl App {
         left
     }
 
+    fn session_toolbar(&mut self, ui: &mut Ui, area: Rect) -> f32 {
+        use snapicon::Icon;
+        let bar = rect(area.min, area.width(), 40.);
+        let y = bar.center().y;
+        let mut end = bar.right() - 6.;
+        for (icon, label) in [
+            (Icon::PanelLeft, "Toggle split"),
+            (Icon::More, "Session actions"),
+            (Icon::Folder, "Toggle file explorer"),
+            (Icon::Share, "Share"),
+        ] {
+            if icon == Icon::Folder && self.view != View::Split {
+                continue;
+            }
+            let show_label = icon == Icon::Share && bar.width() >= 400.;
+            let width = if show_label { 66. } else { 28. };
+            end -= width + 2.;
+            let bounds = rect(pos2(end, y - 14.), width, 28.);
+            let button = hit(ui, bounds, label).on_hover_text(label);
+            selection_fill(ui, bounds, &button, false);
+            art::icon_resp(
+                ui,
+                bounds.left_center() + vec2(14., 0.),
+                icon,
+                14.,
+                theme::fg2(),
+                &button,
+            );
+            if show_label {
+                ui.painter().text(
+                    pos2(end + 25., y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.),
+                    theme::fg2(),
+                );
+            }
+            if icon == Icon::More {
+                self.chat_actions(ui, bar, Some(&button));
+            } else if button.clicked() {
+                match icon {
+                    Icon::Folder => self.editor.split_explorer = !self.editor.split_explorer,
+                    Icon::Share => self.share_session(),
+                    _ if self.view == View::Browser => self.desktop.browser.split = false,
+                    _ => self.goto_view(if self.view == View::Split {
+                        View::Sessions
+                    } else {
+                        View::Split
+                    }),
+                }
+            }
+        }
+        let start = bar.left_center() + vec2(17., 0.);
+        let icon = if self.chat.is_cloud() {
+            Icon::Cloud
+        } else {
+            Icon::Terminal
+        };
+        snapicon::paint(ui.painter(), start, icon, 15., theme::fg2(), 0.);
+        let title = self.chat_title();
+        let label = centered_label(
+            ui,
+            start + vec2(13., 0.),
+            &title,
+            FontId::proportional(13.),
+            theme::fg(),
+            (end - start.x - 20.).max(0.),
+        );
+        ui.interact(label, ui.scope_id().with("session_title"), Sense::hover())
+            .on_hover_text(title);
+        bar.bottom()
+    }
+
     fn chat_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = ui.painter().clone();
         let rule_y = area.top() + 58.;
@@ -577,7 +650,7 @@ impl App {
             title_x += 20.;
         }
 
-        let actions_left = if self.renaming || self.compact_chat(ui) {
+        let actions_left = if self.renaming || (self.compact_chat(ui) && !self.desktop_shell()) {
             area.right()
         } else {
             self.chat_actions(ui, area, None)
@@ -767,6 +840,7 @@ impl Chat {
         &mut self,
         ui: &mut Ui,
         r: Rect,
+        column_width: f32,
         hide_thoughts: bool,
     ) -> (Option<analysis::Location>, Option<ResponseAction>) {
         let mut selected = None;
@@ -774,12 +848,13 @@ impl Chat {
         let can_apply = !self.waiting && !self.stopped;
         let mut history = child(ui, r, "transcript");
         let speaker_name = self.agent_name();
-        let bubble_w = if theme::desktop() { r.width() - 24. } else { r.width() * 0.78 };
-        ScrollArea::vertical()
-            .id_salt(self.tab_id)
-            .stick_to_bottom(true)
-            .show(&mut history, |ui| {
-                ui.set_width(ui.available_width());
+        let bubble_w = if theme::desktop() { column_width - 24. } else { column_width * 0.78 };
+        let scroll = ScrollArea::vertical().id_salt(self.tab_id).stick_to_bottom(true);
+        scroll_column(
+            &mut history,
+            scroll,
+            column_width,
+            |ui| {
                 ui.add_space(8.);
                 let layout = &mut self.transcript_layout;
                 layout.prepare(
@@ -1093,7 +1168,8 @@ impl Chat {
                     });
                 }
                 ui.add_space(12.);
-            });
+            },
+        );
         (selected, action)
     }
 }
@@ -1617,14 +1693,26 @@ impl App {
         } else {
             780.
         };
-        let margin = if self.view == View::Split && theme::desktop() { 16. } else { 28. };
+        let split = theme::desktop()
+            && (self.view == View::Split
+                || (self.view == View::Browser && self.desktop.browser.split));
+        let margin = if split { 16. } else { 28. };
         let col_w = (area.width() - 2. * margin)
             .clamp(300., max_width)
             .min(area.width() - 16.);
         let left = area.center().x - col_w / 2.;
         let compact = self.compact_chat(ui);
-        let mut top = if compact && !self.renaming && self.chat.connected && self.chat.reconnecting.is_none() {
-            area.top() + 8.
+        let show_toolbar = self.desktop_shell() && area.width() >= 200.;
+        let mut top = if (compact || show_toolbar)
+            && !self.renaming
+            && self.chat.connected
+            && self.chat.reconnecting.is_none()
+        {
+            if self.desktop_shell() {
+                self.session_toolbar(ui, area) + 8.
+            } else {
+                area.top() + 8.
+            }
         } else {
             self.chat_header(ui, area) + 14.
         };
@@ -1640,7 +1728,6 @@ impl App {
             );
             top += plan_h + 18.;
         }
-        let split = self.view == View::Split && theme::desktop();
         let running_cloud = theme::desktop()
             && self.chat.is_cloud()
             && self.chat.waiting
@@ -1685,7 +1772,10 @@ impl App {
             && !Popup::is_any_open(ui.ctx());
         let composer = if running_cloud {
             rect(
-                pos2(area.center().x - width * 0.5, area.bottom() - 9. - comp_h),
+                pos2(
+                    area.center().x - width * 0.5 + 1.,
+                    area.bottom() - 9. - comp_h,
+                ),
                 width,
                 comp_h,
             )
@@ -1726,14 +1816,12 @@ impl App {
             let mut bar = child(ui, rect(pos2(left, transcript_bottom), col_w, 30.), "queue");
             self.queue_bar(&mut bar);
         }
-        let history = Rect::from_min_max(
-            pos2(left, top),
-            pos2(left + col_w, transcript_bottom.max(top + 60.)),
-        );
-        self.quote_transcript(ui, history);
+        let history = Rect::from_x_y_ranges(area.x_range(), top..=transcript_bottom);
+        let messages = Rect::from_x_y_ranges(left..=left + col_w, history.y_range());
+        self.quote_transcript(ui, messages);
         let (location, action) = self
             .chat
-            .transcript(ui, history, self.prefs.desktop.hide_thoughts);
+            .transcript(ui, history, col_w, self.prefs.desktop.hide_thoughts);
         if let Some(ResponseAction::Apply(ref code)) = action
             && let Some(edit) = &self.chat.inline_edit
         {
@@ -2018,6 +2106,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dragging_the_pane_edge_detaches_from_the_end_without_moving_the_column() {
+        let ctx = Context::default();
+        let mut time = 0.;
+        let mut frame = |events, height| {
+            time += 0.1;
+            let mut top = 0.;
+            let input = RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut pane = child(ui, rect(Pos2::ZERO, 900., 300.), "history");
+                pane.spacing_mut().scroll.bar_outer_margin = RESIZE_MARGIN;
+                let scroll = ScrollArea::vertical().stick_to_bottom(true);
+                scroll_column(&mut pane, scroll, 400., |ui| {
+                    assert_eq!(ui.available_width(), 400.);
+                    assert_eq!(ui.cursor().left(), 250.);
+                    top = ui.cursor().top();
+                    ui.add_space(height);
+                });
+            });
+            output.textures_delta.clear();
+            top
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let start = pos2(894., 275.);
+        let end = pos2(894., 25.);
+        frame(vec![], 1500.);
+        assert_eq!(frame(vec![Event::PointerMoved(start)], 1500.), -1200.);
+        frame(vec![button(start, true)], 1500.);
+        frame(vec![Event::PointerMoved(end)], 1500.);
+        frame(vec![button(end, false)], 1500.);
+        assert_eq!(frame(vec![], 1800.), 0.);
+    }
+
+    #[test]
     fn long_replay_batches_layout_and_remeasures_on_resize_and_streaming() {
         let ctx = Context::default();
         let mut chat = Chat::draft("Replay".into());
@@ -2033,7 +2163,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                chat.transcript(ui, rect(Pos2::ZERO, width, 300.), false);
+                chat.transcript(ui, rect(Pos2::ZERO, width, 300.), width, false);
             });
             output.textures_delta.clear();
         };

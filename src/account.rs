@@ -733,13 +733,20 @@ impl App {
         } else {
             String::new()
         };
-        let inset = if search_visible { 9. } else { 8. };
+        let inset = if search_visible { 9 } else { 8 };
         let list = Rect::from_min_max(
-            pos2(nav_r.left() + inset, nav_top),
-            nav_r.max - vec2(8., 8.),
+            pos2(nav_r.left(), nav_top),
+            nav_r.max - vec2(0., 8.),
         );
         let mut nav = child(ui, list, "settings_navigation");
+        nav.spacing_mut().scroll.bar_outer_margin = 1.;
         ScrollArea::vertical()
+            .content_margin(Margin {
+                left: inset,
+                right: 8,
+                ..Default::default()
+            })
+            .auto_shrink([false, false])
             .id_salt("settings_sections")
             .show(&mut nav, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
@@ -947,9 +954,14 @@ impl App {
             } else {
                 subtitle_width
             };
+            let title_y = if self.settings_tab == SettingsTab::Desktop {
+                91.
+            } else {
+                99.
+            };
             centered_label(
                 ui,
-                hdr_r.min + vec2(padding, 99.),
+                hdr_r.min + vec2(padding, title_y),
                 active_title,
                 semi(17.),
                 theme::fg(),
@@ -1002,17 +1014,20 @@ impl App {
         );
         let mut body = child(
             ui,
-            body_r.translate(vec2(0., (1. - t) * 10.)),
+            Rect::from_x_y_ranges(nav_r.right()..=shell.right(), body_r.y_range())
+                .translate(vec2(0., (1. - t) * 10.)),
             "settings_body",
         );
         body.multiply_opacity(t);
         if desktop {
             body.spacing_mut().interact_size.y = 28.;
         }
-        ScrollArea::vertical()
-            .id_salt(self.settings_tab)
-            .show(&mut body, |ui| {
-                ui.set_width(ui.available_width());
+        let scroll = ScrollArea::vertical().id_salt(self.settings_tab);
+        scroll_column(
+            &mut body,
+            scroll,
+            body_r.width(),
+            |ui| {
                 match self.settings_tab {
                     SettingsTab::Account => self.settings_account(ui),
                     SettingsTab::Shortcuts => self.keyboard_shortcuts(ui),
@@ -1037,7 +1052,8 @@ impl App {
                     SettingsTab::Harness => self.settings_harness(ui),
                     SettingsTab::About => self.settings_about(ui),
                 }
-            });
+            },
+        );
     }
 
     fn cycle_picker(&mut self, ui: &mut Ui) {
@@ -1444,7 +1460,12 @@ impl App {
         let mut contrast = self.prefs.desktop.high_contrast;
         let mut wide_chat = self.prefs.desktop.wide_chat;
         let mut changed = false;
-        section(ui, "Appearance", |ui| {
+        if theme::desktop() {
+            ui.add_space(-4.);
+        }
+        let appearance = card_frame().inner_margin(Margin::symmetric(18, 11));
+        section_with_frame(ui, "Appearance", appearance, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.;
             let width = 180_f32.min(ui.available_width() * 0.45);
             let r = desktop::settings_row(ui, "Theme", "Select your preferred color theme", width);
             let mut picker = child(ui, r, "appearance");
@@ -1661,6 +1682,7 @@ impl App {
         self.cloud.org_pref = org_id;
         self.cloud.quota = Default::default();
         self.cloud.connections = Default::default();
+        self.cloud.notifications = Default::default();
         self.cloud.snap = Default::default();
         self.cloud.refresh(self.ctx.clone());
         self.notice = "Switching organization...".into();

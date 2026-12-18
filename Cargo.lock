@@ -1046,6 +1046,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "tungstenite",
+ "url",
  "vt100",
  "windows-sys 0.61.2",
  "wry",

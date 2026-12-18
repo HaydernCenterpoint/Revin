@@ -682,7 +682,99 @@ fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool, indent: f32) -> bool {
 }
 
 impl App {
+    fn desktop_session_groups(&self, ui: &mut Ui, entries: &[Entry]) -> Option<Entry> {
+        // Use the resolved order from matching_sessions within each group.
+        let mut folders = std::collections::BTreeMap::new();
+        let mut pinned = Vec::new();
+        let mut recent = Vec::new();
+        let mut done = Vec::new();
+        for entry in entries {
+            if entry.pinned {
+                pinned.push(entry);
+            } else if !entry.space.is_empty() && !entry.done {
+                folders
+                    .entry(entry.space.as_str())
+                    .or_insert_with(Vec::new)
+                    .push(entry);
+            } else if entry.done {
+                done.push(entry);
+            } else {
+                recent.push(entry);
+            }
+        }
+        let folders = folders
+            .into_iter()
+            .map(|(name, rows)| (Icon::Folder, name, rows));
+        let pinned = std::iter::once((Icon::Pin, "Pinned", pinned));
+        let sections = [
+            (Icon::Clock, "Recent", recent),
+            (Icon::CircleCheck, "Done", done),
+        ];
+        let mut open = None;
+        for (icon, name, rows) in pinned.chain(folders).chain(sections) {
+            if rows.is_empty() {
+                continue;
+            }
+            let id = ui
+                .scope_id()
+                .with(("session_group", icon == Icon::Folder, name));
+            let (head, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+            let collapsed = ui.data_mut(|data| {
+                let active = rows
+                    .iter()
+                    .any(|entry| self.selected.as_ref() == Some(&entry.sel));
+                let mut collapsed = data
+                    .get_temp::<bool>(id)
+                    .unwrap_or(icon == Icon::Folder && !active);
+                if response.clicked() {
+                    collapsed = !collapsed;
+                    data.insert_temp(id, collapsed);
+                }
+                collapsed
+            });
+            selection_fill(ui, head, &response, false);
+            let center = head.left_center() + vec2(17., 0.);
+            if response.hovered() || response.has_focus() {
+                art::chevron(
+                    ui.painter(),
+                    center,
+                    if collapsed { Vec2::X } else { Vec2::Y },
+                    theme::fg2(),
+                );
+            } else {
+                snapicon::paint(ui.painter(), center, icon, 13., theme::fg2(), 0.);
+            }
+            let title = centered_label(
+                ui,
+                center + vec2(13., 0.),
+                name,
+                FontId::proportional(13.),
+                theme::fg2(),
+                head.width() - 72.,
+            );
+            ui.painter().text(
+                title.right_center() + vec2(6., 0.),
+                Align2::LEFT_CENTER,
+                rows.len(),
+                FontId::proportional(12.),
+                theme::sub(),
+            );
+            if !collapsed {
+                for entry in rows {
+                    if sidebar_row(ui, entry, self.selected.as_ref() == Some(&entry.sel), 0.) {
+                        open = Some(entry.clone());
+                    }
+                }
+            }
+        }
+        open
+    }
+
     pub(super) fn session_groups(&self, ui: &mut Ui, entries: &[Entry]) -> Option<Entry> {
+        if self.desktop_shell() {
+            return self.desktop_session_groups(ui, entries);
+        }
         let mut open = None;
         let mut groups = std::collections::BTreeMap::new();
         for entry in entries {
