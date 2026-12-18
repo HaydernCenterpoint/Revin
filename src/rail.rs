@@ -78,11 +78,7 @@ impl App {
     /// Shared sidebar rendered at both 52 px (icon-only) and 300 px (icons + labels + sessions list).
     pub fn unified_sidebar(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
         // Reserve scrollable space for sessions below the expanded navigation.
-        let sessions = theme::desktop()
-            && !self.desktop_shell()
-            && matches!(self.view, View::Board | View::Split)
-            && r.width() >= 180.;
-        let min_height = if sessions {
+        let min_height = if !self.desktop_shell() && r.width() >= 180. {
             510.
         } else if self.desktop_shell() {
             // Five rows above the divider and four controls in the footer.
@@ -97,14 +93,14 @@ impl App {
                 .show(&mut rail, |ui| {
                     let (content, _) =
                         ui.allocate_exact_size(vec2(r.width(), min_height), Sense::hover());
-                    self.sidebar_content(ui, content, expand_t, sessions);
+                    self.sidebar_content(ui, content, expand_t);
                 });
         } else {
-            self.sidebar_content(ui, r, expand_t, sessions);
+            self.sidebar_content(ui, r, expand_t);
         }
     }
 
-    fn sidebar_content(&mut self, ui: &mut Ui, r: Rect, expand_t: f32, sessions: bool) {
+    fn sidebar_content(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) {
         let expand_t = expand_t.clamp(0., 1.);
         let desktop = self.desktop_shell();
         let background = if desktop {
@@ -117,63 +113,8 @@ impl App {
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
         );
-        let nav_bottom = if sessions {
-            self.session_navigation(ui, r, expand_t)
-        } else {
-            self.rail_navigation(ui, r, expand_t)
-        };
+        let nav_bottom = self.rail_navigation(ui, r, expand_t);
         self.sidebar_footer(ui, r, expand_t, nav_bottom, background);
-    }
-
-    fn session_navigation(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) -> f32 {
-        use snapicon::Icon;
-        let mut y = r.top() + 15.;
-        for (icon, label) in [
-            (Icon::Plus, "New session"),
-            (Icon::Clock, "Automations"),
-            (Icon::ShieldCheck, "Security"),
-            (Icon::GitPr, "Review"),
-            (Icon::BookOpen, "Wiki"),
-            (Icon::Sliders, "Customize"),
-        ] {
-            let mut row = r;
-            if icon == Icon::Plus {
-                for (offset, action, name) in
-                    [(24., Icon::Bot, "Bots"), (54., Icon::Inbox, "Inbox")]
-                {
-                    let center = pos2(r.right() - offset, y);
-                    let button = hit(ui, Rect::from_center_size(center, vec2(28., 28.)), name)
-                        .on_hover_text(name);
-                    art::icon_resp(ui, center, action, 14., theme::fg2(), &button);
-                    if button.clicked() {
-                        if action == Icon::Bot {
-                            self.open_bots_page();
-                        } else {
-                            self.desktop.inbox = true;
-                        }
-                    }
-                }
-                row.max.x -= 64.;
-            }
-            if self
-                .sidebar_item(ui, row, y, icon, label, false, expand_t)
-                .clicked()
-            {
-                match icon {
-                    Icon::Plus => {
-                        self.open_new();
-                        self.goto_view(View::Sessions);
-                    }
-                    Icon::Clock => self.open_settings(SettingsTab::Automations),
-                    Icon::ShieldCheck => self.browse(&format!("{DEVIN_WEB}/settings/security")),
-                    Icon::GitPr => self.show_panel(SidePanel::Review),
-                    Icon::BookOpen => self.browse(&format!("{DEVIN_WEB}/wiki")),
-                    _ => self.open_tools(tools_view::ToolsTab::Plugins),
-                }
-            }
-            y += 31.;
-        }
-        y - 16.
     }
 
     fn rail_navigation(&mut self, ui: &mut Ui, r: Rect, expand_t: f32) -> f32 {
