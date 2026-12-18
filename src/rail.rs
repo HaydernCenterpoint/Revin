@@ -77,7 +77,11 @@ impl App {
     pub fn show_panel(&mut self, panel: SidePanel) {
         self.side_panel = panel;
         self.sidebar = true;
-        if self.view != View::Sessions && (self.view != View::Tools || theme::desktop()) {
+        if !matches!(
+            self.view,
+            View::Sessions | View::Tools | View::Settings | View::Browser
+        ) || theme::desktop()
+        {
             self.goto_view(View::Sessions);
         }
         self.desktop.sidebar_overlay = self.needs_sidebar_overlay();

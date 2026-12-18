@@ -1558,12 +1558,13 @@ impl eframe::App for App {
         let ease = emath::easing::cubic_out;
         let agents = signed_in && self.agents_window(screen.width());
         let desktop = signed_in && self.desktop_shell();
+        let has_side_panel = supports_side_panel(self.view, agents);
         let side_open = if desktop && self.view == View::Browser {
             self.desktop.browser_sidebar && !self.needs_sidebar_overlay()
         } else if desktop {
             self.sidebar && agents && !self.needs_sidebar_overlay()
         } else {
-            signed_in && self.sidebar && (agents || self.view == View::Tools)
+            signed_in && self.sidebar && has_side_panel
         };
         let side_t = ctx.animate_bool_with_time_and_easing(
             Id::unique("sidebar_open"),
@@ -1571,8 +1572,9 @@ impl eframe::App for App {
             motion::OPEN,
             ease,
         );
-        let replace_rail = !desktop
-            && (agents || self.view == View::Tools)
+        let replace_rail = signed_in
+            && !desktop
+            && has_side_panel
             && self.side_panel == rail::SidePanel::Sessions;
         let agents_chrome_w = sidebar_chrome_width(replace_rail, side_t);
         self.title_bar(ui, screen, signed_in, agents_chrome_w);
@@ -2083,6 +2085,10 @@ fn search_icon_focuses_input_and_typing_preserves_alignment() {
     }
 }
 
+fn supports_side_panel(view: View, agents: bool) -> bool {
+    agents || matches!(view, View::Tools | View::Settings | View::Browser)
+}
+
 fn sidebar_chrome_width(replace_rail: bool, side_t: f32) -> f32 {
     let t = side_t.clamp(0., 1.);
     if replace_rail {
@@ -2100,4 +2106,15 @@ fn agents_sidebar_width_interpolates_smoothly_without_overshoot() {
     assert!(mid > rail::RAIL_W && mid < SIDEBAR_W);
     assert_eq!(sidebar_chrome_width(false, 0.), rail::RAIL_W);
     assert_eq!(sidebar_chrome_width(false, 1.), rail::RAIL_W + SIDEBAR_W);
+}
+
+#[test]
+fn settings_tools_and_browser_support_the_side_panel() {
+    assert!(supports_side_panel(View::Settings, false));
+    assert!(supports_side_panel(View::Tools, false));
+    assert!(supports_side_panel(View::Browser, false));
+    assert!(supports_side_panel(View::Sessions, true));
+    assert!(!supports_side_panel(View::Editor, false));
+    assert!(!supports_side_panel(View::Split, false));
+    assert!(!supports_side_panel(View::Bots, false));
 }
