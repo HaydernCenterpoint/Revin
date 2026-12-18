@@ -64,11 +64,14 @@ impl Server {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub board: board::Board,
+    pub split_fraction: Option<f32>,
     pub zoom: f32,
     pub hide_thoughts: bool,
     pub show_finished: bool,
     pub show_permissions: bool,
     pub show_errors: bool,
+    pub flash_window: bool,
     pub instructions: String,
     pub servers: Vec<Server>,
     pub editor_size: f32,
@@ -80,11 +83,14 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            board: Default::default(),
+            split_fraction: None,
             zoom: 1.,
             hide_thoughts: false,
             show_finished: true,
             show_permissions: true,
             show_errors: true,
+            flash_window: false,
             instructions: String::new(),
             servers: vec![],
             editor_size: 13.,
@@ -286,7 +292,7 @@ impl App {
         section(ui, "Appearance", |ui| {
             if ui
                 .add(
-                    Slider::new(&mut p.zoom, 0.8..=1.5)
+                    Slider::new(&mut p.zoom, 0.8..=1.65)
                         .step_by(0.05)
                         .text("Interface scale"),
                 )
@@ -301,6 +307,12 @@ impl App {
             changed |= ui
                 .checkbox(&mut p.word_wrap, "Wrap long lines in the editor")
                 .changed();
+            if ui.button("Reset session filters and layout").clicked() {
+                p.board = Default::default();
+                p.split_fraction = None;
+                self.search.clear();
+                changed = true;
+            }
             changed |= ui
                 .checkbox(&mut p.hide_thoughts, "Hide reasoning in chat")
                 .changed();
@@ -329,6 +341,7 @@ impl App {
                     ("Ctrl+J or Ctrl+`", "Toggle terminal"),
                     ("Ctrl+K", "Command palette"),
                     ("Ctrl+L", "Quote chat or code selection"),
+                    ("Ctrl+I", "Request an edit to selected code"),
                     ("Ctrl+N", "New session"),
                     ("Ctrl+B", "Toggle sidebar"),
                     ("Ctrl+E", "Switch Agents / IDE view"),
@@ -357,6 +370,7 @@ impl App {
                 .checkbox(&mut p.show_permissions, "Permission requests")
                 .changed();
             changed |= ui.checkbox(&mut p.show_errors, "Session errors").changed();
+            changed |= ui.checkbox(&mut p.flash_window, "Highlight the app when it’s in the background").changed();
             if ui.button("Open inbox").clicked() {
                 self.desktop.inbox = true;
             }

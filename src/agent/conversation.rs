@@ -143,6 +143,9 @@ pub enum Backend {
 pub struct Chat {
     pub backend: Backend,
     pub tab_id: u64,
+    pub inline_edit: Option<crate::editor::InlineEdit>,
+    /// A cloud bot has no session ID until its first message starts a session.
+    pub draft_bot: Option<String>,
     pub parent: Option<u64>,
     pub queue: std::collections::VecDeque<crate::sessions::FollowUp>,
     /// Unlike a turn's stop flag, this survives unrelated text and voice prompts.
@@ -332,6 +335,13 @@ impl Chat {
             _ => prompt.clone(),
         };
         let blocks = crate::attachments::prompt_blocks(query, attachments);
+        if let Some(edit) = &mut self.inline_edit {
+            if edit.attached(attachments) {
+                edit.response_start = Some(self.items.len() + 1);
+            } else if edit.response_start.is_some() {
+                self.inline_edit = None;
+            }
+        }
         self.items.push(ChatItem::User(if attachments.is_empty() {
             prompt
         } else {
@@ -420,7 +430,7 @@ impl Chat {
             self.items.push(ChatItem::Notice(
                 "This agent cannot accept images. Remove them or choose a different agent.".into(),
             ));
-        } else if !self.pending.is_empty() {
+        } else if !self.pending.is_empty() || !self.pending_attachments.is_empty() {
             let prompt = std::mem::take(&mut self.pending);
             let atts = std::mem::take(&mut self.pending_attachments);
             replies.push(self.prompt(prompt, &atts));

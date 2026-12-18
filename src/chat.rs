@@ -482,21 +482,21 @@ impl App {
         if text.trim().is_empty() && files.is_empty() {
             return;
         }
+        let Some(transport) = &self.transport else {
+            self.restore_prompt(text, files);
+            self.notice = "Reconnect before sending.".into();
+            return;
+        };
         if !self.chat.connected || self.chat.waiting || !self.chat.permissions.is_empty() {
             self.chat.queue.push_back(sessions::FollowUp { text, files });
             return;
         }
         if !self.chat.supports_images && crate::attachments::has_image(&files) {
-            self.attachments.extend(files);
+            self.restore_prompt(text, files);
             self.notice = "This agent cannot accept images.".into();
             return;
         }
-        let request = self.chat.prompt(text, &files);
-        if let Some(t) = &self.transport {
-            t.send(request);
-        } else {
-            self.notice = "The bot is not connected yet.".into();
-        }
+        transport.send(self.chat.prompt(text, &files));
     }
 
     pub fn stop(&mut self) {
@@ -849,14 +849,21 @@ impl App {
     }
 }
 
+enum ResponseAction {
+    Branch(usize),
+    Apply(String),
+}
+
 impl Chat {
     fn transcript(
         &mut self,
         ui: &mut Ui,
         r: Rect,
         hide_thoughts: bool,
-    ) -> Option<analysis::Location> {
+    ) -> (Option<analysis::Location>, Option<ResponseAction>) {
         let mut selected = None;
+        let mut action = None;
+        let can_apply = !self.waiting && !self.stopped;
         let mut history = child(ui, r, "transcript");
         let speaker_name = self.agent_name();
         let bubble_w = if theme::desktop() { r.width() - 24. } else { r.width() * 0.78 };
@@ -992,6 +999,40 @@ impl Chat {
                             };
                             if !structured {
                                 render_assistant_body(ui, body);
+                            }
+                            if can_apply
+                                && let Some(edit) = &self.inline_edit
+                                && let Some(code) = edit.replacement(i, body)
+                                && ui
+                                    .button("Apply to selection")
+                                    .on_hover_text("Review the change in the editor before saving")
+                                    .clicked()
+                            {
+                                action = Some(ResponseAction::Apply(code.to_owned()));
+                            }
+                            if ui.rect_contains_pointer(ui.min_rect())
+                                || Popup::is_id_open(ui.ctx(), id.with("reply_menu"))
+                            {
+                                let button = Rect::from_min_size(
+                                    ui.min_rect().right_bottom() - vec2(26., 22.),
+                                    vec2(26., 22.),
+                                );
+                                let more = ui
+                                    .place(button, Button::new("…"))
+                                    .on_hover_text("Response actions");
+                                Popup::menu(&more).id(id.with("reply_menu")).show(|ui| {
+                                    if ui.button("Copy response").clicked() {
+                                        ui.ctx().copy_text(body.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("Branch into new draft")
+                                        .on_hover_text("Attach the conversation up to this response")
+                                        .clicked()
+                                    {
+                                        action = Some(ResponseAction::Branch(i));
+                                        ui.close();
+                                    }
+                                });
                             }
                             ui.add_space(if theme::desktop() { 2. } else { 12. });
                         }
@@ -1155,7 +1196,7 @@ impl Chat {
                 }
                 ui.add_space(12.);
             });
-        selected
+        (selected, action)
     }
 }
 
@@ -1172,12 +1213,58 @@ impl App {
         if self.chat.waiting
             && self.prefs.desktop.queue
             && !self.chat.stopped
-            && !self.draft.is_empty()
+            && (!self.draft.is_empty() || !self.attachments.is_empty())
         {
             84.
         } else {
             0.
         }
+    }
+
+    pub(super) fn session_mode_picker(&mut self, ui: &mut Ui, c: Rect, bot_slot: Option<Rect>) -> Rect {
+        let modes = if self.chat.is_aicore() && self.chat.config.mode.choices.is_empty() {
+            byom::AicorePrefs::mode_choices()
+        } else if self.chat.config.mode.choices.is_empty() {
+            self.hub.config.mode.choices.clone()
+        } else {
+            self.chat.config.mode.choices.clone()
+        };
+        let cur_mode = if self.chat.config.mode.current.is_empty() {
+            self.mode_for(self.chat.is_aicore())
+        } else {
+            self.chat.config.mode.current.clone()
+        };
+        let active_mode = modes
+            .iter()
+            .find(|m| m.value == cur_mode)
+            .cloned()
+            .unwrap_or_else(|| agent::ConfigChoice {
+                value: cur_mode.clone(),
+                name: cur_mode.clone(),
+                description: String::new(),
+                icon: String::new(),
+            });
+        let width = model_picker::mode_button_width(ui, &active_mode.name);
+        let mode_r = if let Some(slot) = bot_slot {
+            rect(slot.right_top() - vec2(width.min(slot.width()), 0.), width.min(slot.width()), slot.height())
+        } else {
+            model_picker::mode_rect(c, 70., width)
+        };
+        let mode = model_picker::mode_button(ui, mode_r, "chat_mode", &active_mode);
+        let mut next_mode = model_picker::show_mode_menu(&mode, &modes, &cur_mode);
+        if next_mode.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
+            next_mode = model_picker::cycle_mode(&modes, &cur_mode);
+        }
+        if let Some(m) = next_mode {
+            self.remember_mode(m.clone(), self.chat.is_aicore());
+            if let Some(req) = self.chat.set_config("mode", &m)
+                && let Some(t) = &self.transport
+            {
+                t.send(req);
+            }
+        }
+
+        mode_r
     }
 
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
@@ -1219,50 +1306,7 @@ impl App {
         self.prompt_field(ui, c, false, self.queue_space(), radius);
         let y = model_picker::toolbar_y(c);
 
-        let modes = if self.chat.is_aicore() && self.chat.config.mode.choices.is_empty() {
-            byom::AicorePrefs::mode_choices()
-        } else if self.chat.config.mode.choices.is_empty() {
-            self.hub.config.mode.choices.clone()
-        } else {
-            self.chat.config.mode.choices.clone()
-        };
-        let cur_mode = if self.chat.config.mode.current.is_empty() {
-            self.mode_for(self.chat.is_aicore())
-        } else {
-            self.chat.config.mode.current.clone()
-        };
-        let active_mode = modes
-            .iter()
-            .find(|m| m.value == cur_mode)
-            .cloned()
-            .unwrap_or_else(|| agent::ConfigChoice {
-                value: cur_mode.clone(),
-                name: cur_mode.clone(),
-                description: String::new(),
-                icon: String::new(),
-            });
-        let mode_r = model_picker::mode_rect(
-            c,
-            70.,
-            model_picker::mode_button_width(ui, &active_mode.name),
-        );
-        let mode = model_picker::mode_button(ui, mode_r, "chat_mode", &active_mode);
-        let mut next_mode = model_picker::show_mode_menu(&mode, &modes, &cur_mode);
-        if next_mode.is_none()
-            && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab))
-        {
-            next_mode = model_picker::cycle_mode(&modes, &cur_mode);
-        }
-        if let Some(m) = next_mode {
-            self.remember_mode(m.clone(), self.chat.is_aicore());
-            if let Some(req) = self.chat.set_config("mode", &m)
-                && let Some(t) = &self.transport
-            {
-                t.send(req);
-            }
-        }
-
-        // Send or stop.
+        let mode_r = self.session_mode_picker(ui, c, None);
         let send = layout.send(c);
         let primary_tip = if self.chat.waiting {
             if self.chat.stopped {
@@ -1280,7 +1324,7 @@ impl App {
             self.chat.waiting,
             &primary_tip,
         );
-        let has_draft = !self.draft.trim().is_empty();
+        let has_draft = !self.draft.trim().is_empty() || !self.attachments.is_empty();
         let menu_action = model_picker::show_chat_send_menu(
             &more_resp,
             self.chat.waiting,
@@ -1333,7 +1377,7 @@ impl App {
                         Some(slash_menu::ClientSlash::Queue(rest)) => rest.to_owned(),
                         _ => raw,
                     };
-                    if !text.trim().is_empty() {
+                    if !text.trim().is_empty() || !self.attachments.is_empty() {
                         self.chat.queue.push_back(sessions::FollowUp {
                             text,
                             files: std::mem::take(&mut self.attachments),
@@ -1369,18 +1413,10 @@ impl App {
                         self.start_child_with(rest.to_owned(), atts);
                     }
                     Some(slash_menu::ClientSlash::Queue(rest)) => {
-                        if !rest.is_empty() {
-                            let request = self.chat.prompt(rest.to_owned(), &atts);
-                            if let Some(t) = &self.transport {
-                                t.send(request);
-                            }
-                        }
+                        self.send_chat_prompt(rest.to_owned(), atts);
                     }
                     _ => {
-                        let request = self.chat.prompt(prompt, &atts);
-                        if let Some(t) = &self.transport {
-                            t.send(request);
-                        }
+                        self.send_chat_prompt(prompt, atts);
                     }
                 }
             }
@@ -1684,7 +1720,9 @@ impl App {
             rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h)
         };
         let mut transcript_bottom = composer.top()
-            - if slash_menu::draft_slash_token(&self.draft).is_some() {
+            - if slash_menu::draft_slash_token(&self.draft).is_some()
+                || slash_menu::rule_token(&self.draft).is_some()
+            {
                 48.
             } else {
                 10.
@@ -1712,10 +1750,34 @@ impl App {
             pos2(left + col_w, transcript_bottom.max(top + 60.)),
         );
         self.quote_transcript(ui, history);
-        if let Some(location) = self
+        let (location, action) = self
             .chat
-            .transcript(ui, history, self.prefs.desktop.hide_thoughts)
+            .transcript(ui, history, self.prefs.desktop.hide_thoughts);
+        if let Some(ResponseAction::Apply(ref code)) = action
+            && let Some(edit) = &self.chat.inline_edit
         {
+            match self.editor.apply_inline(edit, code) {
+                Ok(()) => {
+                    self.chat.inline_edit = None;
+                    self.goto_view(View::Split);
+                    self.notice = "Applied to the editor. Review before saving.".into();
+                }
+                Err(error) => self.notice = error.into(),
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+        if let Some(ResponseAction::Branch(index)) = action {
+            let context =
+                sessions::transcript_markdown(&self.chat.title, &self.chat.items[..=index], false);
+            self.open_new();
+            self.attachments
+                .push(("conversation.md".into(), context.into()));
+            self.focus_prompt = true;
+            ui.ctx().request_repaint();
+            return;
+        }
+        if let Some(location) = location {
             self.open_location(location);
         }
         if has_plan {

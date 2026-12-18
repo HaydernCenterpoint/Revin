@@ -61,12 +61,28 @@ struct Snapshot {
 struct Comparison {
     buffer: String,
     tags: Vec<ChangeTag>,
+    hunks: Vec<Hunk>,
+}
+
+#[derive(Debug)]
+pub(super) struct Hunk {
+    start_row: usize,
+    old: std::ops::Range<usize>,
+    new: std::ops::Range<usize>,
+}
+
+impl Hunk {
+    pub(super) fn revert(&self, tab: &mut Tab) {
+        tab.content
+            .replace_range(self.new.clone(), &tab.original[self.old.clone()]);
+    }
 }
 
 #[derive(Default)]
 struct Preview {
     text: String,
     tags: Vec<ChangeTag>,
+    hunks: Vec<Hunk>,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -86,8 +102,30 @@ fn changes(original: &str, content: &str, mut preview: Option<&mut Preview>) -> 
         .diff_slices(&old, &new);
     let mut lines = vec![LineChange::default(); content.matches('\n').count() + 1];
     let mut next = 0;
+    let (mut old_byte, mut new_byte) = (0, 0);
     for change in diff.iter_all_changes() {
         if let Some(view) = preview.as_deref_mut() {
+            // Track byte offsets in the actual buffers, before adding display-only newlines.
+            let tag = change.tag();
+            if tag != ChangeTag::Equal && view.tags.last().is_none_or(|t| *t == ChangeTag::Equal) {
+                view.hunks.push(Hunk {
+                    start_row: view.tags.len(),
+                    old: old_byte..old_byte,
+                    new: new_byte..new_byte,
+                });
+            }
+            if tag != ChangeTag::Insert {
+                old_byte += change.value().len();
+            }
+            if tag != ChangeTag::Delete {
+                new_byte += change.value().len();
+            }
+            if tag != ChangeTag::Equal
+                && let Some(hunk) = view.hunks.last_mut()
+            {
+                hunk.old.end = old_byte;
+                hunk.new.end = new_byte;
+            }
             // A replaced final line can lack its own newline. Keep the two versions separate.
             if !view.text.is_empty() && !view.text.ends_with('\n') {
                 view.text.push('\n');
@@ -168,6 +206,7 @@ impl Snapshot {
             preview: preview.map(|view| Comparison {
                 buffer: content,
                 tags: view.tags,
+                hunks: view.hunks,
             }),
             original,
             light,
@@ -278,7 +317,7 @@ impl CodeView {
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     }
 
-    pub(super) fn gutter(&self, ui: &Ui, output: &text_edit::TextEditOutput, size: f32) {
+    pub(super) fn gutter(&self, ui: &Ui, output: &text_edit::TextEditOutput, size: f32) -> Option<&Hunk> {
         let clip = ui.clip_rect();
         let origin = output.galley_pos;
         let painter = ui.painter();
@@ -307,6 +346,25 @@ impl CodeView {
                     let added = tag == ChangeTag::Insert;
                     stripe(painter, line, added);
                     if first {
+                        if let Some(view) = preview
+                            && let Ok(i) = view
+                                .hunks
+                                .binary_search_by_key(&(number - 1), |h| h.start_row)
+                        {
+                            let button = Rect::from_center_size(
+                                pos2(origin.x - 48., rect.center().y),
+                                vec2(38., rect.height()),
+                            );
+                            let resp = ui
+                                .interact(button, ui.scope_id().with(("revert", i)), Sense::click())
+                                .on_hover_text("Restore this block from the last save")
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            painter.text(button.center(), Align2::CENTER_CENTER, "Undo",
+                                FontId::proportional(11.), theme::fg2());
+                            if resp.clicked() {
+                                return Some(&view.hunks[i]);
+                            }
+                        }
                         painter.text(
                             pos2(origin.x - 6., rect.center().y),
                             Align2::CENTER_CENTER,
@@ -352,6 +410,7 @@ impl CodeView {
                 number += 1;
             }
         }
+        None
     }
 }
 
@@ -402,6 +461,23 @@ mod tests {
             assert_ne!(color("comment"), color("123"));
             assert_ne!(color("123"), color("message"));
         }
+    }
+
+    #[test]
+    fn hunks_revert_separately_without_changing_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.txt");
+        fs::write(&path, "È\r\nstable\r\nlast").unwrap();
+        let mut tab = Tab::read(path.clone()).unwrap();
+        tab.content = "New\r\nstable\r\n".into();
+        let mut view = Preview::default();
+        changes(&tab.original, &tab.content, Some(&mut view));
+        assert_eq!(view.hunks.len(), 2);
+        view.hunks[1].revert(&mut tab);
+        assert_eq!(tab.content, "New\r\nstable\r\nlast");
+        view.hunks[0].revert(&mut tab);
+        assert!(!tab.dirty());
+        assert_eq!(fs::read_to_string(path).unwrap(), tab.original);
     }
 
     #[test]

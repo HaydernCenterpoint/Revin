@@ -1,7 +1,7 @@
 //! 24 kHz mono 16-bit PCM capture and playback through cpal (CoreAudio on macOS, ALSA on Linux).
 use super::SAMPLE_RATE;
 use cpal::{
-    FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::{

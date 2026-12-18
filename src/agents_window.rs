@@ -31,7 +31,7 @@ impl App {
                 let response = hit(ui, r, &format!("{salt}_{label}")).on_hover_text(label);
                 if response.clicked() {
                     self.nav_pos = index;
-                    self.view = self.nav_history[index];
+                    self.restore_view();
                 }
             }
             let tip = c + vec2(5. * direction, 0.);

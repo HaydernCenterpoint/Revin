@@ -80,7 +80,8 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Board {
     list: bool,
     oldest_first: bool,
@@ -89,6 +90,10 @@ pub struct Board {
 }
 
 impl Board {
+    pub(super) fn clear_filters(&mut self) {
+        self.filters = Default::default();
+    }
+
     pub(super) fn has_filters(&self) -> bool {
         self.filters.iter().any(Option::is_some)
     }
@@ -187,7 +192,7 @@ impl Board {
         });
         let clear = rect(pos2(area.right() - 108., y), 92., 28.);
         if hit(ui, clear, "clear_filters").clicked() {
-            self.filters = Default::default();
+            self.clear_filters();
         }
         ui.painter().text(
             clear.center(),
@@ -377,7 +382,7 @@ impl App {
 
     fn filter_sessions(&self, entries: &mut Vec<Entry>, query: &str) {
         entries.retain(|entry| {
-            self.board.includes(entry)
+            self.prefs.desktop.board.includes(entry)
                 && (query.is_empty()
                     || entry.title.to_lowercase().contains(query)
                     || entry.hint.to_lowercase().contains(query)
@@ -385,19 +390,29 @@ impl App {
                     || (self.selected.as_ref() == Some(&entry.sel)
                         && self.chat.matches_text(query)))
         });
-        if self.board.oldest_first {
+        if self.prefs.desktop.board.oldest_first {
             entries.reverse();
         }
     }
 
     pub(super) fn session_board(&mut self, ui: &mut Ui, area: Rect) {
+        let previous = self.prefs.desktop.board.clone();
+        self.draw_sessions(ui, area);
+        if self.prefs.desktop.board != previous {
+            self.save_prefs();
+        }
+    }
+
+    fn draw_sessions(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter().rect_filled(area, 0, theme::bg());
         let mut entries = self.entries();
         let extra = self
+            .prefs
+            .desktop
             .board
             .toolbar(ui, area, &mut self.search, &mut self.focus_search);
         let area = Rect::from_min_max(area.min + vec2(0., extra), area.max);
-        self.board.filter_bar(ui, area, &entries);
+        self.prefs.desktop.board.filter_bar(ui, area, &entries);
         let query = self.search.to_lowercase();
         self.filter_sessions(&mut entries, &query);
         let body = Rect::from_min_max(area.min + vec2(16., 112.), area.max - vec2(16., 8.));
@@ -408,7 +423,7 @@ impl App {
         if entries.is_empty() {
             let label = if self.cloud.loading || self.hub.loading {
                 "Loading sessions…"
-            } else if !query.is_empty() || self.board.has_filters() {
+            } else if !query.is_empty() || self.prefs.desktop.board.has_filters() {
                 "No matching sessions"
             } else {
                 "No saved sessions"
@@ -420,7 +435,7 @@ impl App {
                 FontId::proportional(13.),
                 theme::fg2(),
             );
-        } else if self.board.list {
+        } else if self.prefs.desktop.board.list {
             let rows = Rect::from_min_max(area.min + vec2(0., 96.), area.max);
             let mut list = child(ui, rows, "board_list");
             list.spacing_mut().item_spacing.y = 0.;
@@ -453,7 +468,7 @@ impl App {
                     );
                     for entry in items {
                         let active = self.selected.as_ref() == Some(&entry.sel);
-                        if list_row(ui, entry, active, self.board.hide_space) {
+                        if list_row(ui, entry, active, self.prefs.desktop.board.hide_space) {
                             open = Some(entry.clone());
                         }
                     }
@@ -478,7 +493,12 @@ impl App {
                         width,
                         columns.height(),
                     );
-                    if let Some(entry) = self.board.column(ui, column, status, &entries) {
+                    if let Some(entry) = self
+                        .prefs
+                        .desktop
+                        .board
+                        .column(ui, column, status, &entries)
+                    {
                         open = Some(entry);
                     }
                 }

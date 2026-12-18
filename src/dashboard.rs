@@ -326,7 +326,8 @@ impl App {
         let target = self.send_target();
         let send_action = model_picker::show_home_send_menu(
             &more_resp,
-            !self.draft.trim().is_empty(),
+            !self.draft.trim().is_empty() || !self.attachments.is_empty(),
+            !self.attachments.is_empty(),
             target,
         );
         let bg_shortcut = ui.input_mut(|i| {
@@ -677,7 +678,10 @@ impl App {
             let more_r = rect(pos2(r.right() - width - 8., r.top() + 7.), width, 28.);
             if hit(ui, more_r, "recent_more").clicked() {
                 self.search.clear();
-                self.board = Default::default();
+                if self.prefs.desktop.board.has_filters() {
+                    self.prefs.desktop.board.clear_filters();
+                    self.save_prefs();
+                }
                 self.show_panel(rail::SidePanel::Sessions);
                 self.goto_view(View::Board);
             }

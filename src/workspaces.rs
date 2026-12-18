@@ -157,7 +157,7 @@ impl App {
             }
         }
         let panel = Modal::new(Id::unique("workspaces")).show(ctx, |ui| {
-            ui.set_width(420.);
+            ui.set_width((ctx.content_rect().width() - 48.).min(420.));
             ui.heading("Session workspace");
             if state.task.is_some() { ui.spinner(); return; }
             ui.horizontal(|ui| {
@@ -168,6 +168,28 @@ impl App {
             let local = state.remote.host == Host::Local;
             if local {
                 ui.label(self.folder.display().to_string());
+                ui.horizontal(|ui| {
+                    ui.strong("Existing worktrees");
+                    if self.git.loading {
+                        ui.spinner();
+                    } else if ui.small_button("Refresh").clicked() {
+                        self.git.refresh(ctx.clone(), &self.folder);
+                    }
+                });
+                ScrollArea::vertical().max_height(128.).show(ui, |ui| {
+                    for (path, branch) in &self.git.info.worktrees {
+                        let item = ui.selectable_label(path == &self.folder, branch)
+                            .on_hover_text(path.display().to_string());
+                        if item.clicked() && path != &self.folder {
+                            if path.is_dir() {
+                                destination = Some(Destination::Local(path.clone()));
+                            } else {
+                                state.error = "Worktree unavailable. Refresh the list.".into();
+                            }
+                        }
+                    }
+                });
+                ui.separator();
             } else {
                 ui.label("Use a Linux host with Devin CLI installed and signed in. Editor and terminal use the local folder.");
                 let name = if state.remote.host == Host::Wsl { "Distribution" } else { "SSH config alias or user@host" };

@@ -203,7 +203,11 @@ impl App {
         self.desktop.bot = LocalBot::default();
         self.notice = format!("Saved {}", bot.name);
         if create {
-            self.open_bot_in_view(bot, keep_view);
+            if keep_view {
+                self.select_local_bot(bot);
+            } else {
+                self.open_bot(bot);
+            }
         }
     }
 

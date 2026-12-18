@@ -36,6 +36,8 @@ mod rail;
 mod sessions;
 mod slash_menu;
 mod snapicon;
+// Generated SVG coordinates happen to include 3.14 and 6.28.
+#[allow(clippy::approx_constant)]
 mod snapicons_data;
 mod store;
 mod theme;
@@ -472,7 +474,6 @@ struct App {
     /// A browser sign-in is in progress (shown on the sign-in screen).
     signing_in: bool,
     /// Focus the title bar search box on the next frame.
-    board: board::Board,
     focus_search: bool,
     /// Which screen is showing and when it opened, for the screen transition.
     screen_key: Id,
@@ -596,7 +597,7 @@ impl App {
         }
         if !(self.chatting && self.transport.is_some()) {
             let prompt = self.draft.trim().to_owned();
-            self.start_session("Voice call".into(), prompt);
+            self.start_session("Voice call".into(), (!prompt.is_empty()).then_some(prompt));
         }
         self.want_call = self.chatting;
     }
@@ -664,6 +665,9 @@ impl App {
 
     pub fn set_folder(&mut self, dir: PathBuf) {
         if self.folder != dir {
+            if self.terminal.active() || !self.terminal.input.is_empty() {
+                self.park_chat();
+            }
             self.editor.reset_search();
         }
         self.folder = dir.clone();
@@ -689,16 +693,14 @@ impl App {
     }
 
     pub fn attach_file(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(paths) = rfd::FileDialog::new()
             .set_directory(&self.folder)
-            .pick_file()
+            .pick_files()
         {
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            self.attach_path(&path, name);
+            for path in paths {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.attach_path(&path, name.into_owned());
+            }
         }
     }
 
@@ -911,11 +913,16 @@ impl App {
             return;
         }
         let prompt = self.draft.trim().to_owned();
-        if prompt.is_empty() {
+        if prompt.is_empty() && self.attachments.is_empty() {
             self.notice = "Type a prompt first.".into();
             return;
         }
         if !run {
+            if !self.attachments.is_empty() {
+                self.park_chat();
+                self.notice = "Draft with attachments kept in an open tab until you quit.".into();
+                return;
+            }
             let mut items = self.sessions.clone();
             items.insert(
                 0,
@@ -935,7 +942,12 @@ impl App {
             }
             return;
         }
-        self.start_session(short(&prompt, 64), prompt);
+        let title = if prompt.is_empty() {
+            &self.attachments[0].0
+        } else {
+            &prompt
+        };
+        self.start_session(short(title, 64), Some(prompt));
     }
 
     fn submit_background(&mut self) {
@@ -1021,6 +1033,7 @@ impl App {
             }
         });
         match action {
+            Some(Some(View::Bots)) => self.open_bots_page(),
             Some(Some(view)) => self.goto_view(view),
             Some(None) => self.pick_folder(),
             None => {}
@@ -1143,7 +1156,7 @@ impl App {
         let back_r = rect(nav.min, 26., 28.);
         if hit(ui, back_r, "tb_back").clicked() && back_ok {
             self.nav_pos -= 1;
-            self.view = self.nav_history[self.nav_pos];
+            self.restore_view();
         }
         art::chevron(
             &p,
@@ -1154,7 +1167,7 @@ impl App {
         let fwd_r = rect(nav.min + vec2(26., 0.), 26., 28.);
         if hit(ui, fwd_r, "tb_fwd").clicked() && fwd_ok {
             self.nav_pos += 1;
-            self.view = self.nav_history[self.nav_pos];
+            self.restore_view();
         }
         art::chevron(
             &p,
@@ -1371,7 +1384,7 @@ impl App {
             self.tab_list(ui);
             ui.spacing_mut().item_spacing.y = 1.;
             if entries.is_empty() && self.background.is_empty() {
-                let message = if !self.search.is_empty() || self.board.has_filters() {
+                let message = if !self.search.is_empty() || self.prefs.desktop.board.has_filters() {
                     "No matching sessions"
                 } else if self.hub.loading || self.cloud.loading {
                     "Loading sessions…"
@@ -1389,6 +1402,51 @@ impl App {
         if let Some(e) = open {
             self.open_entry(e);
         }
+    }
+
+    fn restore_view(&mut self) {
+        self.view = self.nav_history[self.nav_pos];
+        if self.view == View::Bots {
+            self.resume_bot();
+        }
+    }
+
+    fn split_divider(&mut self, ui: &mut Ui, area: Rect, agents: bool) -> f32 {
+        let width = area.width();
+        let minimum = 260_f32.min(width * 0.45);
+        let default = if agents { 371. } else { width * 0.48 };
+        let left = self
+            .prefs
+            .desktop
+            .split_fraction
+            .map_or(default, |f| f * width);
+        let mut x = area.left() + left.clamp(minimum, width - minimum);
+        let handle = rect(pos2(x - 3., area.top()), 7., area.height());
+        let drag = ui
+            .interact(handle, Id::unique("split_divider"), Sense::click_and_drag())
+            .on_hover_cursor(CursorIcon::ResizeHorizontal)
+            .on_hover_text("Drag to resize · Double-click to reset");
+        if drag.dragged()
+            && let Some(pointer) = drag.interact_pointer_pos()
+        {
+            x = pointer
+                .x
+                .clamp(area.left() + minimum, area.right() - minimum);
+            self.prefs.desktop.split_fraction = Some((x - area.left()) / width);
+        }
+        if drag.double_clicked() {
+            self.prefs.desktop.split_fraction = None;
+        }
+        if drag.drag_stopped() || drag.double_clicked() {
+            self.save_prefs();
+        }
+        let ink = if drag.hovered() || drag.dragged() {
+            theme::primary()
+        } else {
+            theme::border()
+        };
+        ui.painter().vline(x, area.y_range(), Stroke::new(1., ink));
+        x
     }
 
     /// Lets the borderless window be resized from its edges.
@@ -1548,17 +1606,9 @@ impl eframe::App for App {
                     }
                 }
                 View::Split => {
-                    let mid = if agents {
-                        area.left() + 371.
-                    } else {
-                        area.left() + area.width() * 0.48
-                    };
+                    let mid = self.split_divider(ui, area, agents);
                     let left_r = Rect::from_min_max(area.min, pos2(mid, area.max.y));
                     let right_r = Rect::from_min_max(pos2(mid + 1., area.min.y), area.max);
-                    ui.painter().line_segment(
-                        [pos2(mid, area.min.y), pos2(mid, area.max.y)],
-                        Stroke::new(1., theme::border()),
-                    );
                     if self.chatting {
                         self.conversation(ui, left_r);
                     } else {
@@ -1796,7 +1846,6 @@ fn main() -> eframe::Result {
                 settings_tab: Default::default(),
                 side_panel: Default::default(),
                 signing_in: false,
-                board: Default::default(),
                 focus_search: false,
                 screen_key: Id::NULL,
                 screen_since: 0.,

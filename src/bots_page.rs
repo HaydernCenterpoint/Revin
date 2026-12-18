@@ -55,14 +55,13 @@ pub struct BotsPageState {
     pub settings_name_buf: String,
     pub settings_budget_buf: String,
     pub selected_memory_path: String,
-    pub composer_draft: String,
+    narrow_picker: bool,
     pub local_hands_open: bool,
     pub ensuring_session: Option<String>,
     pub pending_first_message: Option<(String, String, Vec<crate::attachments::Attachment>)>,
     pub rx: Option<Receiver<BotAsyncResult>>,
     pub tx: Option<Sender<BotAsyncResult>>,
     pub scroll_to_bottom: bool,
-    pub auto_selected_once: bool,
     pub ready_session_to_open: Option<(String, String)>,
 }
 
@@ -101,14 +100,13 @@ impl Default for BotsPageState {
             settings_name_buf: String::new(),
             settings_budget_buf: String::new(),
             selected_memory_path: String::new(),
-            composer_draft: String::new(),
+            narrow_picker: false,
             local_hands_open: false,
             ensuring_session: None,
             pending_first_message: None,
             rx: None,
             tx: None,
             scroll_to_bottom: true,
-            auto_selected_once: false,
             ready_session_to_open: None,
         }
     }
@@ -202,7 +200,8 @@ impl BotsPageState {
         });
     }
 
-    pub fn poll(&mut self, ctx: &Context, cloud: &mut cloud::CloudState, notice: &mut String) {
+    pub fn poll(&mut self, ctx: &Context, cloud: &mut cloud::CloudState, notice: &mut String) -> Option<String> {
+        let mut created = None;
         let mut events = Vec::new();
         if let Some(rx) = &self.rx {
             while let Ok(ev) = rx.try_recv() {
@@ -264,7 +263,9 @@ impl BotsPageState {
                         self.create_modal = false;
                         self.create_name.clear();
                         self.create_template_id = None;
-                        self.active = Some(ActiveBot::Cloud(bot.id.clone()));
+                        created = Some(bot.id.clone());
+                        cloud.snap.bots.retain(|existing| existing.id != bot.id);
+                        cloud.snap.bots.push(bot);
                         cloud.refresh(ctx.clone());
                     }
                     Err(e) => *notice = format!("Could not create bot: {e}"),
@@ -279,7 +280,6 @@ impl BotsPageState {
                             self.ready_session_to_open = Some((bot_id, devin_id));
                         }
                         Err(e) => {
-                            self.pending_first_message = None;
                             *notice = format!("Could not start bot session: {e}");
                         }
                     }
@@ -298,6 +298,7 @@ impl BotsPageState {
                 }
             }
         }
+        created
     }
 }
 
@@ -670,22 +671,34 @@ impl App {
 
     pub fn poll_bots_page(&mut self) {
         let ctx = self.ctx.clone();
-        self.bots_page.poll(&ctx, &mut self.cloud, &mut self.notice);
-        let Some((bot_id, devin_id)) = self.bots_page.ready_session_to_open.take() else {
+        if let Some(id) = self.bots_page.poll(&ctx, &mut self.cloud, &mut self.notice)
+            && self.view == View::Bots
+        {
+            self.select_cloud_bot(&id);
+        }
+        if self.bots_page.ensuring_session.is_some() {
+            return;
+        }
+        let ready = self.bots_page.ready_session_to_open.take();
+        let Some((bot_id, message, files)) = self.bots_page.pending_first_message.take() else {
             return;
         };
-        let Some(bot) = self.cloud.snap.bots.iter().find(|b| b.id == bot_id).cloned() else {
+        if self.view != View::Bots
+            || self.active_cloud_bot_id() != Some(&bot_id)
+            || self.chat.draft_bot.as_ref() != Some(&bot_id)
+        {
+            self.recover_bot_draft(bot_id, message, files);
+            return;
+        }
+        let Some((_, devin_id)) = ready.filter(|(id, _)| id == &bot_id) else {
+            self.restore_prompt(message, files);
             return;
         };
-        let sel = Selection::Cloud(devin_id.clone());
-        self.selected = Some(sel);
-        let pending = self
-            .bots_page
-            .pending_first_message
-            .take()
-            .filter(|(id, _, _)| id == &bot_id)
-            .map(|(_, text, files)| (text, files));
-        let (message, files) = pending.unwrap_or_default();
+        let Some(bot) = self.active_cloud_bot() else {
+            self.restore_prompt(message, files);
+            return;
+        };
+        self.selected = Some(Selection::Cloud(devin_id.clone()));
         self.connect_cloud_session_in_org(
             Some(bot.org_id.clone()),
             Some(devin_id),
@@ -697,19 +710,36 @@ impl App {
 
     pub fn open_bots_page(&mut self) {
         self.goto_view(View::Bots);
-        if self.bots_page.active.is_none() {
-            if let Some(bot) = self
-                .cloud
-                .snap
-                .bots
-                .iter()
-                .find(|b| !b.archived && !b.hidden)
-                .cloned()
-            {
-                self.select_cloud_bot(&bot.id);
-            } else if let Some(bot) = self.prefs.bots.iter().find(|b| !b.archived).cloned() {
-                self.select_local_bot(bot);
-            }
+        self.resume_bot();
+    }
+
+    pub(super) fn resume_bot(&mut self) {
+        if let Some(bot) = self.active_cloud_bot() {
+            self.select_cloud_bot(&bot.id);
+            return;
+        }
+        if let Some(bot) = self.active_local_bot() {
+            self.select_local_bot(bot);
+            return;
+        }
+        self.bots_page.active = None;
+        if let Some(id) = self
+            .cloud
+            .snap
+            .bots
+            .iter()
+            .find(|b| !b.archived && !b.hidden)
+            .map(|bot| bot.id.clone())
+        {
+            self.select_cloud_bot(&id);
+        } else if let Some(bot) = self
+            .prefs
+            .bots
+            .iter()
+            .find(|b| !b.archived && b.folder.is_dir())
+            .cloned()
+        {
+            self.select_local_bot(bot);
         }
     }
 
@@ -719,6 +749,7 @@ impl App {
     }
 
     pub fn select_cloud_bot(&mut self, id: &str) {
+        self.bots_page.narrow_picker = false;
         let Some(bot) = self.cloud.snap.bots.iter().find(|b| b.id == id).cloned() else {
             self.notice = "That cloud bot is not loaded yet.".into();
             return;
@@ -737,73 +768,97 @@ impl App {
             });
         }
         if bot.devin_id.is_empty() {
-            self.park_chat();
+            if self.chat.draft_bot.as_deref() == Some(id) {
+                return;
+            }
+            if let Some(index) = self
+                .background
+                .iter()
+                .position(|tab| tab.chat.draft_bot.as_deref() == Some(id))
+            {
+                self.activate_tab_in(index, true);
+            } else {
+                self.park_chat();
+                self.chat = agent::Chat::draft(bot.name);
+                self.chat.draft_bot = Some(bot.id);
+            }
             return;
         }
         let sel = Selection::Cloud(bot.devin_id.clone());
-        if self.resume_tab_in(&sel, true) {
-            return;
+        if !self.resume_tab_in(&sel, true) {
+            self.selected = Some(sel);
+            self.connect_cloud_session_in_org(
+                Some(bot.org_id),
+                Some(bot.devin_id),
+                bot.name,
+                String::new(),
+                Vec::new(),
+            );
         }
-        self.selected = Some(sel);
-        self.connect_cloud_session_in_org(
-            Some(bot.org_id.clone()),
-            Some(bot.devin_id.clone()),
-            bot.name.clone(),
-            String::new(),
-            Vec::new(),
-        );
+        self.restore_bot_draft(id);
     }
 
     pub fn select_local_bot(&mut self, bot: LocalBot) {
-        self.bots_page.active = Some(ActiveBot::Local(bot.id.clone()));
+        self.bots_page.narrow_picker = false;
+        let id = bot.id.clone();
         self.open_bot_in_view(bot, true);
+        if self.selected == Some(Selection::Aicore(id.clone())) {
+            self.bots_page.active = Some(ActiveBot::Local(id));
+        }
     }
 
     fn send_bot_prompt(&mut self) {
-        let text = self.bots_page.composer_draft.trim().to_string();
+        let text = self.draft.trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
         }
-        let files = std::mem::take(&mut self.attachments);
-        self.bots_page.composer_draft.clear();
-        self.bots_page.scroll_to_bottom = true;
-        match self.bots_page.active.clone() {
-            Some(ActiveBot::Cloud(bot_id)) => {
-                let Some(bot) = self.cloud.snap.bots.iter().find(|b| b.id == bot_id).cloned() else {
+        if self.bots_page.ensuring_session.is_some() {
+            self.notice = "Waiting for the bot session to start.".into();
+            return;
+        }
+        let target = match self.bots_page.active.clone() {
+            Some(ActiveBot::Cloud(_)) => {
+                let Some(bot) = self.active_cloud_bot() else {
                     self.notice = "Cloud bot is not loaded.".into();
                     return;
                 };
                 if bot.devin_id.is_empty() {
-                    self.bots_page.pending_first_message = Some((bot.id.clone(), text.clone(), files));
-                    self.bots_page.ensure_session(&self.ctx.clone(), &bot, None);
+                    if self.chat.draft_bot.as_ref() != Some(&bot.id) {
+                        self.notice = "Reopen the bot before sending.".into();
+                        return;
+                    }
+                    self.bots_page.pending_first_message = Some((
+                        bot.id.clone(),
+                        std::mem::take(&mut self.draft),
+                        std::mem::take(&mut self.attachments),
+                    ));
+                    self.bots_page.ensure_session(&self.ctx, &bot, None);
                     self.notice = format!("Starting {}...", bot.name);
-                } else if self.chat.connected && self.chat.id.as_deref() == Some(bot.devin_id.as_str()) {
-                    self.send_chat_prompt(text, files);
-                } else if self.transport.is_some()
-                    && !self.chat.connected
-                    && self.chat.id.as_deref() == Some(bot.devin_id.as_str())
-                {
-                    self.chat.queue.push_back(sessions::FollowUp { text, files });
-                } else {
-                    self.select_cloud_bot(&bot.id);
-                    self.send_chat_prompt(text, files);
+                    return;
                 }
+                Selection::Cloud(bot.devin_id)
             }
-            Some(ActiveBot::Local(bot_id)) => {
-                if self.chat.connected && self.chat.id.as_deref() == Some(bot_id.as_str()) {
-                    self.send_chat_prompt(text, files);
-                } else if self.transport.is_some()
-                    && !self.chat.connected
-                    && self.chat.id.as_deref() == Some(bot_id.as_str())
-                {
-                    self.chat.queue.push_back(sessions::FollowUp { text, files });
-                } else if let Some(bot) = self.prefs.bots.iter().find(|b| b.id == bot_id).cloned() {
-                    self.select_local_bot(bot);
-                    self.send_chat_prompt(text, files);
-                }
+            Some(ActiveBot::Local(id)) => Selection::Aicore(id),
+            None => {
+                self.notice = "Choose a bot first.".into();
+                return;
             }
-            None => self.notice = "Choose a bot first.".into(),
+        };
+        if self.selected.as_ref() != Some(&target) || self.transport.is_none() {
+            self.notice = "Reopen the bot to reconnect before sending.".into();
+            return;
         }
+        if self.chat.connected
+            && !self.chat.supports_images
+            && crate::attachments::has_image(&self.attachments)
+        {
+            self.notice = "This agent cannot accept images.".into();
+            return;
+        }
+        self.bots_page.scroll_to_bottom = true;
+        self.draft.clear();
+        let files = std::mem::take(&mut self.attachments);
+        self.send_chat_prompt(text, files);
     }
 
     fn ticket_action(&mut self, bot_id: String, board_id: String, ticket_id: String, action: &'static str, label: &'static str) {
@@ -828,17 +883,15 @@ impl App {
 
 impl App {
     pub fn bots_screen(&mut self, ui: &mut Ui, area: Rect) {
-        if !self.bots_page.auto_selected_once {
-            if self.bots_page.active.is_none() {
-                if let Some(bot) = self.cloud.snap.bots.iter().find(|b| !b.archived && !b.hidden).cloned() {
-                    self.select_cloud_bot(&bot.id);
-                } else if let Some(bot) = self.prefs.bots.iter().find(|b| !b.archived).cloned() {
-                    self.select_local_bot(bot);
-                }
-            }
-            if self.bots_page.active.is_some() {
-                self.bots_page.auto_selected_once = true;
-            }
+        if self.bots_page.active.is_none()
+            && self
+                .cloud
+                .snap
+                .bots
+                .iter()
+                .any(|b| !b.archived && !b.hidden)
+        {
+            self.resume_bot();
         }
         ui.painter().rect_filled(area, 0, theme::bg());
         let mut left = area;
@@ -847,7 +900,7 @@ impl App {
         } else {
             0.
         };
-        if area.width() - drawer_w < 300. {
+        if self.bots_page.settings_open && area.width() - drawer_w < 300. {
             self.bot_settings_drawer(ui, area);
             self.bot_modals(ui, area);
             return;
@@ -857,9 +910,15 @@ impl App {
         } else {
             0.
         };
+        if area.width() < 520. && (self.bots_page.narrow_picker || self.bots_page.active.is_none())
+        {
+            self.bots_sidebar(ui, area, true);
+            self.bot_modals(ui, area);
+            return;
+        }
         if side_w > 0. {
             left.max.x = area.left() + side_w;
-            self.bots_sidebar(ui, left);
+            self.bots_sidebar(ui, left, false);
         }
         let mut center = Rect::from_min_max(pos2(area.left() + side_w, area.top()), area.max);
         if self.bots_page.settings_open {
@@ -867,17 +926,30 @@ impl App {
             let drawer = Rect::from_min_max(pos2(center.right(), area.top()), area.max);
             self.bot_settings_drawer(ui, drawer);
         }
-        self.bot_chat_area(ui, center);
+        if self.bots_page.active.is_none() {
+            self.bots_page.sidebar_open = true;
+            ui.painter().text(center.center(), Align2::CENTER_CENTER,
+                "Select or create a bot", semi(14.), theme::sub());
+        } else {
+            self.bot_chat_area(ui, center, area.width() < 520.);
+        }
         self.bot_modals(ui, area);
     }
 
-    fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect) {
+    fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect, narrow: bool) {
         ui.painter().rect_filled(r, 0, theme::chrome());
         ui.painter().line_segment([r.right_top(), r.right_bottom()], Stroke::new(1., theme::border_subtle()));
         let mut side = child(ui, r, "bots_sidebar");
         let ui = &mut side;
         let header = rect(r.min + vec2(10., 8.), r.width() - 20., 36.);
-        ui.painter().text(pos2(header.left() + 2., header.center().y), Align2::LEFT_CENTER, "Bots", semi(15.), theme::fg());
+        if narrow && self.bots_page.active.is_some() {
+            let back = rect(header.min, 62., header.height());
+            if ui.place(back, Button::new("Back")).clicked() {
+                self.bots_page.narrow_picker = false;
+            }
+        } else {
+            ui.painter().text(pos2(header.left() + 2., header.center().y), Align2::LEFT_CENTER, "Bots", semi(15.), theme::fg());
+        }
         let mut x = header.right() - 15.;
         let more_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
         let more = icon_button(ui, more_r, Icon::More, "More", "bots_more");
@@ -1162,7 +1234,7 @@ impl App {
         }
     }
 
-    fn bot_chat_area(&mut self, ui: &mut Ui, area: Rect) {
+    fn bot_chat_area(&mut self, ui: &mut Ui, area: Rect, narrow: bool) {
         ui.painter().rect_filled(area, 0, theme::bg());
         let (bot_name, avatar_url, accent, _is_cloud) = self.active_bot_display();
         if !avatar_url.is_empty() {
@@ -1234,7 +1306,11 @@ impl App {
         let mut x = top.right() - 24.;
         let side_r = Rect::from_center_size(pos2(x, top.center().y), vec2(28., 28.));
         if icon_button(ui, side_r, Icon::PanelLeft, "Toggle bots sidebar", "bot_toggle_sidebar").clicked() {
-            self.bots_page.sidebar_open = !self.bots_page.sidebar_open;
+            if narrow {
+                self.bots_page.narrow_picker = true;
+            } else {
+                self.bots_page.sidebar_open = !self.bots_page.sidebar_open;
+            }
         }
         x -= 32.;
         let more_r = Rect::from_center_size(pos2(x, top.center().y), vec2(28., 28.));
@@ -1285,7 +1361,7 @@ impl App {
             .height(
                 ui,
                 composer_w,
-                &self.bots_page.composer_draft,
+                &self.draft,
                 !self.attachments.is_empty(),
                 0.,
             )
@@ -1296,9 +1372,15 @@ impl App {
             } else {
                 0.
             };
+        let mut transcript_bottom = area.bottom() - composer_h;
+        if !self.chat.queue.is_empty() {
+            transcript_bottom -= 32.;
+            let bar = rect(pos2(area.center().x - composer_w * 0.5, transcript_bottom), composer_w, 30.);
+            self.queue_bar(&mut child(ui, bar, "bot_queue"));
+        }
         let transcript_r = Rect::from_min_max(
             pos2(area.left(), top.bottom()),
-            pos2(area.right(), area.bottom() - composer_h),
+            pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
         );
         let col_w = transcript_r.width().min(780.);
         let col_r = Rect::from_center_size(transcript_r.center(), vec2(col_w, transcript_r.height()));
@@ -1445,7 +1527,7 @@ impl App {
             });
 
         if !self.chat.permissions.is_empty() {
-            let comp_top = area.bottom() - composer_h;
+            let comp_top = transcript_bottom;
             let pr = rect(pos2(col_r.center().x - col_w * 0.5 + 12., comp_top - 68.), col_w - 24., 58.);
             let mut permission_ui = child(ui, pr, "bot_permission_card");
             Frame::new().fill(theme::surface_alt()).stroke(Stroke::new(1., theme::amber().gamma_multiply(0.45))).corner_radius(12).inner_margin(Margin::symmetric(12, 8)).show(&mut permission_ui, |ui| {
@@ -1526,14 +1608,14 @@ impl App {
             pos2(comp.right() - padding, layout.toolbar_top(comp)),
         );
         let mut input_ui = child(ui, input_rect, "bot_prompt_input");
-        let prompt_id = Id::unique("bot_prompt_text");
+        let prompt_id = Id::unique(("bot_prompt_text", self.chat.tab_id));
         let focused = input_ui.ctx().memory(|m| m.has_focus(prompt_id));
         let enter_send = focused && input_ui.input_mut(|i| {
-            !i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && i.consume_key(Modifiers::NONE, Key::Enter)
+            i.consume_key(Modifiers::COMMAND, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Enter)
         });
         ScrollArea::vertical().show(&mut input_ui, |ui| {
             ui.add(
-                TextEdit::multiline(&mut self.bots_page.composer_draft)
+                TextEdit::multiline(&mut self.draft)
                     .id(prompt_id)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
@@ -1553,7 +1635,7 @@ impl App {
 
         let mut x = comp.right() - layout.inset - 14.;
         let send_r = Rect::from_center_size(pos2(x, controls_y), vec2(29., 29.));
-        let can_send = !self.bots_page.composer_draft.trim().is_empty() || !self.attachments.is_empty();
+        let can_send = !self.draft.trim().is_empty() || !self.attachments.is_empty();
         let sending = self.chat.waiting;
         let send_resp = hit(ui, send_r, "bot_send").on_hover_text(if sending { "Stop" } else { "Send" });
         ui.painter().circle_filled(send_r.center(), 14.5, if sending { theme::red().gamma_multiply(0.88) } else if can_send { theme::primary() } else { theme::surface_alt() });
@@ -1578,25 +1660,45 @@ impl App {
         let voice = hit(ui, voice_r, "bot_voice").on_hover_text(if in_call { "End voice call" } else { "Start voice call" });
         art::icon_resp(ui, voice_r.center(), Icon::Waveform, 14., if in_call { theme::primary() } else { theme::fg2() }, &voice);
         if voice.clicked() {
-            if in_call { self.end_call(); } else { self.start_call(); }
+            if in_call {
+                self.end_call();
+            } else if self.chatting && self.transport.is_some() {
+                self.start_call();
+            } else {
+                self.notice = "Start a bot session before calling.".into();
+            }
         }
         x -= 34.;
 
-        let current_mode = self.active_cloud_bot()
+        if self.chat.is_aicore() {
+            let slot = Rect::from_min_max(
+                pos2(attach_r.right() + 6., controls_y - 13.),
+                pos2(x + 8., controls_y + 13.),
+            );
+            self.session_mode_picker(ui, comp, Some(slot));
+            return;
+        }
+        let modes = self
+            .active_cloud_bot()
             .and_then(|bot| self.bots_page.details.get(&bot.id))
             .and_then(|d| d.modes.clone())
-            .map(|m| m.default_devin_mode)
-            .unwrap_or_else(|| "normal".into());
-        let mode_label = format!("Normal / {}", cloud::format_devin_mode(&current_mode));
-        let mw = mode_label.len() as f32 * 6.3 + 24.;
+            .unwrap_or_default();
+        let current_mode = &modes.default_devin_mode;
+        let mode_label = cloud::format_devin_mode(current_mode);
+        let mw = (text_width(ui, &mode_label, FontId::proportional(11.5)) + 24.)
+            .min((x - attach_r.right()).max(0.));
         let mode_r = Rect::from_center_size(pos2(x - mw * 0.5 + 8., controls_y), vec2(mw, 27.));
         let mode_resp = hit(ui, mode_r, "bot_mode");
         ui.painter().rect_filled(mode_r, 13.5, theme::surface_alt());
         ui.painter().rect_stroke(mode_r, 13.5, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
-        ui.painter().text(mode_r.center(), Align2::CENTER_CENTER, mode_label, FontId::proportional(11.5), theme::fg2());
+        centered_label(ui, mode_r.left_center() + vec2(10., 0.), &mode_label,
+            FontId::proportional(11.5), theme::fg2(), (mw - 20.).max(0.));
         let mut next_mode: Option<String> = None;
         motion::menu(&mode_resp, 180., |ui| {
             for mode in ["normal", "fast", "max", "lite", "gpt-6-3-astra"] {
+                if modes.unavailable_modes.iter().any(|value| value == mode) {
+                    continue;
+                }
                 let label = cloud::format_devin_mode(mode);
                 let selected = current_mode == mode || (current_mode.is_empty() && mode == "normal");
                 let text = if selected { format!("✓ {}", label) } else { label };
@@ -1669,6 +1771,9 @@ impl App {
                     ui.label(RichText::new(format!("Default: {}", cloud::format_devin_mode(&detail.modes.clone().unwrap_or_default().default_devin_mode))).size(12.).color(theme::sub()));
                     ui.horizontal_wrapped(|ui| {
                         for mode in ["normal", "fast", "max", "lite"] {
+                            if detail.modes.as_ref().is_some_and(|m| m.unavailable_modes.iter().any(|value| value == mode)) {
+                                continue;
+                            }
                             if ui.small_button(cloud::format_devin_mode(mode)).clicked() {
                                 let id = bot.id.clone();
                                 let org = bot.org_id.clone();
@@ -1926,7 +2031,6 @@ impl App {
         });
         if create {
             let name = self.bots_page.create_name.trim().to_string();
-            let requested_name = name.clone();
             let instructions = self.bots_page.create_instructions.trim().to_string();
             self.bots_page.create_name.clear();
             self.bots_page.create_instructions.clear();
@@ -1940,13 +2044,7 @@ impl App {
                     archived: false,
                     goals: Vec::new(),
                 };
-                let id = bot.id.clone();
                 self.save_bot_in_view(bot, true);
-                if let Some(created) = self.prefs.bots.iter().rev().find(|b| b.name == requested_name).cloned() {
-                    self.bots_page.active = Some(ActiveBot::Local(created.id));
-                } else if !id.is_empty() {
-                    self.bots_page.active = Some(ActiveBot::Local(id));
-                }
             } else if let Some(org_id) = self.active_cloud_org() {
                 let template_id = self.bots_page.create_template_id.clone();
                 self.bots_page.create_template_id = None;

@@ -1,12 +1,14 @@
 use super::*;
 mod code;
+mod completion;
+mod inline;
 mod search;
+pub use inline::InlineEdit;
 use search::FolderSearch;
 use std::{
     collections::HashMap,
-    io::{self, BufRead, BufReader},
+    io,
     path::Path,
-    process::Stdio,
     sync::mpsc::{self, Receiver},
     thread,
 };
@@ -63,112 +65,13 @@ pub enum SidebarMode {
     Git,
 }
 
-pub struct TerminalPane {
-    pub open: bool,
-    pub input: String,
-    pub output: String,
-    pub running: bool,
-    pub history: Vec<String>,
-    rx: Option<Receiver<Option<String>>>,
-}
-
-impl Default for TerminalPane {
-    fn default() -> Self {
-        Self {
-            open: false,
-            input: String::new(),
-            output: String::new(),
-            running: false,
-            history: Vec::new(),
-            rx: None,
-        }
-    }
-}
-
-impl TerminalPane {
-    pub fn run(&mut self, ctx: Context, folder: &Path, command: String) {
-        let cmd_trim = command.trim().to_string();
-        if cmd_trim.is_empty() || self.running {
-            return;
-        }
-        self.history.push(cmd_trim.clone());
-        self.output.push_str(&format!(
-            "\n{} {}> {}\n",
-            platform::PROMPT,
-            folder.display(),
-            cmd_trim
-        ));
-        self.running = true;
-        let dir = folder.to_path_buf();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        thread::spawn(move || {
-            let child = platform::shell(&cmd_trim)
-                .current_dir(&dir)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn();
-            match child {
-                Ok(mut c) => {
-                    let stdout = c.stdout.take();
-                    let stderr = c.stderr.take();
-                    let tx_err = tx.clone();
-                    let ctx_err = ctx.clone();
-                    let err_handle = stderr.map(|se| {
-                        thread::spawn(move || {
-                            for line in BufReader::new(se).lines().map_while(Result::ok) {
-                                let _ = tx_err.send(Some(format!("{line}\n")));
-                                ctx_err.request_repaint();
-                            }
-                        })
-                    });
-                    if let Some(so) = stdout {
-                        for line in BufReader::new(so).lines().map_while(Result::ok) {
-                            let _ = tx.send(Some(format!("{line}\n")));
-                            ctx.request_repaint();
-                        }
-                    }
-                    if let Some(h) = err_handle {
-                        let _ = h.join();
-                    }
-                    let status = c.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-                    let _ = tx.send(Some(format!("[exit {status}]\n")));
-                }
-                Err(e) => {
-                    let _ = tx.send(Some(format!("[failed to start: {e}]\n")));
-                }
-            }
-            let _ = tx.send(None);
-            ctx.request_repaint();
-        });
-    }
-
-    pub fn poll(&mut self) {
-        if let Some(rx) = &self.rx {
-            while let Ok(item) = rx.try_recv() {
-                match item {
-                    Some(chunk) => {
-                        self.output.push_str(&chunk);
-                        if self.output.len() > 64_000 {
-                            let keep = self.output.len() - 48_000;
-                            let cut = self.output.ceil_char_boundary(keep);
-                            self.output.drain(..cut);
-                        }
-                    }
-                    None => {
-                        self.running = false;
-                        self.rx = None;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
+mod terminal;
+pub use terminal::TerminalPane;
 
 #[derive(Default)]
 pub struct Editor {
     code: code::CodeView,
+    completion: Option<completion::Suggestion>,
     find: FindBar,
     pub split_explorer: bool,
     tabs: Vec<Tab>,
@@ -1012,7 +915,7 @@ impl App {
         let font = FontId::monospace(self.prefs.desktop.editor_size);
         let desktop = theme::desktop();
         let code = &mut self.editor.code;
-        let can_compare = compact_tabs && tab.dirty() && !self.editor.find.open && jump.is_none();
+        let can_compare = desktop && tab.dirty() && !self.editor.find.open && jump.is_none();
         if !can_compare || ui.input(|i| i.key_pressed(Key::Escape)) {
             tab.compare = false;
         }
@@ -1067,6 +970,12 @@ impl App {
                         let width = if wrap { width } else { f32::INFINITY };
                         code.layout(ui, text.as_str(), font.size, width)
                     };
+                    let editor_id = ui.make_persistent_id((&tab.path, tab.compare));
+                    if !tab.compare && range.is_none() {
+                        completion::accept(ui, editor_id, &mut self.editor.completion, &tab.content);
+                    } else {
+                        self.editor.completion = None;
+                    }
                     let mut preview;
                     let buffer: &mut dyn TextBuffer =
                         if let Some(text) = code.preview().filter(|_| tab.compare) {
@@ -1076,7 +985,7 @@ impl App {
                             &mut tab.content
                         };
                     let mut editor = TextEdit::multiline(buffer)
-                        .id_salt((&tab.path, tab.compare))
+                        .id(editor_id)
                         .code_editor()
                         .font(font.clone())
                         .frame(Frame::NONE)
@@ -1088,7 +997,11 @@ impl App {
                     }
                     let mut output = editor.show(ui);
                     if desktop {
-                        code.gutter(ui, &output, font.size);
+                        if let Some(hunk) = code.gutter(ui, &output, font.size) {
+                            hunk.revert(tab);
+                            ui.ctx().request_repaint();
+                            return;
+                        }
                         if tab.compare {
                             return;
                         }
@@ -1108,6 +1021,9 @@ impl App {
                                 ui.ctx().request_repaint();
                             }
                         }
+                    }
+                    if range.is_none() && !tab.compare {
+                        completion::show(ui, &output, &mut self.editor.completion, &tab.content, &font);
                     }
                     if let Some(range) = range {
                         if jump.is_some() {
@@ -1129,18 +1045,31 @@ impl App {
                         && let Some(selection) = output.cursor_range
                         && !selection.is_empty()
                         && ui.memory(|m| m.top_modal_layer().is_none())
-                        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
                     {
+                        let edit = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I));
+                        if !edit && !ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+                            return;
+                        }
                         let path = tab.path.strip_prefix(&self.folder).unwrap_or(&tab.path);
-                        quote = Some(crate::quotes::code_selection(path, &tab.content, selection));
+                        let file = crate::quotes::code_selection(path, &tab.content, selection);
+                        if edit {
+                            self.chat.inline_edit = Some(InlineEdit::new(tab, selection, file.0.clone()));
+                            const REQUEST: &str = "Return only the replacement for the attached selection in one fenced code block. Leave files on disk untouched. Change requested: ";
+                            if !self.draft.starts_with(REQUEST) {
+                                self.draft.insert_str(0, REQUEST);
+                            }
+                        }
+                        quote = Some((file, edit));
                     }
                 });
             });
         }
-        if let Some(file) = quote {
+        if let Some((file, edit)) = quote {
             self.attachments.push(file);
             self.focus_prompt = true;
-            if self.view != View::Split {
+            if edit {
+                self.goto_view(View::Split);
+            } else if self.view != View::Split {
                 self.goto_view(View::Sessions);
             }
             ui.ctx().request_repaint();
@@ -1165,7 +1094,7 @@ impl App {
                 },
         );
         let mut x = status.right() - 14.;
-        if !compact_tabs && self.git.info.is_repo {
+        if !compact_tabs && !can_compare && self.git.info.is_repo {
             let branch_w = text_width(ui, &self.git.info.branch, FontId::proportional(12.));
             p.text(
                 pos2(x, status.center().y),
@@ -1177,7 +1106,7 @@ impl App {
             art::branch_icon(&p, pos2(x - branch_w - 12., status.center().y), theme::sub());
             x -= branch_w + 30.;
         }
-        if !compact_tabs && dirty {
+        if !compact_tabs && !can_compare && dirty {
             p.text(
                 pos2(x, status.center().y),
                 Align2::RIGHT_CENTER,
@@ -1221,7 +1150,7 @@ impl App {
             &self.folder.display().to_string(),
             12.,
             theme::sub(),
-            area.width() - 200.,
+            area.width() - if self.terminal.active() { 344. } else { 210. },
         );
 
         let mut x = area.right() - 18.;
@@ -1247,13 +1176,24 @@ impl App {
             );
             x -= 30.;
         }
-        if self.terminal.running {
-            let spinner_r = Rect::from_center_size(pos2(x, head_y), vec2(16., 16.));
-            ui.place(spinner_r, Spinner::new().size(14.));
+        if self.terminal.active() {
+            let interrupt = rect(pos2(x - 64., head_y - 12.), 72., 24.);
+            if ui
+                .place(interrupt, Button::new("Interrupt"))
+                .on_hover_text("Send Ctrl+C")
+                .clicked()
+            {
+                self.terminal.interrupt();
+            }
+            let end = interrupt.translate(vec2(-78., 0.));
+            if ui.place(end, Button::new("End shell")).clicked() {
+                self.terminal = Default::default();
+                self.terminal.open = true;
+            }
         }
         match clicked {
             Some(0) => self.terminal.open = false,
-            Some(1) => self.terminal.output.clear(),
+            Some(1) => self.terminal.clear(),
             Some(2) => self.open_terminal(),
             _ => {}
         }
@@ -1278,7 +1218,7 @@ impl App {
                 ui.add(
                     Label::new(
                         RichText::new(if empty {
-                            "Run a PowerShell command in the project folder."
+                            "Enter a command to start a shell in this folder."
                         } else {
                             &self.terminal.output
                         })
@@ -1305,13 +1245,13 @@ impl App {
                 pos2(input_r.right() - 12., input_r.bottom() - 5.),
             ),
             TextEdit::singleline(&mut self.terminal.input)
+                .id_salt(("terminal", self.chat.tab_id))
                 .frame(Frame::NONE)
                 .font(FontId::monospace(13.))
                 .hint_text(RichText::new("Type a command and press Enter").color(theme::sub())),
         );
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.terminal.running {
-            let cmd = std::mem::take(&mut self.terminal.input);
-            self.terminal.run(self.ctx.clone(), &self.folder, cmd);
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            self.terminal.submit(self.ctx.clone(), &self.folder);
             resp.request_focus();
         }
     }

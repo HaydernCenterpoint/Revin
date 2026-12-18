@@ -8,6 +8,8 @@ use wry::{
 
 #[derive(Default)]
 pub struct Browser {
+    device: Device,
+    landscape: bool,
     view: Option<WebView>,
     address: String,
     navigate: bool,
@@ -17,6 +19,30 @@ pub struct Browser {
     location: Option<mpsc::Receiver<String>>,
     selection: Option<mpsc::Receiver<String>>,
     pub split: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Device {
+    #[default]
+    Fit,
+    Phone,
+    Tablet,
+}
+
+impl Device {
+    fn viewport(self, area: Rect, landscape: bool) -> Rect {
+        let portrait = match self {
+            Self::Fit => return area,
+            Self::Phone => vec2(390., 844.),
+            Self::Tablet => vec2(768., 1024.),
+        };
+        let size = if landscape {
+            vec2(portrait.y, portrait.x)
+        } else {
+            portrait
+        };
+        Rect::from_center_size(area.center(), size.min(area.size()))
+    }
 }
 
 fn web_url(address: &str) -> bool {
@@ -165,6 +191,12 @@ impl Browser {
                 || (address.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
         });
         ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.device, Device::Fit, "Fit");
+            ui.selectable_value(&mut self.device, Device::Phone, "Phone");
+            ui.selectable_value(&mut self.device, Device::Tablet, "Tablet");
+            if self.device != Device::Fit {
+                ui.toggle_value(&mut self.landscape, "Landscape");
+            }
             if chatting { ui.toggle_value(&mut self.split,"Side by side"); }
             if let Some(view) = &self.view {
                 if ui.button("Pick element").on_hover_text("Click an element on the page, then attach it. Esc cancels.").clicked() {
@@ -189,7 +221,16 @@ impl Browser {
         if !self.error.is_empty() {
             ui.colored_label(theme::amber(), &self.error);
         }
-        let r = ui.available_rect_before_wrap();
+        let available = ui.available_rect_before_wrap();
+        if !available.is_positive() {
+            self.visibility(false);
+            return selected;
+        }
+        let r = self.device.viewport(available, self.landscape);
+        if self.device != Device::Fit {
+            ui.painter().rect_filled(available, 0, theme::chrome());
+            ui.painter().rect_stroke(r.expand(1.), 0, Stroke::new(1., theme::border()), StrokeKind::Inside);
+        }
         let scale = ui.ctx().pixels_per_point();
         let bounds = wry::Rect {
             position: PhysicalPosition::new((r.left() * scale) as i32, (r.top() * scale) as i32)
@@ -203,11 +244,27 @@ impl Browser {
         if let Some(view) = &self.view
             && self.bounds != Some(bounds)
         {
-            let _ = view.set_bounds(bounds);
-            self.bounds = Some(bounds);
+            match view.set_bounds(bounds) {
+                Ok(()) => self.bounds = Some(bounds),
+                Err(e) => self.error = e.to_string(),
+            }
         }
         selected
     }
+}
+
+#[test]
+fn device_previews_are_centered_and_clipped_to_the_panel() {
+    let panel = rect(pos2(300., 60.), 900., 600.);
+    let phone = Device::Phone.viewport(panel, false);
+    assert_eq!(phone.center(), panel.center());
+    assert_eq!(phone.size(), vec2(390., 600.));
+    assert_eq!(Device::Phone.viewport(panel, true).size(), vec2(844., 390.));
+    assert_eq!(
+        Device::Tablet.viewport(panel, false).size(),
+        vec2(768., 600.)
+    );
+    assert_eq!(Device::Fit.viewport(panel, true), panel);
 }
 
 #[test]

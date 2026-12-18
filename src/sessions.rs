@@ -13,6 +13,7 @@ pub struct FollowUp {
 }
 
 pub struct Tab {
+    terminal: editor::TerminalPane,
     chatting: bool,
     pub chat: Chat,
     transport: Option<Transport>,
@@ -52,21 +53,16 @@ impl Chat {
         self.queue_paused = !self.queue.is_empty();
     }
 
-    fn restore_unsupported_draft(
+    fn restore_unsent_prompt(
         &mut self,
         draft: &mut String,
         files: &mut Vec<crate::attachments::Attachment>,
     ) {
-        if self.connected
-            && !self.supports_images
-            && crate::attachments::has_image(&self.pending_attachments)
-        {
-            if !draft.is_empty() {
-                self.pending.push_str("\n\n");
-            }
-            draft.insert_str(0, &std::mem::take(&mut self.pending));
-            files.append(&mut self.pending_attachments);
+        if self.waiting || (self.pending.is_empty() && self.pending_attachments.is_empty()) {
+            return;
         }
+        prepend_prompt(draft, files, std::mem::take(&mut self.pending),
+            std::mem::take(&mut self.pending_attachments));
     }
 
     fn can_send_next(&self) -> bool {
@@ -185,12 +181,77 @@ impl Chat {
     }
 }
 
+fn prepend_prompt(
+    draft: &mut String,
+    attachments: &mut Vec<crate::attachments::Attachment>,
+    mut text: String,
+    mut files: Vec<crate::attachments::Attachment>,
+) {
+    if !draft.is_empty() && !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    draft.insert_str(0, &text);
+    files.append(attachments);
+    *attachments = files;
+}
+
 impl App {
+    pub(super) fn restore_prompt(&mut self, text: String, files: Vec<crate::attachments::Attachment>) {
+        prepend_prompt(&mut self.draft, &mut self.attachments, text, files);
+    }
+
+    pub(super) fn restore_bot_draft(&mut self, bot_id: &str) {
+        // The server may have assigned a session while a different tab was open.
+        if let Some(index) = self
+            .background
+            .iter()
+            .position(|tab| tab.chat.draft_bot.as_deref() == Some(bot_id))
+        {
+            let tab = &mut self.background[index];
+            let text = std::mem::take(&mut tab.draft);
+            let files = std::mem::take(&mut tab.attachments);
+            tab.chat.draft_bot = None;
+            if !tab.terminal.active() && tab.terminal.input.is_empty() {
+                self.background.remove(index);
+            }
+            self.restore_prompt(text, files);
+        }
+    }
+
+    pub(super) fn recover_bot_draft(&mut self, bot_id: String, draft: String, attachments: Vec<crate::attachments::Attachment>) {
+        if self.chat.draft_bot.as_ref() == Some(&bot_id) {
+            self.restore_prompt(draft, attachments);
+            return;
+        }
+        if let Some(tab) = self
+            .background
+            .iter_mut()
+            .find(|tab| tab.chat.draft_bot.as_ref() == Some(&bot_id))
+        {
+            prepend_prompt(&mut tab.draft, &mut tab.attachments, draft, attachments);
+            self.notice = "Bot message returned to its draft.".into();
+            return;
+        }
+        let mut chat = Chat::draft(short(&draft, 40));
+        chat.draft_bot = Some(bot_id);
+        self.background.push(Tab {
+            chatting: false,
+            chat,
+            draft,
+            attachments,
+            terminal: Default::default(),
+            transport: None,
+            selected: None,
+            folder: self.folder.clone(),
+        });
+        self.notice = "Bot message saved as an unsent draft.".into();
+    }
+
     pub fn poll_tabs(&mut self) {
         let mut updates = Vec::new();
         let changes = self.chat.receive(&mut self.transport, &self.folder);
         self.chat
-            .restore_unsupported_draft(&mut self.draft, &mut self.attachments);
+            .restore_unsent_prompt(&mut self.draft, &mut self.attachments);
         if matches!(self.chat.backend, Backend::Local | Backend::Remote(_))
             && !self.chat.commands.is_empty()
             && self.hub.commands.is_empty()
@@ -231,9 +292,10 @@ impl App {
         let visible = matches!(self.view, View::Sessions | View::Split);
         updates.push((&self.chat, &mut self.selected, changes, visible));
         for tab in &mut self.background {
+            tab.terminal.poll();
             let changes = tab.chat.receive(&mut tab.transport, &tab.folder);
             tab.chat
-                .restore_unsupported_draft(&mut tab.draft, &mut tab.attachments);
+                .restore_unsent_prompt(&mut tab.draft, &mut tab.attachments);
             updates.push((&tab.chat, &mut tab.selected, changes, false));
         }
         let mut drafts = None;
@@ -273,6 +335,12 @@ impl App {
             } else {
                 continue;
             };
+            if p.flash_window && !self.ctx.input(|i| i.focused) {
+                self.ctx
+                    .send_viewport_cmd(ViewportCommand::RequestUserAttention(
+                        UserAttentionType::Informational,
+                    ));
+            }
             self.desktop.alerts.insert(
                 0,
                 Alert {
@@ -347,6 +415,7 @@ impl App {
     }
 
     pub fn clear_chat(&mut self) {
+        self.terminal = Default::default();
         self.end_call();
         self.chatting = false;
         self.renaming = false;
@@ -359,11 +428,24 @@ impl App {
     }
 
     pub fn park_chat(&mut self) {
-        if self.chatting || !self.draft.is_empty() || !self.attachments.is_empty() {
-            if !self.chatting {
-                self.chat = Chat::draft(short(&self.draft, 40));
+        if self.chatting
+            || !self.draft.is_empty()
+            || !self.attachments.is_empty()
+            || self.terminal.active()
+            || !self.terminal.input.is_empty()
+        {
+            if !self.chatting && self.chat.draft_bot.is_none() {
+                let title = self
+                    .attachments
+                    .first()
+                    .filter(|_| self.draft.trim().is_empty())
+                    .map_or(self.draft.as_str(), |(name, _)| name.as_str());
+                let mut chat = Chat::draft(short(title, 40));
+                chat.inline_edit = self.chat.inline_edit.take();
+                self.chat = chat;
             }
             self.background.push(Tab {
+                terminal: std::mem::take(&mut self.terminal),
                 chatting: self.chatting,
                 chat: std::mem::take(&mut self.chat),
                 transport: self.transport.take(),
@@ -382,7 +464,8 @@ impl App {
 
     pub fn resume_tab_in(&mut self, sel: &Selection, keep_view: bool) -> bool {
         if self.selected.as_ref() == Some(sel)
-            && (self.transport.is_some() || !self.chatting && !self.draft.is_empty())
+            && (self.transport.is_some()
+                || !self.chatting && (!self.draft.is_empty() || !self.attachments.is_empty()))
         {
             if !keep_view {
                 self.goto_view(View::Sessions);
@@ -420,6 +503,7 @@ impl App {
             self.set_folder(tab.folder);
         }
         self.chat = tab.chat;
+        self.terminal = tab.terminal;
         self.transport = tab.transport;
         self.selected = tab.selected;
         self.draft = tab.draft;
@@ -739,16 +823,7 @@ impl App {
         else {
             return;
         };
-        let mut transcript = format!("# {}\n", self.chat.title);
-        for item in &self.chat.items {
-            let (role, body) = match item {
-                ChatItem::Assistant(text) => ("Assistant", text),
-                ChatItem::User(text) => ("You", text),
-                ChatItem::Notice(text) => ("Notice", text),
-                _ => continue,
-            };
-            transcript.push_str(&format!("\n## {role}\n\n{body}\n"));
-        }
+        let transcript = transcript_markdown(&self.chat.title, &self.chat.items, true);
         self.notice = match fs::write(path, transcript) {
             Ok(()) => "Conversation exported".into(),
             Err(e) => e.to_string(),
@@ -756,9 +831,37 @@ impl App {
     }
 }
 
+pub(super) fn transcript_markdown(title: &str, items: &[ChatItem], notices: bool) -> String {
+    let mut transcript = format!("# {title}\n");
+    for item in items {
+        let (role, body) = match item {
+            ChatItem::Assistant(text) => ("Assistant", text),
+            ChatItem::User(text) => ("You", text),
+            ChatItem::Notice(text) if notices => ("Notice", text),
+            _ => continue,
+        };
+        transcript.push_str(&format!("\n## {role}\n\n{body}\n"));
+    }
+    transcript
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branch_only_includes_dialogue_through_the_selected_response() {
+        let items = [
+            ChatItem::User("Città".into()),
+            ChatItem::Notice("local diagnostic".into()),
+            ChatItem::Assistant("Roma".into()),
+            ChatItem::User("Later".into()),
+        ];
+        assert_eq!(
+            transcript_markdown("Trip", &items[..=2], false),
+            "# Trip\n\n## You\n\nCittà\n\n## Assistant\n\nRoma\n"
+        );
+    }
     use serde_json::json;
 
     #[test]
@@ -788,7 +891,7 @@ mod tests {
         assert!(replies.is_empty() && !chat.waiting);
         let mut draft = "another note".to_owned();
         let mut files = vec![];
-        chat.restore_unsupported_draft(&mut draft, &mut files);
+        chat.restore_unsent_prompt(&mut draft, &mut files);
         assert_eq!(draft, "see screenshot\n\nanother note");
         assert_eq!(files.len(), 1);
         chat.queue.push_back(FollowUp { text: draft, files });
@@ -806,6 +909,27 @@ mod tests {
             outgoing.try_recv().unwrap()["params"]["prompt"][1]["type"],
             "image"
         );
+    }
+
+    #[test]
+    fn failed_bot_start_preserves_both_drafts_once() {
+        let mut chat = Chat::new(Backend::Cloud, Some("bot".into()), "Test".into());
+        chat.pending = "first".into();
+        chat.pending_attachments
+            .push(("first.txt".into(), "one".into()));
+        let mut draft = "later".to_owned();
+        let mut files = vec![("later.txt".into(), "two".into())];
+        chat.restore_unsent_prompt(&mut draft, &mut files);
+        assert_eq!(draft, "later");
+        let (transport, incoming, _) = Transport::simulated();
+        drop(incoming);
+        assert!(chat.receive(&mut Some(transport), Path::new(".")).failed);
+        chat.restore_unsent_prompt(&mut draft, &mut files);
+        chat.restore_unsent_prompt(&mut draft, &mut files);
+        assert_eq!(draft, "first\n\nlater");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "first.txt");
+        assert_eq!(files[1].0, "later.txt");
     }
 
     #[test]
@@ -957,6 +1081,30 @@ mod tests {
                 .unwrap()
                 .contains("attached text")
         );
+    }
+
+    #[test]
+    fn attachment_only_startup_prompt_sends_once() {
+        let (transport, incoming, outgoing) = Transport::simulated();
+        let mut transport = Some(transport);
+        let mut chat = Chat::new(Backend::Local, None, "file.txt".into());
+        chat.pending_attachments
+            .push(("file.txt".into(), "attached text".into()));
+        incoming
+            .send(Ok(json!({"id": 2, "result": {"sessionId": "local-1"}})))
+            .unwrap();
+        chat.receive(&mut transport, Path::new("."));
+        let sent = outgoing.try_recv().unwrap();
+        assert_eq!(sent["method"], "session/prompt");
+        assert!(
+            sent["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("attached text")
+        );
+        assert!(chat.pending_attachments.is_empty());
+        chat.receive(&mut transport, Path::new("."));
+        assert!(outgoing.try_recv().is_err());
     }
 
     #[test]

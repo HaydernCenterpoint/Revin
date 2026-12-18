@@ -14,6 +14,7 @@ pub struct SlashState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SlashAction {
+    AttachRule,
     /// Insert `/{name} ` into the prompt (at start for commands, or replacing a typed `/...`).
     Insert,
     /// Switch the composer mode to Ask without leaving text behind.
@@ -88,6 +89,11 @@ pub fn draft_slash_token(draft: &str) -> Option<(&str, bool)> {
     let typed = draft[last_start..].strip_prefix('/')?;
     let at_start = draft[..last_start].trim().is_empty();
     Some((typed, at_start))
+}
+
+pub fn rule_token(draft: &str) -> Option<&str> {
+    let last = draft.rsplit(char::is_whitespace).next()?;
+    last.strip_prefix('@')
 }
 
 fn first_line(s: &str) -> &str {
@@ -511,12 +517,32 @@ impl App {
 
     /// Inline suggestion strip when typing `/...` in either the home or chat prompt.
     pub fn slash_suggestions(&mut self, ui: &mut Ui, composer: Rect, downward: bool) {
-        let Some((typed, at_start)) = draft_slash_token(&self.draft) else {
+        let items: Vec<SlashEntry> = if let Some(typed) = rule_token(&self.draft) {
+            let query = typed.to_lowercase();
+            self.hub
+                .rules
+                .iter()
+                .filter(|rule| !rule.path.is_empty() && rule.name.to_lowercase().contains(&query))
+                .take(6)
+                .map(|rule| SlashEntry {
+                    name: rule.name.clone(),
+                    title: rule.name.clone(),
+                    detail: rule.scope.clone(),
+                    description: rule.path.clone(),
+                    hint: "Attach rule".into(),
+                    source_path: rule.path.clone(),
+                    aliases: Vec::new(),
+                    icon: String::new(),
+                    is_skill: false,
+                    action: SlashAction::AttachRule,
+                })
+                .collect()
+        } else if let Some((typed, at_start)) = draft_slash_token(&self.draft) {
+            let (commands, skills, _) = self.slash_lists(at_start, typed);
+            commands.into_iter().chain(skills).take(6).collect()
+        } else {
             return;
         };
-        let typed = typed.to_owned();
-        let (commands, skills, _) = self.slash_lists(at_start, &typed);
-        let items: Vec<SlashEntry> = commands.into_iter().chain(skills).take(6).collect();
         if items.is_empty() {
             return;
         }
@@ -528,7 +554,7 @@ impl App {
                 .fixed_pos(pos)
                 .show(ui.ctx(), |ui| {
                     Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(24, 25, 29, 245))
+                        .fill(theme::surface())
                         .stroke(Stroke::new(1., theme::tint(24)))
                         .corner_radius(10)
                         .inner_margin(Margin::symmetric(8, 5))
@@ -550,6 +576,16 @@ impl App {
 
     pub fn apply_slash(&mut self, entry: SlashEntry) {
         match entry.action {
+            SlashAction::AttachRule => {
+                let before = self.attachments.len();
+                self.attach_path(&PathBuf::from(entry.source_path), entry.name);
+                if self.attachments.len() > before
+                    && let Some(token) = rule_token(&self.draft)
+                {
+                    self.draft.truncate(self.draft.len() - token.len() - 1);
+                }
+                self.focus_prompt = true;
+            }
             SlashAction::SwitchToAsk => {
                 self.remember_mode("ask".into(), self.aicore_mode);
                 if let Some((typed, true)) = draft_slash_token(&self.draft) {
@@ -670,7 +706,8 @@ fn slash_row(
 
 fn suggestion_buttons(ui: &mut Ui, items: &[SlashEntry]) -> Option<SlashEntry> {
     let mut pick = None;
-    ui.horizontal(|ui| {
+    ScrollArea::horizontal().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| ui.horizontal(|ui| {
         for entry in items {
             let tip = if !entry.hint.is_empty() && !entry.description.is_empty() {
                 format!("{} — {}", entry.hint, entry.description.trim())
@@ -679,7 +716,8 @@ fn suggestion_buttons(ui: &mut Ui, items: &[SlashEntry]) -> Option<SlashEntry> {
             } else {
                 entry.hint.clone()
             };
-            let btn = ui.small_button(format!("/{}", entry.title));
+            let prefix = if entry.action == SlashAction::AttachRule { '@' } else { '/' };
+            let btn = ui.small_button(format!("{prefix}{}", entry.title));
             let btn = if tip.is_empty() {
                 btn
             } else {
@@ -689,7 +727,7 @@ fn suggestion_buttons(ui: &mut Ui, items: &[SlashEntry]) -> Option<SlashEntry> {
                 pick = Some(entry.clone());
             }
         }
-    });
+    }));
     pick
 }
 
@@ -709,6 +747,9 @@ mod tests {
 
     #[test]
     fn detects_draft_slash_token_and_inserts_cleanly() {
+        assert_eq!(rule_token("Città @ré"), Some("ré"));
+        assert_eq!(rule_token("x@y"), None);
+        assert_eq!(rule_token("a @rule "), None);
         assert_eq!(draft_slash_token("/pl"), Some(("pl", true)));
         assert_eq!(draft_slash_token("   /"), Some(("", true)));
         assert_eq!(draft_slash_token("fix this /co"), Some(("co", false)));

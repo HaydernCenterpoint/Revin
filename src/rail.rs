@@ -23,7 +23,7 @@ impl App {
         tip: &str,
         active: bool,
     ) -> Response {
-        let r = Rect::from_center_size(center, vec2(36., 36.));
+        let r = Rect::from_center_size(center, vec2(36., 34.));
         let resp = ui
             .interact(r, ui.scope_id().with(("rail", tip)), Sense::click())
             .on_hover_text(tip)
@@ -47,17 +47,34 @@ impl App {
     }
 
     pub fn rail(&mut self, ui: &mut Ui, r: Rect) {
+        if r.height() < 358. {
+            let mut rail = child(ui, r, "short_rail");
+            ScrollArea::vertical()
+                .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(&mut rail, |ui| {
+                    let (content, _) =
+                        ui.allocate_exact_size(vec2(r.width(), 358.), Sense::hover());
+                    self.rail_content(ui, content);
+                });
+        } else {
+            self.rail_content(ui, r);
+        }
+    }
+
+    fn rail_content(&mut self, ui: &mut Ui, r: Rect) {
         ui.painter().rect_filled(r, 0, theme::chrome());
         ui.painter().line_segment(
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
         );
         let x = r.center().x;
+        let step = ((r.height() - 52.) / 9.).min(40.);
+        let row = |index: usize| pos2(x, r.top() + 26. + index as f32 * step);
         let home_view = self.view == View::Sessions && self.side_panel == SidePanel::Sessions;
         if self
             .rail_button(
                 ui,
-                pos2(x, r.top() + 26.),
+                row(0),
                 '\u{e80f}',
                 "Home",
                 home_view && !self.chatting,
@@ -70,7 +87,7 @@ impl App {
         if self
             .rail_button(
                 ui,
-                pos2(x, r.top() + 66.),
+                row(1),
                 '\u{e99a}',
                 "Bots",
                 self.view == View::Bots,
@@ -82,7 +99,7 @@ impl App {
         if self
             .rail_button(
                 ui,
-                pos2(x, r.top() + 106.),
+                row(2),
                 '\u{e721}',
                 "Search sessions",
                 false,
@@ -96,7 +113,7 @@ impl App {
         if self
             .rail_button(
                 ui,
-                pos2(x, r.top() + 146.),
+                row(3),
                 '\u{ea18}',
                 "Review",
                 self.side_panel == SidePanel::Review,
@@ -105,7 +122,7 @@ impl App {
         {
             self.show_panel(SidePanel::Review);
         }
-        let bell = pos2(x, r.top() + 186.);
+        let bell = row(4);
         if self
             .rail_button(ui, bell, '\u{ea8f}', "Inbox", self.desktop.inbox)
             .clicked()
@@ -118,7 +135,7 @@ impl App {
         if self
             .rail_button(
                 ui,
-                pos2(x, r.top() + 226.),
+                row(5),
                 '\u{e756}',
                 &format!("Command palette ({}K)", platform::SHORTCUT),
                 false,
@@ -127,7 +144,7 @@ impl App {
         {
             self.open_command_palette();
         }
-        let more = self.rail_button(ui, pos2(x, r.top() + 266.), '\u{e712}', "More", false);
+        let more = self.rail_button(ui, row(6), '\u{e712}', "More", false);
         let mut pick = None;
         motion::menu(&more, 220., |ui| {
             for (icon, label) in [
@@ -167,7 +184,7 @@ impl App {
         if self
             .rail_button(
                 ui,
-                pos2(x, r.bottom() - 108.),
+                pos2(x, r.bottom() - 26. - 2. * step),
                 '\u{e897}',
                 "Devin docs",
                 false,
@@ -180,7 +197,7 @@ impl App {
         if self
             .rail_button(
                 ui,
-                pos2(x, r.bottom() - 68.),
+                pos2(x, r.bottom() - 26. - step),
                 '\u{e713}',
                 "Settings",
                 in_settings,
