@@ -1264,6 +1264,7 @@ impl App {
         if self.chat.waiting {
             self.stop_if_requested(ui, send_resp.clicked() || do_stop);
             let shortcut = has_draft
+                && !self.editor.picker_open()
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             if do_side_chat {
                 let raw = std::mem::take(&mut self.draft);
@@ -1301,7 +1302,8 @@ impl App {
         } else {
             let clicked = send_resp.clicked()
                 || do_send
-                || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+                || (!self.editor.picker_open()
+                    && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)));
             if do_side_chat {
                 let raw = std::mem::take(&mut self.draft);
                 let rest = match slash_menu::parse_client_slash(&raw) {
@@ -1665,7 +1667,7 @@ impl App {
             && !Popup::is_any_open(ui.ctx());
         let composer = if running_cloud {
             rect(
-                pos2(area.center().x - width * 0.5, area.bottom() - 8. - comp_h),
+                pos2(area.center().x - width * 0.5, area.bottom() - 9. - comp_h),
                 width,
                 comp_h,
             )

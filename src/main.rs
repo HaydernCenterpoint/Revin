@@ -1421,7 +1421,14 @@ impl App {
     fn split_divider(&mut self, ui: &mut Ui, area: Rect, agents: bool) -> f32 {
         let width = area.width();
         let minimum = 260_f32.min(width * 0.45);
-        let default = if agents { 371. } else { width * 0.48 };
+        let default = if agents && self.chatting && self.chat.is_cloud() {
+            // Keep the narrow composer until the other pane has room for its tools.
+            (width - 489.).min(width * 0.55).max(371.)
+        } else if agents {
+            371.
+        } else {
+            width * 0.48
+        };
         let left = self
             .prefs
             .desktop

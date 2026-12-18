@@ -20,7 +20,13 @@ fn palette(light: bool) -> Theme {
             0x569cd6,
         ),
         ("keyword.operator", 0x191919, 0xd4d4d4),
+        (
+            "keyword.control.python, keyword.control.import.python, keyword.control.flow.python",
+            0xaf00db,
+            0xc586c0,
+        ),
         ("string", 0xa31515, 0xce9178),
+        ("comment.block.documentation.python", 0xa31515, 0xce9178),
         ("constant.numeric", 0x098658, 0xb5cea8),
         (
             "entity.name.function, support.function, variable.function",
@@ -317,7 +323,13 @@ impl CodeView {
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     }
 
-    pub(super) fn gutter(&self, ui: &Ui, output: &text_edit::TextEditOutput, size: f32) -> Option<&Hunk> {
+    pub(super) fn gutter(
+        &self,
+        ui: &Ui,
+        output: &text_edit::TextEditOutput,
+        size: f32,
+        width: f32,
+    ) -> Option<&Hunk> {
         let clip = ui.clip_rect();
         let origin = output.galley_pos;
         let painter = ui.painter();
@@ -341,7 +353,7 @@ impl CodeView {
                 .copied()
                 .unwrap_or(ChangeTag::Equal);
             if rect.bottom() >= clip.top() {
-                let line = Rect::from_x_y_ranges((origin.x - 70.)..=clip.right(), rect.y_range());
+                let line = Rect::from_x_y_ranges((origin.x - width)..=clip.right(), rect.y_range());
                 if tag != ChangeTag::Equal {
                     let added = tag == ChangeTag::Insert;
                     stripe(painter, line, added);
@@ -392,7 +404,10 @@ impl CodeView {
                 }
                 if first && tag == ChangeTag::Equal {
                     painter.text(
-                        pos2(origin.x - 20., rect.center().y),
+                        pos2(
+                            origin.x - if width < 70. { 26. } else { 20. },
+                            rect.center().y,
+                        ),
                         Align2::RIGHT_CENTER,
                         (number - removed).to_string(),
                         numbers.clone(),

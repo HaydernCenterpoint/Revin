@@ -578,7 +578,7 @@ impl App {
                     r.right_center() - vec2(width + 34., 0.),
                     &details,
                     font,
-                    theme::fg2(),
+                    theme::fg(),
                     width,
                 );
             }

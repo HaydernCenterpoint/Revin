@@ -1142,9 +1142,27 @@ impl App {
         rx = av_r.left() - 6.;
 
         for (salt, kind, tip, active, act) in [
-            ("ide_ly_right", 2u8, "Toggle Devin AI panel (Ctrl+Alt+D)", self.ide.ai_open, 2u8),
-            ("ide_ly_bottom", 1u8, "Toggle Terminal / Panel", false, 1u8),
-            ("ide_ly_left", 0u8, "Toggle Primary Side Bar", true, 0u8),
+            (
+                "ide_ly_right",
+                2u8,
+                "Toggle Devin AI panel (Ctrl+Alt+D)",
+                self.ide.ai_open,
+                2u8,
+            ),
+            (
+                "ide_ly_bottom",
+                1u8,
+                "Toggle Terminal / Panel",
+                self.ide.engine == IdeEngine::BuiltIn && self.terminal.open,
+                1u8,
+            ),
+            (
+                "ide_ly_left",
+                0u8,
+                "Toggle Primary Side Bar",
+                self.ide.engine != IdeEngine::BuiltIn || self.sidebar,
+                0u8,
+            ),
         ] {
             let r = rect(pos2(rx - 26., y - 12.), 24., 24.);
             let resp = hit(ui, r, salt).on_hover_text(tip);
@@ -1279,12 +1297,35 @@ impl App {
         // Center command-center search pill matching Devin IDE (🔍 Project Name   Ctrl + P) + Devin mark.
         let min_l = mx + 10.;
         let max_r = rx - 34.;
-        if max_r - min_l >= 140. {
-            if self.ide.engine == IdeEngine::BuiltIn {
-                let width = (max_r - min_l).min(360.);
-                let center = bar.center().x.min(max_r - width / 2.).max(min_l + width / 2.);
-                let search = Rect::from_center_size(pos2(center, y), vec2(width, 26.));
-                let button = hit(ui, search, "editor_file").on_hover_text("Open file");
+        if self.ide.engine == IdeEngine::BuiltIn {
+            if rx - min_l < 28. {
+                return;
+            }
+            let compact = max_r - min_l < 140.;
+            let width = if compact {
+                26.
+            } else {
+                (max_r - min_l).min(360.)
+            };
+            let right = if compact { rx - 2. } else { max_r };
+            let center = bar
+                .center()
+                .x
+                .min(right - width / 2.)
+                .max(min_l + width / 2.);
+            let search = Rect::from_center_size(pos2(center, y), vec2(width, 26.));
+            let button = hit(ui, search, "editor_file")
+                .on_hover_text(format!("Go to File ({}P)", platform::SHORTCUT));
+            if compact {
+                art::icon_resp(
+                    ui,
+                    search.center(),
+                    snapicon::Icon::Search,
+                    14.,
+                    theme::fg2(),
+                    &button,
+                );
+            } else {
                 p.rect_filled(search, 5, theme::tint(10));
                 p.rect_stroke(
                     search,
@@ -1311,15 +1352,13 @@ impl App {
                     theme::fg2(),
                     label_w + 1.,
                 );
-                if button.clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_directory(&self.folder)
-                        .pick_file()
-                {
-                    self.open_file_in_editor(path);
-                }
-                return;
             }
+            if button.clicked() {
+                self.editor.open_picker(&self.folder, false);
+            }
+            return;
+        }
+        if max_r - min_l >= 140. {
             let sw = (max_r - min_l).clamp(140., 380.);
             let scx = bar
                 .center()
