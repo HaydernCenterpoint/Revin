@@ -90,6 +90,7 @@ impl App {
             .clicked()
         {
             self.show_panel(SidePanel::Sessions);
+            self.goto_view(View::Board);
             self.focus_search = true;
         }
         if self

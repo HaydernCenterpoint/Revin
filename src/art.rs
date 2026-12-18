@@ -72,6 +72,7 @@ fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
 /// (nx, ny) and animation time `t` in seconds.
 pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
     let (center, main_w, accent_off, accent_w, pulse) = match id {
+        ThemeId::DesktopLight | ThemeId::DesktopDark => return (0., 0.),
         ThemeId::Tide => {
             // Rolling Cognition ocean tide swell.
             let c = 0.54 - 0.17 * (nx * 3.55 - 0.15 - t * 0.44).sin()
@@ -289,6 +290,10 @@ impl Horizon {
         // Fill the full visible height even while a screen transition slides `area` down.
         let painted = Rect::from_x_y_ranges(area.x_range(), area.y_range().union(ui.clip_rect().y_range()))
             .intersect(canvas);
+        if theme::desktop() {
+            ui.painter().rect_filled(painted, 0, theme::bg());
+            return painted;
+        }
         if self.animated && ui.input(|i| i.focused) {
             self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
             ui.ctx().request_repaint();
