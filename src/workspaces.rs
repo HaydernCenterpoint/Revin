@@ -137,30 +137,6 @@ fn create_worktree(repo: PathBuf, remote: Remote, branch: String) -> Result<Dest
 }
 
 impl App {
-    pub fn remote_session(&mut self, remote: Remote, id: Option<String>) -> io::Result<()> {
-        let transport = agent::Transport::remote(self.ctx.clone(), remote.agent()?)?;
-        let mut chat = agent::Chat::new(
-            id,
-            remote.display(),
-            false,
-            String::new(),
-            vec![],
-            self.prefs.mode.clone(),
-            self.prefs.model.clone(),
-        );
-        chat.remote = Some(remote);
-        if self.chatting {
-            self.park_chat();
-        }
-        self.selected = None;
-        self.chat = chat;
-        self.chatting = true;
-        self.transport = Some(transport);
-        self.focus_prompt = true;
-        self.goto_view(View::Sessions);
-        Ok(())
-    }
-
     pub fn workspace_dialog(&mut self, ctx: &Context) {
         let state = &mut self.desktop.workspaces;
         let mut destination = None;
@@ -247,8 +223,8 @@ impl App {
                 Destination::Remote(remote) => {
                     state.remote = remote.clone();
                     state.worktree = false;
-                    if let Err(e) = self.remote_session(remote, None) {
-                        self.desktop.workspaces.error = e.to_string();
+                    if let Err(e) = self.remote_session(remote) {
+                        self.desktop.workspaces.error = e;
                         self.desktop.workspaces.open = true;
                     }
                 }

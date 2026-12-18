@@ -1,0 +1,270 @@
+//! Start a transport before replacing the active conversation or consuming its draft.
+use super::{App, Backend, Chat, FollowUp, Selection, Transport, View, short};
+use crate::{model_picker::SendTarget, workspaces::Remote};
+use std::path::PathBuf;
+
+impl App {
+    pub fn send_target(&self) -> SendTarget {
+        if self.aicore_mode {
+            SendTarget::Aicore
+        } else if self.cloud_mode {
+            SendTarget::Cloud
+        } else {
+            SendTarget::Local
+        }
+    }
+
+    fn prepare_session(
+        &self,
+        backend: Backend,
+        id: Option<String>,
+        title: String,
+    ) -> Result<(Chat, Transport), String> {
+        let mut chat = Chat::new(backend, id, title);
+        let ctx = self.ctx.clone();
+        let transport = match &chat.backend {
+            Backend::Local | Backend::Cloud => {
+                chat.desired_mode = self.mode_for(false);
+                chat.desired_model = self.model_for(false);
+                chat.desired_thought = self.thought_for();
+                chat.desired_speed = self.speed_for();
+                if chat.is_cloud() {
+                    let org = &self.cloud.snap.billing.org_id;
+                    let org = if org.is_empty() {
+                        &self.cloud.org_pref
+                    } else {
+                        org
+                    };
+                    Transport::connect_cloud(ctx, org.clone())
+                } else {
+                    let model = chat.id.is_none().then_some(chat.desired_model.as_str());
+                    Transport::start(ctx, &self.folder, model)
+                        .map_err(|e| format!("Could not start Devin: {e}"))?
+                }
+            }
+            Backend::Aicore => {
+                let config = self.aicore_config(chat.id.as_deref());
+                chat.desired_mode = config.mode.id().into();
+                chat.desired_model = config.model.clone();
+                chat.servers = self.prefs.desktop.mcp_servers();
+                Transport::aicore(ctx, config)
+            }
+            Backend::Remote(remote) => {
+                chat.desired_mode = self.prefs.mode.clone();
+                chat.desired_model = self.prefs.model.clone();
+                remote
+                    .agent()
+                    .and_then(|cmd| Transport::remote(ctx, cmd))
+                    .map_err(|e| e.to_string())?
+            }
+        };
+        Ok((chat, transport))
+    }
+
+    fn aicore_config(&self, id: Option<&str>) -> aicore::acp::AgentConfig {
+        let mut config = self.prefs.aicore.agent_config();
+        let mut system = aicore::engine::default_system_prompt(&self.folder);
+        system.push('\n');
+        system.push_str(&self.prefs.desktop.instructions);
+        if let Some(bot) = self
+            .prefs
+            .bots
+            .iter()
+            .find(|bot| Some(bot.id.as_str()) == id)
+        {
+            system.push('\n');
+            system.push_str(&bot.system());
+        }
+        config.system = Some(system);
+        config
+    }
+
+    fn activate_session(&mut self, chat: Chat, transport: Transport) {
+        self.transport = Some(transport);
+        self.chat = chat;
+        self.chatting = true;
+        self.renaming = false;
+        self.notice.clear();
+    }
+
+    pub fn start_session(&mut self, title: String, prompt: String) {
+        let backend = match self.send_target() {
+            SendTarget::Local => Backend::Local,
+            SendTarget::Cloud => Backend::Cloud,
+            SendTarget::Aicore => Backend::Aicore,
+        };
+        match self.prepare_session(backend, None, title) {
+            Ok((mut chat, transport)) => {
+                // A voice-only connection has no startup prompt to carry the files.
+                if !prompt.is_empty() {
+                    chat.pending = prompt;
+                    chat.pending_attachments = std::mem::take(&mut self.attachments);
+                }
+                self.draft.clear();
+                self.activate_session(chat, transport);
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+
+    pub fn open_saved(&mut self, selected: Selection, cwd: PathBuf, title: String) {
+        let (backend, id) = match &selected {
+            Selection::Remote(id) => (Backend::Local, id.clone()),
+            Selection::Cloud(id) => (Backend::Cloud, id.clone()),
+            Selection::Aicore(id) => (Backend::Aicore, id.clone()),
+            Selection::Draft(i) => return self.open_draft(*i),
+        };
+        if self.resume_tab(&selected) {
+            return;
+        }
+        if !cwd.as_os_str().is_empty() && cwd.is_dir() {
+            self.set_folder(cwd);
+        }
+        self.selected = Some(selected);
+        match self.prepare_session(backend, Some(id), title) {
+            Ok((chat, transport)) => self.activate_session(chat, transport),
+            Err(error) => self.notice = error,
+        }
+    }
+
+    pub fn remote_session(&mut self, remote: Remote) -> Result<(), String> {
+        let title = remote.display();
+        let (chat, transport) = self.prepare_session(Backend::Remote(remote), None, title)?;
+        if self.chatting {
+            self.park_chat();
+        }
+        self.selected = None;
+        self.activate_session(chat, transport);
+        self.focus_prompt = true;
+        self.goto_view(View::Sessions);
+        Ok(())
+    }
+
+    pub fn reconnect(&mut self) {
+        let title = match &self.chat.backend {
+            Backend::Remote(remote) => remote.display(),
+            _ => self.chat.title.clone(),
+        };
+        match self.prepare_session(self.chat.backend.clone(), self.chat.id.clone(), title) {
+            Ok((mut chat, transport)) => {
+                chat.restore_tab(&mut self.chat);
+                if matches!(chat.backend, Backend::Remote(_)) {
+                    self.focus_prompt = true;
+                    self.selected = None;
+                }
+                self.activate_session(chat, transport);
+                self.goto_view(View::Sessions);
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+
+    pub fn start_child(&mut self) {
+        self.start_child_with(String::new(), vec![]);
+    }
+
+    pub fn start_child_with(&mut self, prompt: String, files: Vec<(String, String)>) {
+        if !self.chatting || self.chat.id.is_none() {
+            return;
+        }
+        let title = match &self.chat.backend {
+            Backend::Remote(remote) => remote.display(),
+            _ => format!("Child of {}", short(&self.chat.title, 40)),
+        };
+        match self.prepare_session(self.chat.backend.clone(), None, title) {
+            Ok((mut chat, transport)) => {
+                chat.parent = Some(self.chat.tab_id);
+                chat.pending = prompt;
+                chat.pending_attachments = files;
+                self.park_chat();
+                self.activate_session(chat, transport);
+                self.goto_view(View::Sessions);
+                self.focus_prompt = true;
+            }
+            Err(error) => {
+                self.draft.push_str(&prompt);
+                self.attachments.extend(files);
+                self.notice = error;
+            }
+        }
+    }
+}
+
+impl Chat {
+    fn restore_tab(&mut self, old: &mut Chat) {
+        self.tab_id = old.tab_id;
+        self.parent = old.parent;
+        self.queue = std::mem::take(&mut old.queue);
+        if !old.pending.is_empty() {
+            self.queue.push_front(FollowUp {
+                text: std::mem::take(&mut old.pending),
+                files: std::mem::take(&mut old.pending_attachments),
+            });
+        }
+        self.pause_queue();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn reconnect_keeps_the_unsent_prompt_first_and_waits_for_review() {
+        let mut old = Chat::new(Backend::Local, None, "Child".into());
+        old.parent = Some(42);
+        old.pending = "first".into();
+        old.pending_attachments
+            .push(("notes".into(), "contents".into()));
+        old.queue.push_back(FollowUp {
+            text: "second".into(),
+            files: vec![],
+        });
+
+        let mut chat = Chat::new(Backend::Local, None, old.title.clone());
+        chat.restore_tab(&mut old);
+        let replies = chat
+            .handle(
+                json!({"id":2, "result":{"sessionId":"new"}}),
+                Path::new("."),
+            )
+            .unwrap();
+        assert!(replies.is_empty());
+        assert_eq!(chat.tab_id, old.tab_id);
+        assert_eq!(chat.parent, Some(42));
+        assert!(chat.queue_paused);
+        assert_eq!(chat.queue.len(), 2);
+        assert_eq!(chat.queue[0].text, "first");
+        assert_eq!(chat.queue[0].files[0].1, "contents");
+        assert_eq!(chat.queue[1].text, "second");
+    }
+
+    #[test]
+    fn backend_controls_acp_directory_and_history_selection() {
+        let mut remote = Remote::default();
+        remote.cwd = "/workspace".into();
+        let folder = Path::new("local");
+        for (backend, cwd, selection) in [
+            (
+                Backend::Local,
+                "local",
+                Some(Selection::Remote("id".into())),
+            ),
+            (Backend::Cloud, "/", Some(Selection::Cloud("id".into()))),
+            (
+                Backend::Aicore,
+                "local",
+                Some(Selection::Aicore("id".into())),
+            ),
+            (Backend::Remote(remote), "/workspace", None),
+        ] {
+            let mut chat = Chat::new(backend, Some("id".into()), "saved".into());
+            let requests = chat.handle(json!({"id":1}), folder).unwrap();
+            assert_eq!(requests[0]["method"], "session/load");
+            assert_eq!(requests[0]["params"]["cwd"], cwd);
+            assert!(chat.selection() == selection);
+        }
+    }
+}

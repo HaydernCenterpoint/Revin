@@ -398,7 +398,7 @@ impl App {
             }
         });
         if let Some(session) = open {
-            self.open_cloud(session.id);
+            self.open_saved(Selection::Cloud(session.id), PathBuf::new(), session.title);
         }
     }
 

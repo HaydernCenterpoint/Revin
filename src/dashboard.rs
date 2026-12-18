@@ -322,7 +322,7 @@ impl App {
         let mode_list = if self.aicore_mode {
             byom::AicorePrefs::mode_choices()
         } else {
-            self.hub.modes.clone()
+            self.hub.config.mode.choices.clone()
         };
         let active_mode = mode_list
             .iter()
@@ -362,13 +362,7 @@ impl App {
         let run_tip = format!("{run_tip} ({}Enter)", platform::SHORTCUT);
         let (main_resp, more_resp) =
             model_picker::send_split_button(ui, send, "composer_send", false, &run_tip);
-        let target = if self.aicore_mode {
-            model_picker::SendTarget::Aicore
-        } else if self.cloud_mode {
-            model_picker::SendTarget::Cloud
-        } else {
-            model_picker::SendTarget::Local
-        };
+        let target = self.send_target();
         let send_action = model_picker::show_home_send_menu(
             &more_resp,
             !self.draft.trim().is_empty(),
@@ -414,7 +408,7 @@ impl App {
         let active_models: &[agent::ConfigChoice] = if self.aicore_mode {
             &aicore_models
         } else {
-            &self.hub.acp_models
+            &self.hub.config.model.choices
         };
         let model_name = model_picker::button_label(
             active_models,
@@ -463,10 +457,10 @@ impl App {
             &self.prefs.pinned_models,
             &self.prefs.recent_models,
             &model_value,
-            &self.hub.default_model,
-            &self.hub.thought_levels,
+            &self.hub.config.model.current,
+            &self.hub.config.thought.choices,
             &thought_value,
-            &self.hub.speeds,
+            &self.hub.config.speed.choices,
             &speed_value,
             self.aicore_mode,
         );

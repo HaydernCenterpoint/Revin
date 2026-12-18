@@ -229,6 +229,6 @@ impl App {
                 return;
             }
         }
-        self.open_aicore(bot.id, bot.folder, bot.name);
+        self.open_saved(Selection::Aicore(bot.id), bot.folder, bot.name);
     }
 }

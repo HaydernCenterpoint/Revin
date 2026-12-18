@@ -245,9 +245,9 @@ impl App {
                 }
                 ui.add_space(6.);
             }
-            if !self.hub.acp_models.is_empty() {
+            if !self.hub.config.model.choices.is_empty() {
                 section_label(ui, "Models");
-                let groups = model_picker::group_models(&self.hub.acp_models, &self.prefs.model, &q);
+                let groups = model_picker::group_models(&self.hub.config.model.choices, &self.prefs.model, &q);
                 for group in &groups {
                     let selected = group.contains(&self.prefs.model);
                     if model_picker::compact_row(

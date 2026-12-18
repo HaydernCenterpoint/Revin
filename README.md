@@ -77,7 +77,7 @@ instead (aicore)**.
    marked "aicore", and opening one replays it.
 
 How it fits: aicore implements the Agent Client Protocol, the same protocol
-`devin acp` speaks. `Transport::aicore` (`src/agent.rs`) runs it on a thread and
+`devin acp` speaks. `Transport::aicore` (`src/agent/transport.rs`) runs it on a thread and
 passes the JSON messages over channels, so `Chat::handle` and the whole chat UI
 work unchanged. App-side settings live in `src/byom.rs`. Transcripts are kept in
 `%LOCALAPPDATA%\aicore\sessions`.
@@ -110,7 +110,7 @@ start with an empty local history. This doesn't delete sessions hosted by Devin.
   in `src/store.rs` keeps prompts, folder paths, creation times and completion
   flags in `%LOCALAPPDATA%\DevinRust\sessions.json` (plaintext). Check round trips
   with `cargo test`. The example dashboard is separate from these records.
-- `src/agent.rs` starts `%LOCALAPPDATA%\devin\cli\bin\devin.exe acp` over stdio.
+- `src/agent/transport.rs` starts `%LOCALAPPDATA%\devin\cli\bin\devin.exe acp` over stdio.
   See [session setup](https://agentclientprotocol.com/protocol/session-setup),
   [streaming](https://agentclientprotocol.com/protocol/prompt-turn) and
   [permissions](https://agentclientprotocol.com/protocol/tool-calls).

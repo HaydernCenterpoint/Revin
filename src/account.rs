@@ -782,7 +782,7 @@ impl App {
     }
 
     pub fn switch_org(&mut self, org_id: String) {
-        if self.chat.is_cloud
+        if self.chat.is_cloud()
             && (self.chat.waiting || self.chat.has_unsent(&self.draft, &self.attachments))
             || self.background.iter().any(|t| t.cloud_in_use())
         {
@@ -790,10 +790,10 @@ impl App {
                 "Finish cloud turns and clear unsent cloud messages before switching.".into();
             return;
         }
-        if self.chat.is_cloud {
+        if self.chat.is_cloud() {
             self.clear_chat();
         }
-        self.background.retain(|t| !t.chat.is_cloud);
+        self.background.retain(|t| !t.chat.is_cloud());
         self.desktop.automations = Default::default();
         self.prefs.org_id = org_id.clone();
         self.save_prefs();
@@ -1002,8 +1002,8 @@ impl App {
             }
         }
 
-        let modes = self.hub.modes.clone();
-        let models = &self.hub.acp_models;
+        let modes = self.hub.config.mode.choices.clone();
+        let models = &self.hub.config.model.choices;
         let mut changed = false;
         section(ui, "Defaults for new sessions", |ui| {
             Grid::new("harness_defaults")

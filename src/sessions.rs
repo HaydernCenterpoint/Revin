@@ -1,6 +1,8 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
+mod connection;
+
 use super::*;
-use agent::{Chat, ChatItem, Transport};
+use agent::{Backend, Chat, ChatItem, Transport};
 use std::path::Path;
 
 pub struct FollowUp {
@@ -24,7 +26,7 @@ impl Tab {
     }
 
     pub fn cloud_in_use(&self) -> bool {
-        self.chat.is_cloud && (self.chat.waiting || self.has_unsent())
+        self.chat.is_cloud() && (self.chat.waiting || self.has_unsent())
     }
 }
 
@@ -94,17 +96,13 @@ impl Chat {
     }
 
     fn selection(&self) -> Option<Selection> {
-        if self.remote.is_some() {
-            return None;
-        }
         let id = self.id.clone()?;
-        Some(if self.is_aicore {
-            Selection::Aicore(id)
-        } else if self.is_cloud {
-            Selection::Cloud(id)
-        } else {
-            Selection::Remote(id)
-        })
+        match self.backend {
+            Backend::Local => Some(Selection::Remote(id)),
+            Backend::Cloud => Some(Selection::Cloud(id)),
+            Backend::Aicore => Some(Selection::Aicore(id)),
+            Backend::Remote(_) => None,
+        }
     }
 
     fn receive(&mut self, transport: &mut Option<Transport>, folder: &Path) -> Changes {
@@ -168,8 +166,7 @@ impl App {
     pub fn poll_tabs(&mut self) {
         let mut updates = Vec::new();
         let changes = self.chat.receive(&mut self.transport, &self.folder);
-        if !self.chat.is_cloud
-            && !self.chat.is_aicore
+        if matches!(self.chat.backend, Backend::Local | Backend::Remote(_))
             && !self.chat.commands.is_empty()
             && self.hub.commands.is_empty()
         {
@@ -229,11 +226,15 @@ impl App {
                 }
                 *selected = chat.selection();
             }
-            if (changes.finished || changes.connected) && chat.remote.is_none() {
-                refresh_cloud |= chat.is_cloud;
-                refresh_core |= chat.is_aicore;
-                refresh_local |= !chat.is_cloud && !chat.is_aicore;
-                refresh_files |= changes.finished && !chat.is_cloud;
+            if changes.finished || changes.connected {
+                match chat.backend {
+                    Backend::Cloud => refresh_cloud = true,
+                    Backend::Aicore => refresh_core = true,
+                    Backend::Local => refresh_local = true,
+                    Backend::Remote(_) => {}
+                }
+                refresh_files |= changes.finished
+                    && matches!(chat.backend, Backend::Local | Backend::Aicore);
             }
             let p = &self.prefs.desktop;
             let status = if changes.failed && p.show_errors {
@@ -373,44 +374,6 @@ impl App {
             self.goto_view(View::Sessions);
         }
         false
-    }
-
-    pub fn reconnect(&mut self) {
-        let id = self.chat.id.clone();
-        let title = self.chat.title.clone();
-        let draft = std::mem::take(&mut self.draft);
-        let files = std::mem::take(&mut self.attachments);
-        let old = std::mem::take(&mut self.chat);
-        self.chatting = false;
-        if let Some(remote) = old.remote.clone() {
-            if let Err(e) = self.remote_session(remote, id) {
-                self.notice = e.to_string();
-            }
-        } else if old.is_aicore {
-            self.connect_aicore_session(id, title, String::new(), vec![]);
-        } else if old.is_cloud {
-            self.connect_cloud_session(id, title, String::new(), vec![]);
-        } else {
-            self.connect_session(id, title, String::new(), vec![]);
-        }
-        self.draft = draft;
-        self.attachments = files;
-        if self.transport.is_none() {
-            self.chat = old;
-            self.chatting = true;
-            return;
-        }
-        self.chat.tab_id = old.tab_id;
-        self.chat.parent = old.parent;
-        self.chat.queue = old.queue;
-        if !old.pending.is_empty() {
-            self.chat.queue.push_front(FollowUp {
-                text: old.pending,
-                files: old.pending_attachments,
-            });
-        }
-        self.chat.pause_queue();
-        self.goto_view(View::Sessions);
     }
 
     pub fn activate_tab(&mut self, index: usize) {
@@ -592,44 +555,6 @@ impl App {
         });
     }
 
-    pub fn start_child(&mut self) {
-        self.start_child_with(String::new(), vec![]);
-    }
-
-    pub fn start_child_with(&mut self, prompt: String, files: Vec<(String, String)>) {
-        if !self.chatting || self.chat.id.is_none() {
-            return;
-        }
-        let parent = self.chat.tab_id;
-        let cloud = self.chat.is_cloud;
-        let core = self.chat.is_aicore;
-        let title = format!("Child of {}", short(&self.chat.title, 40));
-        if let Some(remote) = self.chat.remote.clone() {
-            match self.remote_session(remote, None) {
-                Ok(()) => {
-                    self.chat.parent = Some(parent);
-                    self.chat.pending = prompt;
-                    self.chat.pending_attachments = files;
-                }
-                Err(e) => self.notice = e.to_string(),
-            }
-            return;
-        }
-        self.park_chat();
-        if core {
-            self.connect_aicore_session(None, title, prompt, files);
-        } else if cloud {
-            self.connect_cloud_session(None, title, prompt, files);
-        } else {
-            self.connect_session(None, title, prompt, files);
-        }
-        if self.chatting {
-            self.chat.parent = Some(parent);
-            self.goto_view(View::Sessions);
-            self.focus_prompt = true;
-        }
-    }
-
     pub fn return_to_parent(&mut self, include_reply: bool) {
         let Some(parent) = self.chat.parent else {
             return;
@@ -791,7 +716,7 @@ mod tests {
         let (transport, incoming, outgoing) = Transport::simulated();
         let mut transport = Some(transport);
         let mut chat = Chat::draft("Cloud".into());
-        chat.is_cloud = true;
+        chat.backend = Backend::Cloud;
         chat.connected = true;
         chat.id = Some("session".into());
         chat.prompt("starting".into(), &[]);
