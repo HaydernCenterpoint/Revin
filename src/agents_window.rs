@@ -235,6 +235,21 @@ impl App {
             "Offline"
         };
         let info = rect(r.right_top() - vec2(318., 0.), 120., 24.);
+        if self.view == View::Split
+            && let Some(details) = self.editor.file_status()
+        {
+            let space = info.left() - workspace.right() - 20.;
+            let font = FontId::proportional(12.);
+            if text_width(ui, &details, font.clone()) <= space {
+                p.text(
+                    pos2(info.left() - 10., r.center().y),
+                    Align2::RIGHT_CENTER,
+                    details,
+                    font,
+                    theme::fg2(),
+                );
+            }
+        }
         let account = hit(ui, info, "status_account")
             .on_hover_text(format!("{status} {}", self.hub.agent_version));
         p.text(

@@ -44,7 +44,7 @@ impl RowSize {
 /// Light markdown for reply text: headings, bullets, **bold** and `code`.
 fn markdown_job(text: &str) -> text::LayoutJob {
     let mut job = text::LayoutJob::default();
-    let body = FontId::proportional(14.);
+    let body = FontId::proportional(if theme::desktop() { 13. } else { 14. });
     for (i, raw) in text.lines().enumerate() {
         if i > 0 {
             job.append("\n", 0., TextFormat::simple(body.clone(), theme::fg()));
@@ -98,7 +98,7 @@ fn render_assistant_body(ui: &mut Ui, body: &str) {
         let trimmed = buf.trim();
         if !trimmed.is_empty() {
             ui.add(Label::new(markdown_job(trimmed)).wrap().selectable(true));
-            ui.add_space(6.);
+            ui.add_space(if theme::desktop() { 4. } else { 6. });
         }
         buf.clear();
     };
@@ -174,6 +174,116 @@ fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
         .animate_bool_with_time(resp.id.with("chevron"), open, 0.15);
     let angle = t * std::f32::consts::FRAC_PI_2;
     vec2(angle.cos(), angle.sin())
+}
+
+fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
+    if theme::desktop() && tool.status == "completed" {
+        if tool.kind == "execute" {
+            let (r, resp) = hover_row(ui, 20.);
+            centered_label(
+                ui,
+                r.left_center(),
+                &tool.title,
+                FontId::proportional(12.),
+                theme::fg2(),
+                r.width(),
+            );
+            return resp.on_hover_text(&tool.title);
+        }
+        if let Some(file) = &tool.file {
+            let name = file.path.rsplit(['/', '\\']).next().unwrap_or(&file.path);
+            if tool.kind == "read" {
+                let (r, resp) = hover_row(ui, 20.);
+                let label = centered_label(
+                    ui,
+                    r.left_center(),
+                    "Read",
+                    FontId::proportional(12.),
+                    theme::fg2(),
+                    r.width(),
+                );
+                let pos = label.right_center() + vec2(10., 0.);
+                let font = FontId::new(11., FontFamily::Name("code".into()));
+                let width =
+                    text_width(ui, name, font.clone()).min((r.right() - pos.x - 6.).max(10.));
+                let chip = rect(pos - vec2(5., 10.), width + 10., 20.);
+                ui.painter()
+                    .rect_filled(chip, 4, theme::primary().gamma_multiply(0.08));
+                centered_label(ui, pos, name, font, theme::primary(), width);
+                return resp.on_hover_text(&file.path);
+            }
+            if let Some((added, removed)) = file.counts {
+                let (r, resp) = hover_row(ui, 34.);
+                let p = ui.painter();
+                p.rect_stroke(r, 8, Stroke::new(1., theme::border()), StrokeKind::Inside);
+                snapicon::paint(
+                    p,
+                    r.left_center() + vec2(19., 0.),
+                    snapicon::Icon::Code,
+                    16.,
+                    theme::primary(),
+                    0.,
+                );
+                let font = FontId::new(11., FontFamily::Name("code".into()));
+                let minus = p.text(
+                    r.right_center() - vec2(12., 0.),
+                    Align2::RIGHT_CENTER,
+                    format!("-{removed}"),
+                    font.clone(),
+                    theme::red(),
+                );
+                let plus = p.text(
+                    minus.left_center() - vec2(6., 0.),
+                    Align2::RIGHT_CENTER,
+                    format!("+{added}"),
+                    font,
+                    theme::green(),
+                );
+                centered_label(
+                    ui,
+                    r.left_center() + vec2(34., 0.),
+                    name,
+                    FontId::proportional(12.),
+                    theme::fg(),
+                    plus.left() - r.left() - 40.,
+                );
+                return resp.on_hover_text(&file.path);
+            }
+        }
+    }
+    let (row_r, resp) = hover_row(ui, 30.);
+    let dot = match tool.status.as_str() {
+        "completed" => theme::green(),
+        "failed" => theme::red(),
+        _ => theme::amber(),
+    };
+    ui.painter()
+        .circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, dot);
+    let kind = format!("{} · {}", tool.kind, tool.status.replace('_', " "));
+    let kind_w = text_width(ui, &kind, FontId::proportional(11.5));
+    text_fit(
+        ui,
+        pos2(row_r.left() + 22., row_r.top() + 7.),
+        &tool.title,
+        13.,
+        theme::fg(),
+        row_r.width() - kind_w - 56.,
+    );
+    ui.painter().text(
+        pos2(row_r.right() - 26., row_r.center().y),
+        Align2::RIGHT_CENTER,
+        &kind,
+        FontId::proportional(11.5),
+        theme::sub(),
+    );
+    let dir = chevron_dir(ui, &resp, tool.expanded);
+    art::chevron(
+        ui.painter(),
+        pos2(row_r.right() - 12., row_r.center().y),
+        dir,
+        theme::sub(),
+    );
+    resp
 }
 
 fn diff_color(line: &str) -> Color32 {
@@ -739,7 +849,9 @@ impl Chat {
                         | ChatItem::Assistant(text)
                         | ChatItem::Notice(text)
                         | ChatItem::Thought { text, .. } => text.len(),
-                        ChatItem::Tool(_) => 0,
+                        ChatItem::Tool(tool) => {
+                            tool.status.len() + tool.output.len() + usize::from(tool.expanded)
+                        }
                     };
                     let size = &mut layout.rows[i];
                     let expanded_tool = matches!(item, ChatItem::Tool(tool) if tool.expanded);
@@ -773,7 +885,12 @@ impl Chat {
                             let align = if theme::desktop() { Align::Min } else { Align::Max };
                             ui.with_layout(Layout::top_down(align), |ui| {
                                 let (fill, stroke) = if theme::desktop() {
-                                    (theme::surface_alt(), Stroke::NONE)
+                                    let color = if theme::is_light() {
+                                        Color32::from_gray(242)
+                                    } else {
+                                        theme::surface_alt()
+                                    };
+                                    (color, Stroke::NONE)
                                 } else if theme::is_light() {
                                     (
                                         theme::primary().gamma_multiply(0.11),
@@ -786,12 +903,16 @@ impl Chat {
                                     .fill(fill)
                                     .stroke(stroke)
                                     .corner_radius(if theme::desktop() { 10 } else { 14 })
-                                    .inner_margin(if theme::desktop() { Margin::symmetric(12, 8) } else { Margin::symmetric(14, 10) })
+                                    .inner_margin(if theme::desktop() {
+                                        Margin::symmetric(12, 9)
+                                    } else {
+                                        Margin::symmetric(14, 10)
+                                    })
                                     .show(ui, |ui| {
                                         let mut text = RichText::new(body.as_str()).size(14.).color(theme::fg());
                                         if theme::desktop() {
                                             ui.set_width(bubble_w);
-                                            text = text.line_height(Some(20.));
+                                            text = text.size(13.).line_height(Some(19.));
                                         } else {
                                             ui.set_max_width(bubble_w);
                                         }
@@ -802,7 +923,7 @@ impl Chat {
                                         );
                                     });
                             });
-                            ui.add_space(if theme::desktop() { 20. } else { 16. });
+                            ui.add_space(if theme::desktop() { 18. } else { 16. });
                         }
                         ChatItem::Assistant(body) => {
                             if !theme::desktop() || speaker_name != "Devin" {
@@ -833,7 +954,7 @@ impl Chat {
                             if !structured {
                                 render_assistant_body(ui, body);
                             }
-                            ui.add_space(12.);
+                            ui.add_space(if theme::desktop() { 2. } else { 12. });
                         }
                         ChatItem::Thought { text, expanded } => {
                             let (row_r, resp) = hover_row(ui, 28.);
@@ -889,41 +1010,7 @@ impl Chat {
                             ui.add_space(6.);
                         }
                         ChatItem::Tool(tc) => {
-                            let (row_r, resp) = hover_row(ui, 30.);
-                            let dot = match tc.status.as_str() {
-                                "completed" => theme::green(),
-                                "failed" => theme::red(),
-                                _ => theme::amber(),
-                            };
-                            ui.painter().circle_filled(
-                                pos2(row_r.left() + 10., row_r.center().y),
-                                3.5,
-                                dot,
-                            );
-                            let kind = format!("{} · {}", tc.kind, tc.status.replace('_', " "));
-                            let kind_w = text_width(ui, &kind, FontId::proportional(11.5));
-                            text_fit(
-                                ui,
-                                pos2(row_r.left() + 22., row_r.top() + 7.),
-                                &tc.title,
-                                13.,
-                                theme::fg(),
-                                row_r.width() - kind_w - 56.,
-                            );
-                            ui.painter().text(
-                                pos2(row_r.right() - 26., row_r.center().y),
-                                Align2::RIGHT_CENTER,
-                                &kind,
-                                FontId::proportional(11.5),
-                                theme::sub(),
-                            );
-                            let dir = chevron_dir(ui, &resp, tc.expanded);
-                            art::chevron(
-                                ui.painter(),
-                                pos2(row_r.right() - 12., row_r.center().y),
-                                dir,
-                                theme::sub(),
-                            );
+                            let resp = tool_header(ui, tc);
                             if resp.clicked() {
                                 tc.expanded = !tc.expanded;
                             }
@@ -967,7 +1054,13 @@ impl Chat {
                                         }
                                     });
                             }
-                            ui.add_space(4.);
+                            let edit = tc.file.as_ref().is_some_and(|file| file.counts.is_some());
+                            let gap = match (theme::desktop(), edit, tc.kind.as_str()) {
+                                (true, true, _) => 17.,
+                                (true, _, "read") => 3.,
+                                _ => 4.,
+                            };
+                            ui.add_space(gap);
                         }
                         ChatItem::Notice(msg) => {
                             let err_col = theme::red();
@@ -1002,7 +1095,10 @@ impl Chat {
                 if deferred {
                     ui.ctx().request_repaint();
                 }
-                if self.waiting {
+                if self.waiting && self.connected && !self.stopped && theme::desktop() {
+                    ui.add_space(20.);
+                    ui.label(RichText::new("Working...").size(13.).color(theme::sub()));
+                } else if self.waiting {
                     ui.horizontal(|ui| {
                         ui.add_space(4.);
                         ui.spinner();
@@ -1025,6 +1121,14 @@ impl Chat {
 }
 
 impl App {
+    fn stop_if_requested(&mut self, ui: &Ui, clicked: bool) {
+        let shortcut =
+            ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backspace));
+        if clicked || shortcut {
+            self.stop();
+        }
+    }
+
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
         let radius = if self.view == View::Editor { 10 } else { 8 };
         if self.transport.is_some() {
@@ -1196,12 +1300,7 @@ impl App {
             None => {}
         }
         if self.chat.waiting {
-            let stop_shortcut = ui.input_mut(|i| {
-                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backspace)
-            });
-            if send_resp.clicked() || stop_shortcut || do_stop {
-                self.stop();
-            }
+            self.stop_if_requested(ui, send_resp.clicked() || do_stop);
             let shortcut = has_draft
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             if do_side_chat {
@@ -1547,9 +1646,13 @@ impl App {
             } else {
                 140.
             };
-        let compact_reply = compact && self.view == View::Split && self.transport.is_some()
-            && !self.focus_prompt && !self.chat.waiting && self.draft.is_empty()
-            && self.attachments.is_empty() && self.chat.queue.is_empty()
+        let compact_reply = compact
+            && self.view == View::Split
+            && self.transport.is_some()
+            && !self.focus_prompt
+            && self.draft.is_empty()
+            && self.attachments.is_empty()
+            && self.chat.queue.is_empty()
             && !ui.memory(|m| m.has_focus(Id::unique(("chat_prompt", self.chat.tab_id))))
             && !Popup::is_any_open(ui.ctx());
         let composer = if compact_reply {
@@ -1608,8 +1711,15 @@ impl App {
         }
         if compact_reply {
             ui.painter().hline(area.x_range(), composer.top() - 11., Stroke::new(1., theme::border_subtle()));
-            composer_frame(ui, composer, 8);
-            let edit = composer.shrink2(vec2(12., 6.));
+            ui.painter().rect_filled(composer, 10, theme::surface());
+            ui.painter().rect_stroke(
+                composer,
+                10,
+                Stroke::new(1., theme::tint(32)),
+                StrokeKind::Inside,
+            );
+            let mut edit = composer.shrink2(vec2(12., 6.));
+            edit.max.x = composer.right() - 38.;
             let reply = ui.place(
                 edit,
                 TextEdit::singleline(&mut self.draft)
@@ -1617,13 +1727,28 @@ impl App {
                     .frame(Frame::NONE)
                     .align(Align2::LEFT_CENTER)
                     .font(FontId::proportional(14.))
-                    .hint_text("Reply...")
+                    .hint_text(RichText::new("Reply...").color(theme::sub()))
                     .desired_width(edit.width()),
             );
             let center = composer.right_center() - vec2(22., 0.);
-            ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(22.)), 5, theme::tint(10));
-            ui.painter().line_segment([center - vec2(5., 0.), center + vec2(4., 0.)], Stroke::new(1., theme::sub()));
-            art::chevron(ui.painter(), center + vec2(2., 0.), Vec2::X, theme::sub());
+            let action = Rect::from_center_size(center, Vec2::splat(22.));
+            ui.painter().rect_filled(action, 5, theme::tint(16));
+            if self.chat.waiting {
+                let label = if self.chat.stopped {
+                    "Disconnect"
+                } else {
+                    "Stop Devin"
+                };
+                let stop = hit(ui, action, "compact_stop").on_hover_text(label);
+                art::stop_icon(ui.painter(), center, theme::fg());
+                self.stop_if_requested(ui, stop.clicked());
+            } else {
+                ui.painter().line_segment(
+                    [center - vec2(5., 0.), center + vec2(4., 0.)],
+                    Stroke::new(1., theme::sub()),
+                );
+                art::chevron(ui.painter(), center + vec2(2., 0.), Vec2::X, theme::sub());
+            }
             if reply.gained_focus() {
                 ui.ctx().request_repaint();
             }

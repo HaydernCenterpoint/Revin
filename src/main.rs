@@ -1547,7 +1547,7 @@ impl eframe::App for App {
                     } else {
                         area.left() + area.width() * 0.48
                     };
-                    let left_r = Rect::from_min_max(area.min, pos2(mid - 1., area.max.y));
+                    let left_r = Rect::from_min_max(area.min, pos2(mid, area.max.y));
                     let right_r = Rect::from_min_max(pos2(mid + 1., area.min.y), area.max);
                     ui.painter().line_segment(
                         [pos2(mid, area.min.y), pos2(mid, area.max.y)],
@@ -1714,6 +1714,15 @@ fn main() -> eframe::Result {
             fonts
                 .families
                 .insert(FontFamily::Name("semi".into()), semi_family);
+            fonts.font_data.insert(
+                "Plex".into(),
+                FontData::from_static(include_bytes!("../assets/IBMPlexMono-Regular.ttf")).into(),
+            );
+            let mut code_family = fonts.families[&FontFamily::Monospace].clone();
+            code_family.insert(0, "Plex".into());
+            fonts
+                .families
+                .insert(FontFamily::Name("code".into()), code_family);
             ctx.set_fonts(fonts);
 
             ctx.all_styles_mut(|style| {

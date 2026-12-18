@@ -87,7 +87,7 @@ impl Default for Preferences {
             show_errors: true,
             instructions: String::new(),
             servers: vec![],
-            editor_size: 14.,
+            editor_size: 13.,
             word_wrap: false,
             queue: true,
             animated_bg: true,

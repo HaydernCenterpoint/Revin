@@ -624,13 +624,14 @@ fn pr_color(status: &str) -> Color32 {
 }
 
 fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool, indent: f32) -> bool {
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
+    let height = if entry.pr_badge().is_some() { 46. } else { 44. };
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     if !ui.is_rect_visible(r) {
         return false;
     }
     selection_fill(ui, r, &response, active);
     let start = r.min + vec2(33. + indent, 13.);
-    let width = r.right() - start.x - 24.;
+    let width = r.right() - start.x - if entry.unread { 24. } else { 8. };
     ui.painter()
         .circle_filled(start - vec2(17., 0.), 1.5, theme::fg2());
     centered_label(
@@ -645,7 +646,7 @@ fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool, indent: f32) -> bool {
         ui.painter()
             .circle_filled(pos2(r.right() - 11., start.y), 3., theme::accent());
     }
-    metadata(ui, entry, start + vec2(6., 20.), width, true);
+    metadata(ui, entry, start + vec2(6., height - 24.), width, true);
     response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(format!("{}\n{}", entry.title, entry.hint))
@@ -748,7 +749,7 @@ impl App {
                     }
                 }
             }
-            ui.add_space(11.);
+            ui.add_space(8.);
         }
         open
     }

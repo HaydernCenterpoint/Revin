@@ -1,4 +1,5 @@
 use super::*;
+mod code;
 mod search;
 use search::FolderSearch;
 use std::{
@@ -15,6 +16,8 @@ struct Tab {
     original: String,
     content: String,
     jump_line: Option<usize>,
+    cursor: (usize, usize),
+    compare: bool,
 }
 
 impl Tab {
@@ -32,6 +35,8 @@ impl Tab {
             original: content.clone(),
             content,
             jump_line: None,
+            cursor: (1, 1),
+            compare: false,
         })
     }
     fn dirty(&self) -> bool {
@@ -45,6 +50,7 @@ impl Tab {
         }
         fs::write(&self.path, &self.content)?;
         self.original.clone_from(&self.content);
+        self.compare = false;
         Ok(())
     }
 }
@@ -162,6 +168,7 @@ impl TerminalPane {
 
 #[derive(Default)]
 pub struct Editor {
+    code: code::CodeView,
     find: FindBar,
     pub split_explorer: bool,
     tabs: Vec<Tab>,
@@ -291,6 +298,23 @@ fn line_cursor(content: &str, line: usize) -> text::CCursorRange {
 }
 
 impl Editor {
+    pub(super) fn file_status(&self) -> Option<String> {
+        if self.diff_view.is_some() {
+            return Some("Git diff".into());
+        }
+        let tab = self.tabs.get(self.active)?;
+        let (line, column) = tab.cursor;
+        let language = self.code.language(tab);
+        let position = if tab.compare {
+            "Comparing unsaved changes".to_owned()
+        } else {
+            format!("Ln {line}, Col {column}")
+        };
+        Some(format!(
+            "{position}     Tab Size: 4     UTF-8     {language}"
+        ))
+    }
+
     pub fn reset_search(&mut self) {
         self.search = FolderSearch::default();
     }
@@ -711,7 +735,7 @@ impl App {
             p.rect_filled(bar, 0, theme::chrome());
             let path = rect(bar.left_bottom(), area.width(), 26.);
             p.line_segment([path.left_bottom(), path.right_bottom()], rule);
-            let body = Rect::from_min_max(path.left_bottom() + vec2(8., 4.), area.max - vec2(8., 4.));
+            let body = Rect::from_min_max(path.left_bottom(), area.max);
             (path, body)
         } else {
             let status = Rect::from_min_max(pos2(area.left(), area.bottom() - 28.), area.max);
@@ -746,7 +770,33 @@ impl App {
             }
             let mut body = child(ui, body_r, "diff_body");
             ScrollArea::both().id_salt(&rel).show(&mut body, |ui| {
+                if theme::desktop() {
+                    ui.spacing_mut().item_spacing.y = 0.;
+                }
                 for line in diff_text.lines() {
+                    if theme::desktop() {
+                        let size = self.prefs.desktop.editor_size;
+                        let height = (size * 19. / 13.).round();
+                        let color = if line.starts_with("@@") {
+                            theme::primary()
+                        } else {
+                            theme::fg()
+                        };
+                        let text = RichText::new(line)
+                            .font(code::font(size))
+                            .color(color)
+                            .line_height(Some(height));
+                        let row = ui.add(Label::new(text).extend().selectable(true)).rect;
+                        if line.starts_with(['+', '-'])
+                            && !line.starts_with("+++ ")
+                            && !line.starts_with("--- ")
+                        {
+                            let full =
+                                Rect::from_x_y_ranges(ui.clip_rect().x_range(), row.y_range());
+                            code::stripe(ui.painter(), full, line.starts_with('+'));
+                        }
+                        continue;
+                    }
                     let color = if line.starts_with("@@") {
                         theme::primary()
                     } else if line.starts_with('+') && !line.starts_with("+++") {
@@ -835,7 +885,9 @@ impl App {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    let w = text_width(ui, &name, FontId::proportional(13.)) + 46.;
+                    let icon_width = if compact_tabs { 22. } else { 0. };
+                    let padding = if compact_tabs { 60. } else { 46. };
+                    let w = text_width(ui, &name, FontId::proportional(13.)) + padding;
                     let (r, resp) = ui.allocate_exact_size(vec2(w, tab_height), Sense::click());
                     let active = i == self.editor.active;
                     if compact_tabs {
@@ -847,12 +899,25 @@ impl App {
                             p.rect_filled(r, 0, theme::tint(10));
                         }
                         p.vline(r.right(), r.y_range(), rule);
+                        let icon = if name.ends_with(".md") {
+                            snapicon::Icon::FileText
+                        } else {
+                            snapicon::Icon::Code
+                        };
+                        snapicon::paint(
+                            p,
+                            r.left_center() + vec2(19., 0.),
+                            icon,
+                            16.,
+                            theme::primary(),
+                            0.,
+                        );
                         focus_outline(p, r, 0, &resp);
                     } else {
                         selection_fill(ui, r, &resp, active);
                     }
                     ui.painter().text(
-                        pos2(r.left() + 12., r.center().y),
+                        pos2(r.left() + 12. + icon_width, r.center().y),
                         Align2::LEFT_CENTER,
                         &name,
                         FontId::proportional(13.),
@@ -937,63 +1002,133 @@ impl App {
             .or_else(|| jump.map(|line| line_cursor(&tab.content, line)));
         let wrap = self.prefs.desktop.word_wrap;
         let font = FontId::monospace(self.prefs.desktop.editor_size);
+        let desktop = theme::desktop();
+        let code = &mut self.editor.code;
+        let can_compare = compact_tabs && tab.dirty() && !self.editor.find.open && jump.is_none();
+        if !can_compare || ui.input(|i| i.key_pressed(Key::Escape)) {
+            tab.compare = false;
+        }
+        if can_compare {
+            let toggle = rect(status.right_top() + vec2(-92., 1.), 88., 24.);
+            let label = if tab.compare {
+                "Back to edit"
+            } else {
+                "Compare"
+            };
+            if ui
+                .place(
+                    toggle,
+                    Button::new(RichText::new(label).size(12.)).frame(false),
+                )
+                .on_hover_text("Compare with last saved version")
+                .clicked()
+            {
+                tab.compare = !tab.compare;
+            }
+        }
+        if desktop {
+            code.prepare(ui.ctx(), tab, font.size);
+        }
         let scroll = if wrap {
             ScrollArea::vertical()
         } else {
             ScrollArea::both()
         };
         let mut quote = None;
-        scroll.id_salt(&tab.path).show(&mut body, |ui| {
-            ui.horizontal_top(|ui| {
-                if !wrap {
-                    let lines = (1..=tab.content.matches('\n').count() + 1)
-                        .map(|n| format!("{n:>4}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    ui.label(
-                        RichText::new(lines)
-                            .font(font.clone())
-                            .color(if compact_tabs { theme::sub() } else { Color32::from_gray(88) }),
-                    );
-                    ui.add_space(6.);
-                }
-                let mut output = TextEdit::multiline(&mut tab.content)
-                    .id_salt(&tab.path)
-                    .code_editor()
-                    .font(font)
-                    .frame(Frame::NONE)
-                    .text_color(theme::fg())
-                    .desired_rows(28)
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
-                if let Some(range) = range {
-                    if jump.is_some() {
-                        output.response.request_focus();
+        // Keep the scroll offset while the comparison is being built.
+        if tab.compare && code.preview().is_none() {
+            body.spinner();
+        } else {
+            scroll.id_salt(&tab.path).show(&mut body, |ui| {
+                ui.horizontal_top(|ui| {
+                    if desktop {
+                        ui.add_space(70.);
+                    } else if !wrap {
+                        let lines = (1..=tab.content.matches('\n').count() + 1)
+                            .map(|n| format!("{n:>4}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        ui.label(
+                            RichText::new(lines)
+                                .font(font.clone())
+                                .color(Color32::from_gray(88)),
+                        );
+                        ui.add_space(6.);
                     }
-                    let start = output.galley.pos_from_cursor(range.secondary);
-                    let end = output.galley.pos_from_cursor(range.primary);
-                    let rect = start.union(end).translate(output.galley_pos.to_vec2());
-                    ui.scroll_to_rect(rect, Some(Align::Center));
-                    ui.painter().rect_filled(
-                        rect,
-                        2,
-                        Color32::from_rgba_unmultiplied(100, 150, 240, 70),
-                    );
-                    output.state.cursor.set_char_range(Some(range));
-                    output.state.store(ui.ctx(), output.response.id);
-                }
-                if output.response.has_focus()
-                    && let Some(selection) = output.cursor_range
-                    && !selection.is_empty()
-                    && ui.memory(|m| m.top_modal_layer().is_none())
-                    && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
-                {
-                    let path = tab.path.strip_prefix(&self.folder).unwrap_or(&tab.path);
-                    quote = Some(crate::quotes::code_selection(path, &tab.content, selection));
-                }
+                    let mut layouter = |ui: &Ui, text: &dyn TextBuffer, width: f32| {
+                        let width = if wrap { width } else { f32::INFINITY };
+                        code.layout(ui, text.as_str(), font.size, width)
+                    };
+                    let mut preview;
+                    let buffer: &mut dyn TextBuffer =
+                        if let Some(text) = code.preview().filter(|_| tab.compare) {
+                            preview = text;
+                            &mut preview
+                        } else {
+                            &mut tab.content
+                        };
+                    let mut editor = TextEdit::multiline(buffer)
+                        .id_salt((&tab.path, tab.compare))
+                        .code_editor()
+                        .font(font.clone())
+                        .frame(Frame::NONE)
+                        .text_color(theme::fg())
+                        .desired_rows(28)
+                        .desired_width(f32::INFINITY);
+                    if desktop {
+                        editor = editor.layouter(&mut layouter);
+                    }
+                    let mut output = editor.show(ui);
+                    if desktop {
+                        code.gutter(ui, &output, font.size);
+                        if tab.compare {
+                            return;
+                        }
+                        if let Some(selection) = range.or(output.cursor_range) {
+                            let cursor = output.galley.layout_from_cursor(selection.primary);
+                            let rows = &output.galley.rows[..cursor.row];
+                            let line = rows.iter().filter(|row| row.ends_with_newline).count() + 1;
+                            let wrapped: usize = rows
+                                .iter()
+                                .rev()
+                                .take_while(|row| !row.ends_with_newline)
+                                .map(|row| row.glyphs.len())
+                                .sum();
+                            let position = (line, wrapped + cursor.column.0 + 1);
+                            if tab.cursor != position || output.response.changed() {
+                                tab.cursor = position;
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    }
+                    if let Some(range) = range {
+                        if jump.is_some() {
+                            output.response.request_focus();
+                        }
+                        let start = output.galley.pos_from_cursor(range.secondary);
+                        let end = output.galley.pos_from_cursor(range.primary);
+                        let rect = start.union(end).translate(output.galley_pos.to_vec2());
+                        ui.scroll_to_rect(rect, Some(Align::Center));
+                        ui.painter().rect_filled(
+                            rect,
+                            2,
+                            Color32::from_rgba_unmultiplied(100, 150, 240, 70),
+                        );
+                        output.state.cursor.set_char_range(Some(range));
+                        output.state.store(ui.ctx(), output.response.id);
+                    }
+                    if output.response.has_focus()
+                        && let Some(selection) = output.cursor_range
+                        && !selection.is_empty()
+                        && ui.memory(|m| m.top_modal_layer().is_none())
+                        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
+                    {
+                        let path = tab.path.strip_prefix(&self.folder).unwrap_or(&tab.path);
+                        quote = Some(crate::quotes::code_selection(path, &tab.content, selection));
+                    }
+                });
             });
-        });
-
+        }
         if let Some(file) = quote {
             self.attachments.push(file);
             self.focus_prompt = true;
@@ -1012,7 +1147,14 @@ impl App {
             &path_text,
             12.,
             theme::sub(),
-            status.width() - if compact_tabs { 28. } else { 260. },
+            status.width()
+                - if can_compare {
+                    110.
+                } else if compact_tabs {
+                    28.
+                } else {
+                    260.
+                },
         );
         let mut x = status.right() - 14.;
         if !compact_tabs && self.git.info.is_repo {
