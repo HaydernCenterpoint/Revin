@@ -87,7 +87,14 @@ impl App {
             }
         }
         let start = x + 162.;
-        let width = (end - start - 34.).min(160.);
+        // Reserve the overflow button while more tabs might follow.
+        let overflow_width = 30.;
+        let reserve = if self.background.is_empty() {
+            0.
+        } else {
+            overflow_width
+        };
+        let width = (end - start - 34. - reserve).min(160.);
         if width >= 56. {
             let tab = rect(pos2(start, y - 14.), width, 28.);
             ui.painter().rect_filled(tab, 6, theme::tint(15));
@@ -125,8 +132,32 @@ impl App {
         };
         let mut select = None;
         for (index, tab) in self.background.iter().enumerate() {
-            let width = (end - plus_x - 20.).min(160.);
+            let reserve = if index + 1 == self.background.len() {
+                0.
+            } else {
+                overflow_width
+            };
+            let width = (end - plus_x - 20. - reserve).min(160.);
             if width < 92. {
+                if plus_x + 12. > end {
+                    break;
+                }
+                let bounds = Rect::from_center_size(pos2(plus_x, y), vec2(24., 24.));
+                let more = hit(ui, bounds, "hidden_tabs").on_hover_text("More tabs");
+                art::icon_resp(ui, bounds.center(), Icon::More, 14., theme::fg2(), &more);
+                motion::menu_end(&more, 210., |ui| {
+                    ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                        for (i, hidden) in self.background.iter().enumerate().skip(index) {
+                            if ui
+                                .add(Button::new(hidden.title()).truncate().frame(false))
+                                .clicked()
+                            {
+                                select = Some(i);
+                            }
+                        }
+                    });
+                });
+                plus_x += overflow_width;
                 break;
             }
             let bounds = rect(pos2(plus_x - 14., y - 14.), width, 28.);

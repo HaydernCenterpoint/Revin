@@ -798,7 +798,22 @@ impl App {
                 .corner_radius(18)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label("Mobile push needs the Devin mobile app, signed in with notifications allowed.");
+                    ui.horizontal_top(|ui| {
+                        let (icon, _) = ui.allocate_exact_size(vec2(14., 16.), Sense::hover());
+                        ui.painter().circle_stroke(
+                            icon.center(),
+                            6.,
+                            Stroke::new(1., theme::fg2()),
+                        );
+                        ui.painter().text(
+                            icon.center(),
+                            Align2::CENTER_CENTER,
+                            "i",
+                            semi(10.),
+                            theme::fg2(),
+                        );
+                        ui.add(Label::new("Mobile push needs the Devin mobile app, signed in with notifications allowed.").wrap());
+                    });
                 });
             ui.add_space(6.);
         }
@@ -905,7 +920,7 @@ impl App {
             }
         };
         if theme::desktop() {
-            ui.add_space(20.);
+            ui.add_space(26.);
             card_frame()
                 .inner_margin(Margin::symmetric(18, 11))
                 .fill(theme::desktop_card())

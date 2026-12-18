@@ -796,16 +796,14 @@ impl App {
                 subtitle_width
             },
         );
-        let top = if !desktop {
-            16.
-        } else if self.settings_tab == SettingsTab::Shortcuts {
-            107. + (subtitle_text.size().y - 18.).max(0.)
-        } else if self.settings_tab == SettingsTab::Analytics {
-            95.
-        } else if subtitle.is_empty() {
-            72.
-        } else {
-            94. + (subtitle_text.size().y - 18.).max(0.)
+        let extra_lines = (subtitle_text.size().y - 18.).max(0.);
+        let top = match self.settings_tab {
+            _ if !desktop => 16.,
+            SettingsTab::Shortcuts | SettingsTab::Notifications => 107. + extra_lines,
+            SettingsTab::Connections => 111. + extra_lines,
+            SettingsTab::Account => 103. + extra_lines,
+            SettingsTab::Analytics => 95.,
+            _ => 72.,
         };
         let hdr_r = rect(main_r.min, main_r.width(), top + 48.);
         if desktop {
@@ -837,11 +835,11 @@ impl App {
                 bar.width() - 110.,
             );
             if !subtitle.is_empty() {
-                p.galley(hdr_r.min + vec2(padding, 108.), subtitle_text, theme::fg2());
+                p.galley(hdr_r.min + vec2(padding, 116.), subtitle_text, theme::fg2());
             }
             if mirroring {
                 let action = rect(
-                    pos2(hdr_r.right() - padding - 141., hdr_r.top() + 78.),
+                    pos2(hdr_r.right() - padding - 141., hdr_r.top() + 88.),
                     141.,
                     28.,
                 );
@@ -851,7 +849,7 @@ impl App {
             }
             if self.settings_tab == SettingsTab::Shortcuts {
                 let reset = rect(
-                    pos2(hdr_r.right() - padding - 66., hdr_r.top() + 80.),
+                    pos2(hdr_r.right() - padding - 66., hdr_r.top() + 88.),
                     66.,
                     24.,
                 );
@@ -874,7 +872,7 @@ impl App {
             };
             centered_label(
                 ui,
-                hdr_r.min + vec2(padding, 92.),
+                hdr_r.min + vec2(padding, 99.),
                 active_title,
                 semi(17.),
                 theme::fg(),
@@ -887,7 +885,7 @@ impl App {
             {
                 paint_label(
                     ui,
-                    pos2(hdr_r.right() - padding, hdr_r.top() + 92.),
+                    pos2(hdr_r.right() - padding, hdr_r.top() + 99.),
                     &format!(
                         "{} – {}    Current cycle",
                         first.format("%m/%d/%Y"),
@@ -958,7 +956,12 @@ impl App {
                     SettingsTab::Shortcuts => self.keyboard_shortcuts(ui),
                     SettingsTab::Analytics => self.settings_analytics(ui),
                     SettingsTab::Desktop => self.desktop_settings(ui),
-                    SettingsTab::Connections => self.connections(ui),
+                    SettingsTab::Connections => {
+                        if desktop && !mirroring && ui.button("Access Mirroring").clicked() {
+                            cloud::open_url(&format!("{DEVIN_WEB}/settings/access-mirroring"));
+                        }
+                        self.connections(ui);
+                    }
                     SettingsTab::Notifications => self.notifications(ui),
                     SettingsTab::Directory => self.cloud_directory(ui, false),
                     SettingsTab::Bots => self.local_bots(ui),
