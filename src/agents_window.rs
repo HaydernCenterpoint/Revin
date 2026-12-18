@@ -301,17 +301,25 @@ impl App {
         let mut top = area.top() + 8.;
         for (icon, label) in [
             (Icon::Plus, "New session"),
-            (Icon::Bot, "Bots"),
             (Icon::Clock, "Automations"),
             (Icon::ShieldCheck, "Security"),
             (Icon::GitPr, "Review"),
             (Icon::BookOpen, "Wiki"),
             (Icon::Sliders, "Customize"),
         ] {
-            let row = rect(pos2(area.left() + 9., top), area.width() - 17., row_h);
+            let mut row = rect(pos2(area.left() + 9., top), area.width() - 17., row_h);
             top += row_h;
-            if label == "New session" && !self.chatting && self.selected.is_none() {
-                p.rect_filled(row, 6, theme::tint(16));
+            if matches!(icon, Icon::Plus) {
+                if !self.chatting && self.selected.is_none() {
+                    p.rect_filled(row, 6, theme::tint(16));
+                }
+                let bots = rect(row.right_top() - vec2(32., 0.), 32., row_h);
+                row.max.x = bots.left();
+                let open = hit(ui, bots, "Bots").on_hover_text("Bots");
+                art::icon_resp(ui, bots.center(), Icon::Bot, 14., theme::fg2(), &open);
+                if open.clicked() {
+                    self.open_bots_page();
+                }
             }
             let button = hit(ui, row, label);
             art::icon_resp(
@@ -335,7 +343,6 @@ impl App {
                         self.open_new();
                         self.goto_view(View::Sessions);
                     }
-                    Icon::Bot => self.open_bots_page(),
                     Icon::Clock => self.open_settings(SettingsTab::Automations),
                     Icon::ShieldCheck => self.browse(&format!("{DEVIN_WEB}/settings/security")),
                     Icon::GitPr => self.show_panel(rail::SidePanel::Review),

@@ -1168,8 +1168,27 @@ impl App {
         }
     }
 
+    fn queue_space(&self) -> f32 {
+        if self.chat.waiting
+            && self.prefs.desktop.queue
+            && !self.chat.stopped
+            && !self.draft.is_empty()
+        {
+            84.
+        } else {
+            0.
+        }
+    }
+
     fn chat_composer(&mut self, ui: &mut Ui, c: Rect) {
-        let radius = if self.view == View::Editor { 10 } else { 8 };
+        let layout = Composer::new(c.width(), false);
+        let radius = if theme::desktop() {
+            layout.radius
+        } else if self.view == View::Editor {
+            10
+        } else {
+            8
+        };
         if self.transport.is_some() {
             composer_frame(ui, c, radius);
         } else {
@@ -1197,61 +1216,8 @@ impl App {
             return;
         }
 
-        let queue_space = if self.chat.waiting && self.prefs.desktop.queue {
-            84.
-        } else {
-            0.
-        };
-        let mut text_top = c.top() + 14.;
-        if !self.attachments.is_empty() {
-            let mut chips = child(
-                ui,
-                rect(c.min + vec2(14., 10.), c.width() - 28. - queue_space, 24.),
-                "chat_files",
-            );
-            self.attachment_chips(&mut chips);
-            text_top += 28.;
-        }
-        let mut input = child(
-            ui,
-            Rect::from_min_max(
-                pos2(c.left() + 18., text_top),
-                pos2(c.right() - 18. - queue_space, composer_toolbar_top(c) - 4.),
-            ),
-            "reply",
-        );
-        ScrollArea::vertical().show(&mut input, |ui| {
-            let prompt = ui.add(
-                TextEdit::multiline(&mut self.draft)
-                    .id(Id::unique(("chat_prompt", self.chat.tab_id)))
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2)
-                    .frame(Frame::NONE)
-                    .font(FontId::proportional(14.5))
-                    .text_color(theme::fg())
-                    .hint_text(
-                        RichText::new("Ask Devin a follow-up").color(theme::sub()),
-                    ),
-            );
-            focus_outline(&p, c, radius, &prompt);
-            if self.focus_prompt {
-                prompt.request_focus();
-                self.focus_prompt = false;
-            }
-        });
-
-        self.slash_suggestions(ui, c, false);
-
-        let y = c.bottom() - 22.;
-        let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
-        let add = hit(ui, add_r, "chat_add").on_hover_text("Add context");
-        self.add_menu(&add);
-        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., theme::fg2(), &add);
-
-        let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
-        let slash = hit(ui, slash_r, "chat_slash").on_hover_text("Commands and skills");
-        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., theme::fg2(), &slash);
-        self.slash_menu(&slash);
+        self.prompt_field(ui, c, false, self.queue_space(), radius);
+        let y = model_picker::toolbar_y(c);
 
         let modes = if self.chat.is_aicore() && self.chat.config.mode.choices.is_empty() {
             byom::AicorePrefs::mode_choices()
@@ -1297,7 +1263,7 @@ impl App {
         }
 
         // Send or stop.
-        let send = rect(pos2(c.right() - 16. - 56., y - 13.), 56., 26.);
+        let send = layout.send(c);
         let primary_tip = if self.chat.waiting {
             if self.chat.stopped {
                 "Disconnect".to_string()
@@ -1679,8 +1645,20 @@ impl App {
             );
             top += plan_h + 18.;
         }
-        let comp_h = model_picker::extra_height(col_w)
-            + if self.attachments.is_empty() {
+        let split = self.view == View::Split && theme::desktop();
+        let width = if split { area.width() - 20. } else { col_w };
+        let comp_h = model_picker::extra_height(width)
+            + if theme::desktop() && self.transport.is_some() {
+                Composer::new(width, false)
+                    .height(
+                        ui,
+                        width,
+                        &self.draft,
+                        !self.attachments.is_empty(),
+                        self.queue_space(),
+                    )
+                    .min((area.height() - 110.).max(90.))
+            } else if self.attachments.is_empty() {
                 112.
             } else {
                 140.
@@ -1696,6 +1674,12 @@ impl App {
             && !Popup::is_any_open(ui.ctx());
         let composer = if compact_reply {
             rect(pos2(area.left() + 10., area.bottom() - 50.), area.width() - 20., 40.)
+        } else if split {
+            rect(
+                pos2(area.left() + 10., area.bottom() - 10. - comp_h),
+                width,
+                comp_h,
+            )
         } else {
             rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h)
         };
@@ -1749,29 +1733,43 @@ impl App {
             ui.painter().add(mesh);
         }
         if compact_reply {
-            ui.painter().hline(area.x_range(), composer.top() - 11., Stroke::new(1., theme::border_subtle()));
+            ui.painter().hline(
+                area.x_range(),
+                composer.top() - 11.,
+                Stroke::new(1., theme::border()),
+            );
             ui.painter().rect_filled(composer, 10, theme::surface());
             ui.painter().rect_stroke(
                 composer,
                 10,
-                Stroke::new(1., theme::tint(32)),
+                Stroke::new(
+                    1.,
+                    if theme::is_light() {
+                        Color32::from_black_alpha(31)
+                    } else {
+                        theme::tint(31)
+                    },
+                ),
                 StrokeKind::Inside,
             );
-            let mut edit = composer.shrink2(vec2(12., 6.));
-            edit.max.x = composer.right() - 38.;
+            // Align Inter's baseline to the 18-point line in the collapsed reply.
+            let mut edit = composer.translate(vec2(0., -2.));
+            edit.min.x += 13.;
+            edit.max.x = composer.right() - 36.;
             let reply = ui.place(
                 edit,
                 TextEdit::singleline(&mut self.draft)
                     .id(Id::unique(("chat_prompt", self.chat.tab_id)))
                     .frame(Frame::NONE)
                     .align(Align2::LEFT_CENTER)
-                    .font(FontId::proportional(14.))
-                    .hint_text(RichText::new("Reply...").color(theme::sub()))
+                    .min_size(edit.size())
+                    .font(FontId::proportional(13.))
+                    .hint_text(RichText::new("Reply…").size(13.))
                     .desired_width(edit.width()),
             );
-            let center = composer.right_center() - vec2(22., 0.);
+            let center = composer.right_center() - vec2(24., 0.);
             let action = Rect::from_center_size(center, Vec2::splat(22.));
-            ui.painter().rect_filled(action, 5, theme::tint(16));
+            ui.painter().rect_filled(action, 6, theme::tint(16));
             if self.chat.waiting {
                 let label = if self.chat.stopped {
                     "Disconnect"
@@ -1782,11 +1780,20 @@ impl App {
                 art::stop_icon(ui.painter(), center, theme::fg());
                 self.stop_if_requested(ui, stop.clicked());
             } else {
-                ui.painter().line_segment(
-                    [center - vec2(5., 0.), center + vec2(4., 0.)],
-                    Stroke::new(1., theme::sub()),
-                );
-                art::chevron(ui.painter(), center + vec2(2., 0.), Vec2::X, theme::sub());
+                let stroke = Stroke::new(1., theme::tint(128));
+                let tip = center + vec2(4.5, 0.);
+                ui.painter()
+                    .line_segment([center - vec2(5., 0.), tip], stroke);
+                for dy in [-3.5, 3.5] {
+                    ui.painter()
+                        .line_segment([tip, tip + vec2(-3.5, dy)], stroke);
+                }
+                if ui
+                    .interact(action, reply.id.with("expand"), Sense::click())
+                    .clicked()
+                {
+                    reply.request_focus();
+                }
             }
             if reply.gained_focus() {
                 ui.ctx().request_repaint();

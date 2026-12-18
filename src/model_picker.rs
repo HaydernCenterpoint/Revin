@@ -529,15 +529,44 @@ pub fn button_label(
 
 /// Narrow composers give the two pickers their own row above the action buttons.
 pub fn extra_height(width: f32) -> f32 {
-    if width < 540. { 32. } else { 0. }
+    if theme::desktop() {
+        if width < 330. { 36. } else { 0. }
+    } else if width < 540. {
+        32.
+    } else {
+        0.
+    }
+}
+
+pub fn toolbar_y(composer: Rect) -> f32 {
+    if theme::desktop() {
+        Composer::new(composer.width(), false)
+            .send(composer)
+            .center()
+            .y
+    } else {
+        composer.bottom() - 22.
+    }
 }
 
 pub fn mode_rect(composer: Rect, left_offset: f32, width: f32) -> Rect {
     let extra = extra_height(composer.width());
-    let left = composer.left() + if extra > 0. { 12. } else { left_offset };
+    let icons_only = theme::desktop() && extra == 0. && composer.width() < 540.;
+    let left = composer.left()
+        + if extra > 0. {
+            12.
+        } else if icons_only {
+            65.
+        } else {
+            left_offset
+        };
     rect(
-        pos2(left, composer.bottom() - 35. - extra),
-        width.min(176.).min(composer.width() * 0.38),
+        pos2(left, toolbar_y(composer) - 13. - extra),
+        if icons_only {
+            28.
+        } else {
+            width.min(176.).min(composer.width() * 0.38)
+        },
         26.,
     )
 }
@@ -579,10 +608,13 @@ pub fn mode_button(ui: &mut Ui, r: Rect, salt: &str, choice: &ConfigChoice) -> R
     } else {
         format!("Mode (Shift+Tab)\n{}", choice.description)
     };
-    let resp = hit(ui, r, salt).on_hover_text(tip);
+    let resp = hit(ui, r, salt).on_hover_text(format!("{} · {tip}", choice.name));
     let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
     let icon = mode_icon(choice);
     snapicon::paint_resp(ui, pos2(r.left() + 14., r.center().y), icon, 13.5, color, &resp);
+    if r.width() <= 32. {
+        return resp;
+    }
     centered_label(
         ui,
         pos2(r.left() + 28., r.center().y),
@@ -700,7 +732,7 @@ pub fn folder_rect(
     right_limit: f32,
     desired_w: f32,
 ) -> (Rect, bool) {
-    let y = composer.bottom() - 22.;
+    let y = toolbar_y(composer);
     let left = if extra_height(composer.width()) > 0. {
         composer.left() + 70.
     } else {
@@ -935,7 +967,7 @@ pub fn send_keys(kind: SendShortcutKind) -> &'static [&'static str] {
     }
 }
 
-/// Split send pill (56×26) matching the Devin app: primary action on the left (arrow up or stop
+/// Split send pill: primary action on the left (arrow up or stop
 /// square) and dropdown chevron ("More send options") on the right.
 pub fn send_split_button(
     ui: &mut Ui,
@@ -945,8 +977,8 @@ pub fn send_split_button(
     primary_tip: &str,
 ) -> (Response, Response) {
     let p = ui.painter().clone();
-    let main_r = rect(r.min, 32., r.height());
-    let more_r = Rect::from_min_max(pos2(r.left() + 32., r.top()), r.max);
+    let main_r = rect(r.min, if theme::desktop() { 29. } else { 32. }, r.height());
+    let more_r = Rect::from_min_max(main_r.right_top(), r.max);
     let main_resp = ui
         .interact(main_r, ui.scope_id().with((salt, "main")), Sense::click())
         .on_hover_text(primary_tip)
@@ -956,7 +988,7 @@ pub fn send_split_button(
         .on_hover_text("More send options")
         .on_hover_cursor(CursorIcon::PointingHand);
 
-    let radius = 8;
+    let radius = if theme::desktop() { 14 } else { 8 };
     p.rect_filled(r, radius, theme::send_pill_bg());
     let shade = |resp: &Response| {
         Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8)
@@ -989,8 +1021,8 @@ pub fn send_split_button(
     }
     p.line_segment(
         [
-            pos2(r.left() + 32., r.top() + 6.),
-            pos2(r.left() + 32., r.bottom() - 6.),
+            pos2(main_r.right(), r.top() + 6.),
+            pos2(main_r.right(), r.bottom() - 6.),
         ],
         Stroke::new(1., theme::send_pill_divider()),
     );
@@ -1278,7 +1310,13 @@ pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Re
     } else {
         voice_left - 6.
     };
-    let width = width.min(right - mode.right() - 26.);
+    // Reserve the folder button and the home backend indicator before clipping the model.
+    let gap = if theme::desktop() && extra_height(composer.width()) == 0. {
+        58.
+    } else {
+        26.
+    };
+    let width = width.min((right - mode.right() - gap).max(0.));
     rect(pos2(right - width, mode.top()), width, 26.)
 }
 
@@ -1300,20 +1338,28 @@ pub fn button(ui: &mut Ui, rect: Rect, salt: &str, id: &str, name: &str) -> Resp
         brand.model.paint(ui, pos2(left + 8., rect.center().y), 16.);
         left += 22.;
     }
-    centered_label(
-        ui,
-        pos2(left, rect.center().y),
-        name,
-        FontId::proportional(13.5),
-        theme::fg2(),
-        rect.right() - left - 18.,
-    );
-    art::chevron(
-        ui.painter(),
-        pos2(rect.right() - 9., rect.center().y),
-        Vec2::DOWN,
-        theme::sub(),
-    );
+    let available = rect.right() - left - 18.;
+    if available >= 28. {
+        let label = if name == "Default model" && available < 90. {
+            "Default"
+        } else {
+            name
+        };
+        centered_label(
+            ui,
+            pos2(left, rect.center().y),
+            label,
+            FontId::proportional(if available < 55. { 12. } else { 13.5 }),
+            theme::fg2(),
+            available,
+        );
+    }
+    let chevron = if available < 28. && brand.is_none() && !id.eq_ignore_ascii_case("adaptive") {
+        rect.center()
+    } else {
+        pos2(rect.right() - 9., rect.center().y)
+    };
+    art::chevron(ui.painter(), chevron, Vec2::DOWN, theme::sub());
     response.on_hover_text(match brand {
         Some(brand) => format!("{} · {name}\n{id}", brand.provider),
         None => name.to_owned(),

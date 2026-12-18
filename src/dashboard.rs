@@ -107,7 +107,15 @@ impl App {
             if has_usage { 112. } else { 0. },
         );
         let comp_h = model_picker::extra_height(grid.width)
-            + if self.attachments.is_empty() {
+            + if theme::desktop() {
+                Composer::new(grid.width, true).height(
+                    ui,
+                    grid.width,
+                    &self.draft,
+                    !self.attachments.is_empty(),
+                    0.,
+                )
+            } else if self.attachments.is_empty() {
                 136.
             } else {
                 164.
@@ -208,7 +216,12 @@ impl App {
         let y = composer.bottom() + 24.;
         let mut x = composer.left();
         let mut action = |icon, label: &str, tip: &str| {
-            let width = text_width(ui, label, FontId::proportional(13.)) + 36.;
+            let icons_only = composer.width() < 300.;
+            let width = if icons_only {
+                30.
+            } else {
+                text_width(ui, label, FontId::proportional(13.)) + 36.
+            };
             let r = rect(pos2(x, y - 15.), width, 30.);
             x += width + 4.;
             let response = hit(ui, r, label).on_hover_text(tip);
@@ -218,6 +231,9 @@ impl App {
                 theme::fg2()
             };
             art::glyph_resp(ui, pos2(r.left() + 14., y), icon, 13., color, &response);
+            if icons_only {
+                return response.clicked();
+            }
             ui.painter().text(
                 pos2(r.left() + 28., y),
                 Align2::LEFT_CENTER,
@@ -250,61 +266,18 @@ impl App {
     }
 
     pub(crate) fn composer_box(&mut self, ui: &mut Ui, c: Rect, flat: bool) {
-        let radius = if flat { 10 } else { 8 };
+        let layout = Composer::new(c.width(), true);
+        let radius = if theme::desktop() {
+            layout.radius
+        } else if flat {
+            10
+        } else {
+            8
+        };
         composer_frame(ui, c, radius);
         let p = ui.painter().clone();
-        let mut text_top = c.top() + 14.;
-        if !self.attachments.is_empty() {
-            let mut chips = child(
-                ui,
-                rect(c.min + vec2(14., 10.), c.width() - 28., 24.),
-                "composer_files",
-            );
-            self.attachment_chips(&mut chips);
-            text_top += 28.;
-        }
-
-        let mut input = child(
-            ui,
-            Rect::from_min_max(
-                pos2(c.left() + 18., text_top),
-                pos2(c.right() - 18., composer_toolbar_top(c) - 4.),
-            ),
-            "prompt",
-        );
-        ScrollArea::vertical().show(&mut input, |ui| {
-            let prompt = ui.add(
-                TextEdit::multiline(&mut self.draft)
-                    .id(Id::unique("home_prompt"))
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2)
-                    .frame(Frame::NONE)
-                    .font(FontId::proportional(16.))
-                    .text_color(theme::fg())
-                    .hint_text(
-                        RichText::new("What should Devin work on?")
-                            .size(16.)
-                            .color(theme::sub()),
-                    ),
-            );
-            focus_outline(&p, c, radius, &prompt);
-            if self.focus_prompt {
-                prompt.request_focus();
-                self.focus_prompt = false;
-            }
-        });
-
-        let y = c.bottom() - 22.;
-        let add_r = Rect::from_center_size(pos2(c.left() + 26., y), vec2(26., 26.));
-        let add = hit(ui, add_r, "composer_add").on_hover_text("Add context");
-        self.add_menu(&add);
-        art::glyph_resp(ui, add_r.center(), '\u{e710}', 13., theme::fg2(), &add);
-
-        let slash_r = Rect::from_center_size(pos2(c.left() + 54., y), vec2(26., 26.));
-        let slash = hit(ui, slash_r, "composer_slash").on_hover_text("Commands and skills");
-        art::icon_resp(ui, slash_r.center(), snapicon::Icon::SlashBox, 13., theme::fg2(), &slash);
-        self.slash_menu(&slash);
-        self.slash_suggestions(ui, c, true);
+        self.prompt_field(ui, c, true, 0., radius);
+        let y = model_picker::toolbar_y(c);
 
         let mode_value = self.mode_for(self.aicore_mode);
         let mode_list = if self.aicore_mode {
@@ -339,7 +312,7 @@ impl App {
         }
 
         // Split send button: arrow runs the prompt, chevron picks local / cloud / draft.
-        let send = rect(pos2(c.right() - 16. - 56., y - 13.), 56., 26.);
+        let send = layout.send(c);
         let run_tip = if self.aicore_mode {
             "Run with aicore and your model"
         } else if self.cloud_mode {
@@ -695,7 +668,11 @@ impl App {
             self.footer(ui, r, "Syncing sessions…");
         }
         if entries.len() > shown {
-            let more = format!("View all ({})", entries.len());
+            let more = if r.width() < 280. {
+                "All".into()
+            } else {
+                format!("View all ({})", entries.len())
+            };
             let width = text_width(ui, &more, FontId::proportional(12.5)) + 16.;
             let more_r = rect(pos2(r.right() - width - 8., r.top() + 7.), width, 28.);
             if hit(ui, more_r, "recent_more").clicked() {

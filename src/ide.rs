@@ -1537,7 +1537,19 @@ impl App {
             self.conversation(ui, body);
         } else {
             let footer_h = 28.;
-            let comp_h = 98. + model_picker::extra_height(body.width() - 20.);
+            let width = body.width() - 20.;
+            let comp_h = model_picker::extra_height(width)
+                + if theme::desktop() {
+                    Composer::new(width, true).height(
+                        ui,
+                        width,
+                        &self.draft,
+                        !self.attachments.is_empty(),
+                        0.,
+                    )
+                } else {
+                    98. + if self.attachments.is_empty() { 0. } else { 28. }
+                };
             let comp_r = Rect::from_min_max(
                 pos2(body.left() + 10., body.bottom() - footer_h - comp_h - 4.),
                 pos2(body.right() - 10., body.bottom() - footer_h - 4.),
