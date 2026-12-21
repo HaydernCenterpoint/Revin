@@ -59,7 +59,7 @@ mod tests {
         let mut rect = Rect::NOTHING;
         let mut frame = |events: Vec<Event>, tab_id: u64| {
             let mut quote = None;
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 RawInput {
                     events,
                     ..Default::default()
@@ -69,7 +69,7 @@ mod tests {
                     rect = ui.add(Label::new("Selected text").selectable(true)).rect;
                 },
             );
-            drop(output);
+            output.textures_delta.clear();
             (rect, quote)
         };
         let (label, _) = frame(vec![], 1);
