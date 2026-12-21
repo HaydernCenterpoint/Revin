@@ -559,13 +559,12 @@ impl Surface {
             ("Cloud", IconName::Globe, SendTarget::Cloud, "Run in Devin Cloud"),
             ("Local", IconName::SquareTerminal, SendTarget::Local, "Run on this machine"),
         ];
-        let (track_bg, track_border, active_bg, active_border, hover_bg): (Hsla, Hsla, Hsla, Hsla, Hsla) = if dark {
+        let (track_bg, track_border, active_bg, active_border): (Hsla, Hsla, Hsla, Hsla) = if dark {
             (
                 rgba(0x12161ee0).into(),
                 rgba(0xffffff24).into(),
                 rgba(0x283244f2).into(),
                 rgba(0x5b9aff73).into(),
-                rgba(0xffffff14).into(),
             )
         } else {
             (
@@ -573,7 +572,6 @@ impl Surface {
                 cx.theme().border,
                 cx.theme().background,
                 cx.theme().border,
-                rgba(0x0000000d).into(),
             )
         };
         let selector = h_flex()
@@ -615,7 +613,6 @@ impl Surface {
                     .border_1()
                     .border_color(if active { active_border } else { transparent_black() })
                     .bg(if active { active_bg } else { transparent_black() })
-                    .when(!active, |btn| btn.hover(move |style| style.bg(hover_bg)))
                     .accessibility_label(*label)
                     .tooltip(*tip)
                     .child(content)
