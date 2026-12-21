@@ -37,6 +37,7 @@ mod native;
 mod ui;
 mod pages;
 mod platform;
+mod pull_request;
 mod quotes;
 mod rail;
 mod sessions;
@@ -54,12 +55,13 @@ mod ws;
 
 use chrono::Local;
 use composer::Composer;
+use model_picker::SendTarget;
 use crate::ui::*;
 use std::{env, fs, path::PathBuf};
 use store::{Prefs, Session};
 
 const TOP_BAR: f32 = 40.;
-const SIDEBAR_W: f32 = 300.;
+const SIDEBAR_W: f32 = 264.;
 const RESIZE_MARGIN: f32 = 5.;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy, Hash, Debug)]
@@ -320,6 +322,10 @@ fn composer_toolbar_top(r: Rect) -> f32 {
 
 fn composer_frame(ui: &Ui, r: Rect, radius: u8) {
     let p = ui.painter();
+    if theme::glass().is_some() {
+        art::glass_plate(p, r, radius);
+        return;
+    }
     if theme::desktop() {
         p.rect_filled(r, radius, theme::surface());
         p.rect_stroke(r, radius, Stroke::new(1., theme::border()), StrokeKind::Inside);
@@ -510,21 +516,6 @@ fn icon_tabs<T: Copy + PartialEq, const N: usize>(
 fn label_w(ui: &Ui, label: &str, max_w: f32) -> f32 {
     text_width(ui, label, FontId::proportional(13.5)).min(max_w) + 14.
 }
-/// Text button used for the mode and model pickers; a newly picked label slides in.
-fn label_button(ui: &mut Ui, r: Rect, label: &str, salt: &str) -> Response {
-    let resp = hit(ui, r, salt);
-    let t = motion::appear(ui.ctx(), ui.scope_id().with((salt, label)), motion::OPEN);
-    let pos = pos2(r.left() + 7., r.center().y + (1. - t) * 5.);
-    centered_label(
-        ui,
-        pos,
-        label,
-        FontId::proportional(13.5),
-        theme::fg2().gamma_multiply(t),
-        r.width() - 12.,
-    );
-    resp
-}
 /// "1,204".
 fn group_digits(n: u64) -> String {
     let digits = n.to_string();
@@ -658,7 +649,6 @@ struct App {
     /// Start a voice call as soon as the current session is connected.
     want_call: bool,
     settings_tab: account::SettingsTab,
-    side_panel: rail::SidePanel,
     /// A browser sign-in is in progress (shown on the sign-in screen).
     signing_in: bool,
     /// Focus the title bar search box on the next frame.
@@ -676,6 +666,7 @@ struct App {
     prefs_path: PathBuf,
     prefs: Prefs,
     prefs_read_only: bool,
+    prefs_writer: store::PrefsWriter,
     sessions: Vec<Session>,
     history_read_only: bool,
     selected: Option<Selection>,
@@ -742,6 +733,9 @@ impl App {
         self.art.still = true;
         let painted = self.art.background(ui, area);
         self.art.still = false;
+        if theme::glass().is_some() {
+            return;
+        }
         let bg = theme::bg();
         let alpha = if theme::is_light() { 216 } else { 205 };
         ui.painter().rect_filled(
@@ -828,15 +822,20 @@ impl App {
         self.speaker.stop();
     }
 
+    /// Written on a worker, so a click never waits for the disk.
     pub fn save_prefs(&mut self) {
-        if let Err(e) = store::save_prefs(&self.prefs_path, &self.prefs, self.prefs_read_only) {
-            self.notice = format!("Could not save preferences: {e}");
+        if self.prefs_read_only {
+            self.notice = store::PREFS_READ_ONLY_NOTICE.into();
+        } else {
+            self.prefs_writer.save(self.prefs.clone());
         }
     }
 
-    pub fn mode_for(&self, aicore: bool) -> String {
-        if aicore {
+    pub fn mode_for(&self, target: SendTarget) -> String {
+        if target == SendTarget::Aicore {
             self.prefs.aicore.effective_mode().id().to_string()
+        } else if target == SendTarget::Cloud {
+            self.prefs.cloud.mode.clone()
         } else if !self.prefs.mode.is_empty() {
             self.prefs.mode.clone()
         } else if !self.hub.config.mode.current.is_empty() {
@@ -846,9 +845,11 @@ impl App {
         }
     }
 
-    pub fn model_for(&self, aicore: bool) -> String {
-        if aicore {
+    pub fn model_for(&self, target: SendTarget) -> String {
+        if target == SendTarget::Aicore {
             self.prefs.aicore.effective_model()
+        } else if target == SendTarget::Cloud {
+            self.prefs.cloud.model.clone()
         } else if !self.prefs.model.is_empty() {
             self.prefs.model.clone()
         } else {
@@ -1085,7 +1086,7 @@ impl App {
             ui.label(RichText::new("Progress").font(semi(14.)).color(theme::fg()));
             if self.chat.waiting {
                 ui.add_space(6.);
-                art::devin_thinking_spinner(ui, 13., theme::primary());
+                art::devin_loader(ui, 14., theme::primary());
             }
         });
         panel.add_space(6.);
@@ -1498,7 +1499,7 @@ impl App {
                 self.open_editor_mode(ide::IdeEngine::BuiltIn);
             }
             if ui.button("Bots sidebar").clicked() {
-                self.show_panel(rail::SidePanel::Bots);
+                self.open_bots_page();
             }
             if ui.button("MCP servers and tools").clicked() {
                 self.open_tools(tools_view::ToolsTab::Mcp);
@@ -1534,7 +1535,7 @@ impl App {
         }
     }
 
-    fn title_bar(&mut self, ui: &mut Ui, screen: Rect, signed_in: bool, agents_chrome_w: f32) {
+    fn title_bar(&mut self, ui: &mut Ui, screen: Rect, signed_in: bool, sidebar_w: f32) {
         let bar = rect(screen.min, screen.width(), TOP_BAR);
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -1556,6 +1557,9 @@ impl App {
         let y = bar.center().y;
         let p = ui.painter().clone();
         let in_ide = self.view == View::Editor;
+        if signed_in {
+            p.rect_filled(bar, 0, theme::chrome());
+        }
         p.line_segment(
             [bar.left_bottom(), bar.right_bottom()],
             Stroke::new(1., theme::border()),
@@ -1608,36 +1612,14 @@ impl App {
             p.rect_filled(rect(bar.min, bar.width() - caption_w, bar.height()), 0, theme::bg());
             return;
         }
-        if self.desktop_shell() {
-            self.desktop_title(ui, bar, caption_w);
-            return;
-        }
-        if self.agents_window(screen.width()) {
-            self.agents_title(ui, bar, caption_w, agents_chrome_w);
+        if !in_ide {
+            self.shared_title(ui, bar, caption_w, sidebar_w);
             return;
         }
 
         let start = bar.left() + if mac { 77. } else { 10. };
-        let nav_x = if in_ide {
-            self.editor_switcher(ui, pos2(start, y - 12.));
-            start + 118.
-        } else {
-            let panel_r = rect(pos2(start, y - 14.), 30., 28.);
-            let panel = hit(ui, panel_r, "tb_panel").on_hover_text("Toggle sidebar");
-            if panel.clicked() {
-                self.toggle_sidebar();
-            }
-            art::icon_resp(
-                ui,
-                panel_r.center(),
-                snapicon::Icon::PanelLeft,
-                13.5,
-                theme::fg2(),
-                &panel,
-            );
-            self.agents_switcher(ui, rect(pos2(panel_r.right(), y - 13.), 71., 26.));
-            panel_r.right() + 75.
-        };
+        self.editor_switcher(ui, pos2(start, y - 12.));
+        let nav_x = start + 118.;
 
         // Back / forward through visited views.
         let nav = rect(pos2(nav_x, y - 14.), 52., 28.);
@@ -1675,145 +1657,7 @@ impl App {
             &more,
         );
         self.app_menu(&more);
-        if in_ide {
-            self.ide_title_bar_extras(ui, bar, more_r.right() + 6., bar.right() - caption_w - 6.);
-        } else {
-            let search_min_left = more_r.right() + 12.;
-            let search_max_right = bar.right() - caption_w - 112.;
-            let avail_search = (search_max_right - search_min_left).max(0.);
-            if avail_search >= 96. {
-                let search_w = (screen.width() - 580.).clamp(140., 580.).min(avail_search);
-                let search_cx = bar.center().x
-                    .min(search_max_right - search_w * 0.5)
-                    .max(search_min_left + search_w * 0.5);
-                let search = Rect::from_center_size(pos2(search_cx, y), vec2(search_w, 28.));
-                let search_resp = search_with_trailing_space(
-                    ui,
-                    search,
-                    &mut self.search,
-                    "Search sessions",
-                    34.,
-                );
-                if std::mem::take(&mut self.focus_search) {
-                    search_resp.request_focus();
-                }
-                if search_resp.changed() {
-                    self.sidebar = true;
-                    self.side_panel = rail::SidePanel::Sessions;
-                    if self.view != View::Sessions {
-                        self.goto_view(View::Sessions);
-                    }
-                }
-                let refresh_r =
-                    Rect::from_center_size(pos2(search.right() - 16., y), vec2(24., 22.));
-                let refresh = hit(ui, refresh_r, "tb_refresh")
-                    .on_hover_text("Refresh sessions, usage and pull requests");
-                if refresh.clicked() {
-                    if self.hub.ready {
-                        self.hub.refresh_sessions();
-                    } else {
-                        self.hub.start(self.ctx.clone(), &self.folder);
-                    }
-                    self.cloud.refresh(self.ctx.clone());
-                    self.git.refresh(self.ctx.clone(), &self.folder);
-                    self.refresh_github();
-                }
-                art::glyph_resp(
-                    ui,
-                    refresh_r.center(),
-                    '\u{e72c}',
-                    12.,
-                    theme::fg2(),
-                    &refresh,
-                );
-            }
-
-            // Share, new session, split editor.
-            let actions = rect(pos2(bar.right() - caption_w - 100., y - 14.), 92., 28.);
-            let share_r = Rect::from_center_size(pos2(actions.left() + 16., y), vec2(26., 24.));
-            let share = hit(ui, share_r, "tb_share").on_hover_text("Share session");
-            if share.clicked() {
-                self.share_session();
-            }
-            art::glyph_resp(ui, share_r.center(), '\u{e72d}', 12.5, theme::fg2(), &share);
-            let new_r = Rect::from_center_size(pos2(actions.left() + 46., y), vec2(26., 24.));
-            let new_btn = hit(ui, new_r, "tb_new").on_hover_text("New session");
-            if new_btn.clicked() {
-                self.open_new();
-                self.goto_view(View::Sessions);
-            }
-            art::glyph_resp(ui, new_r.center(), '\u{e710}', 12., theme::fg2(), &new_btn);
-            let split_r = Rect::from_center_size(pos2(actions.left() + 76., y), vec2(26., 24.));
-            let split_active = self.view == View::Split;
-            let split = hit(ui, split_r, "tb_split").on_hover_text(if split_active {
-                "Close split editor"
-            } else {
-                "Split editor"
-            });
-            if split_active {
-                p.rect_filled(split_r, 6, theme::primary().gamma_multiply(0.14));
-            }
-            if split.clicked() {
-                let next = if self.view == View::Split {
-                    View::Sessions
-                } else {
-                    View::Split
-                };
-                self.goto_view(next);
-            }
-            art::icon_resp(
-                ui,
-                split_r.center(),
-                snapicon::Icon::PanelLeft,
-                14.,
-                if split_active {
-                    theme::primary()
-                } else {
-                    theme::fg2()
-                },
-                &split,
-            );
-        }
-    }
-
-    fn navigation(&mut self, ui: &mut Ui, r: Rect) {
-        if !self.desktop_shell() {
-            self.unified_sidebar(ui, r, 1.);
-            return;
-        }
-        ui.painter().rect_filled(r, 0, theme::bg());
-        ui.painter().vline(
-            r.right(),
-            r.y_range(),
-            Stroke::new(1., theme::border_subtle()),
-        );
-        let top = self.sessions_header(ui, r);
-        let row = rect(pos2(r.left() + 8., top), r.width() - 16., 32.);
-        let new = hit(ui, row, "sidebar_new");
-        selection_fill(ui, row, &new, false);
-        art::icon_resp(
-            ui,
-            row.left_center() + vec2(17., 0.),
-            snapicon::Icon::Plus,
-            14.,
-            theme::fg2(),
-            &new,
-        );
-        ui.painter().text(
-            row.left_center() + vec2(33., 0.),
-            Align2::LEFT_CENTER,
-            "New session",
-            FontId::proportional(13.),
-            theme::fg(),
-        );
-        if new.clicked() {
-            self.open_new();
-            self.goto_view(View::Sessions);
-        }
-        self.session_list_ui(
-            ui,
-            Rect::from_min_max(pos2(r.left(), row.bottom() + 4.), r.max - vec2(0., 6.)),
-        );
+        self.ide_title_bar_extras(ui, bar, more_r.right() + 6., bar.right() - caption_w - 6.);
     }
 
     fn session_list_ui(&mut self, ui: &mut Ui, r: Rect) {
@@ -1822,9 +1666,6 @@ impl App {
         list.spacing_mut().scroll.bar_outer_margin = 1.;
         let mut open = None;
         scroll_column(&mut list, ScrollArea::vertical(), r.width() - 16., |ui| {
-            if self.native.project_scroll != 0. {
-                ui.scroll_with_delta(vec2(0., std::mem::take(&mut self.native.project_scroll)));
-            }
             self.tab_list(ui);
             ui.spacing_mut().item_spacing.y = 1.;
             if entries.is_empty() && self.background.is_empty() {
@@ -1983,7 +1824,7 @@ impl App {
             }
         }
         let screen = ui.max_rect();
-        ui.painter().rect_filled(screen, 0, theme::chrome());
+        ui.painter().rect_filled(screen, 0, theme::base());
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
         self.art.animated = self.prefs.desktop.animated_bg;
         let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
@@ -1995,28 +1836,16 @@ impl App {
             self.desktop_shortcuts(&ctx);
         }
         let ease = emath::easing::cubic_out;
-        let agents = signed_in && self.agents_window(screen.width());
-        let desktop = signed_in && self.desktop_shell();
-        let has_side_panel = supports_side_panel(self.view, agents);
-        let side_open = if desktop && self.view == View::Browser {
-            self.desktop.browser_sidebar && !self.needs_sidebar_overlay()
-        } else if desktop {
-            self.sidebar && agents && !self.needs_sidebar_overlay()
-        } else {
-            signed_in && self.sidebar && has_side_panel
-        };
+        // Only the editor hides the sidebar. Everywhere else it stays as the user left it.
+        let has_sidebar = signed_in && self.view != View::Editor;
         let side_t = ctx.animate_bool_with_time_and_easing(
             Id::unique("sidebar_open"),
-            side_open,
+            self.sidebar && !self.narrow_window(),
             motion::OPEN,
             ease,
         );
-        let replace_rail = signed_in
-            && !desktop
-            && has_side_panel
-            && self.side_panel == rail::SidePanel::Sessions;
-        let agents_chrome_w = sidebar_chrome_width(replace_rail, side_t);
-        self.title_bar(ui, screen, signed_in, agents_chrome_w);
+        let sidebar_w = if has_sidebar { sidebar_width(side_t) } else { 0. };
+        self.title_bar(ui, screen, signed_in, sidebar_w);
 
         let mut area = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
 
@@ -2041,34 +1870,12 @@ impl App {
             self.terminal_drawer(&mut drawer, term_rect);
         }
 
-        if desktop {
-            ui.painter().rect_filled(area, 0, theme::window_bar());
-            area.max -= vec2(6., 6.);
-        }
-        // Smoothly morph the single sidebar between 52 px (icon-only) and 300 px (icons + labels + sessions).
-        if replace_rail {
-            let side_rect = rect(area.min, agents_chrome_w, area.height());
-            let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(side_rect));
-            side.set_clip_rect(side_rect);
-            self.unified_sidebar(&mut side, side_rect, side_t);
-            area.min.x += agents_chrome_w;
-        } else {
-            if signed_in && self.view != View::Editor {
-                self.rail(ui, rect(area.min, rail::RAIL_W, area.height()));
-                area.min.x += rail::RAIL_W;
-            }
-            if side_t > 0. {
-                let shown = SIDEBAR_W * side_t;
-                let full = rect(
-                    pos2(area.min.x + shown - SIDEBAR_W, area.min.y),
-                    SIDEBAR_W,
-                    area.height(),
-                );
-                let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(full));
-                side.set_clip_rect(rect(area.min, shown, area.height()));
-                self.side_panel_ui(&mut side, full);
-                area.min.x += shown;
-            }
+        if has_sidebar {
+            let r = rect(area.min, sidebar_w, area.height());
+            let mut side = ui.new_child(UiBuilder::new().id_salt("sidebar").max_rect(r));
+            side.set_clip_rect(r);
+            self.unified_sidebar(&mut side, r, side_t);
+            area.min.x += sidebar_w;
         }
 
         // Each new screen fades in while rising into place.
@@ -2079,13 +1886,8 @@ impl App {
             self.screen_since = now;
         }
         let screen_t = motion::progress(&ctx, now - self.screen_since, 0.32);
-        if agents && !desktop {
-            ui.painter().vline(area.left(), area.y_range(), Stroke::new(1., theme::border()));
-            area = area.shrink2(vec2(1., 0.));
-            area.min.y += 1.;
-        }
-        if desktop {
-            ui.painter().rect_filled(area, 10, theme::bg());
+        if signed_in {
+            ui.painter().rect_filled(area, 0, theme::bg());
         }
         let clip = area;
         let area = area.translate(vec2(0., (1. - screen_t) * 14.));
@@ -2109,7 +1911,7 @@ impl App {
                     let mut page = area;
                     if self.desktop.browser.split && self.chatting {
                         page.min.x =
-                            self.split_divider(ui, area, desktop && area.width() >= 760.) + 1.;
+                            self.split_divider(ui, area, area.width() >= 760.) + 1.;
                         self.conversation(
                             ui,
                             Rect::from_min_max(area.min, pos2(page.left() - 1., area.bottom())),
@@ -2129,7 +1931,7 @@ impl App {
                     }
                 }
                 View::Split => {
-                    let mid = self.split_divider(ui, area, agents);
+                    let mid = self.split_divider(ui, area, self.chatting);
                     let left_r = Rect::from_min_max(area.min, pos2(mid, area.max.y));
                     let right_r = Rect::from_min_max(pos2(mid + 1., area.min.y), area.max);
                     if self.chatting {
@@ -2364,6 +2166,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         )));
     }
     ctx.set_zoom_factor(prefs.desktop.zoom);
+    let prefs_writer = store::PrefsWriter::new(prefs_path.clone());
     let folder = env::current_dir().unwrap_or_else(|_| dir.clone());
 
     let mut cloud = cloud::CloudState::default();
@@ -2397,7 +2200,6 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         call: None,
         want_call: false,
         settings_tab: Default::default(),
-        side_panel: Default::default(),
         signing_in: false,
         focus_search: false,
         screen_key: Id::NULL,
@@ -2414,6 +2216,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         sessions: history.sessions,
         history_read_only: history.read_only,
         prefs_read_only,
+        prefs_writer,
         selected: None,
         draft: String::new(),
         attachments: Vec::new(),
@@ -2531,36 +2334,16 @@ fn search_icon_focuses_input_and_typing_preserves_alignment() {
     }
 }
 
-fn supports_side_panel(view: View, agents: bool) -> bool {
-    agents || matches!(view, View::Tools | View::Settings | View::Browser)
-}
-
-fn sidebar_chrome_width(replace_rail: bool, side_t: f32) -> f32 {
-    let t = side_t.clamp(0., 1.);
-    if replace_rail {
-        rail::RAIL_W + (SIDEBAR_W - rail::RAIL_W) * t
-    } else {
-        rail::RAIL_W + SIDEBAR_W * t
-    }
+fn sidebar_width(side_t: f32) -> f32 {
+    rail::RAIL_W + (SIDEBAR_W - rail::RAIL_W) * side_t.clamp(0., 1.)
 }
 
 #[test]
-fn agents_sidebar_width_interpolates_smoothly_without_overshoot() {
-    assert_eq!(sidebar_chrome_width(true, 0.), rail::RAIL_W);
-    assert_eq!(sidebar_chrome_width(true, 1.), SIDEBAR_W);
-    let mid = sidebar_chrome_width(true, 0.5);
+fn sidebar_width_interpolates_without_overshoot() {
+    assert_eq!(sidebar_width(0.), rail::RAIL_W);
+    assert_eq!(sidebar_width(1.), SIDEBAR_W);
+    assert_eq!(sidebar_width(1.4), SIDEBAR_W);
+    let mid = sidebar_width(0.5);
     assert!(mid > rail::RAIL_W && mid < SIDEBAR_W);
-    assert_eq!(sidebar_chrome_width(false, 0.), rail::RAIL_W);
-    assert_eq!(sidebar_chrome_width(false, 1.), rail::RAIL_W + SIDEBAR_W);
 }
 
-#[test]
-fn settings_tools_and_browser_support_the_side_panel() {
-    assert!(supports_side_panel(View::Settings, false));
-    assert!(supports_side_panel(View::Tools, false));
-    assert!(supports_side_panel(View::Browser, false));
-    assert!(supports_side_panel(View::Sessions, true));
-    assert!(!supports_side_panel(View::Editor, false));
-    assert!(!supports_side_panel(View::Split, false));
-    assert!(!supports_side_panel(View::Bots, false));
-}

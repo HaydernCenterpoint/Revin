@@ -7,6 +7,8 @@ use std::{
 
 const FRAME: Duration = Duration::from_millis(50);
 pub const GLASS: [usize; 2] = [240, 160];
+/// Soft lights behind Liquid Glass. The window scales them up.
+pub const LIGHTS: [usize; 2] = [96, 60];
 
 /// Stable per-pixel noise in 0..1 so the dither pattern does not shimmer between frames.
 pub fn hash(x: u32, y: u32, salt: u32) -> f32 {
@@ -89,6 +91,40 @@ impl Column {
         let d = if d < -0.05 { -0.05 + (d + 0.05) * self.haze } else { d };
         profile.at(d).map(|v| (v * self.light).min(255.))
     }
+}
+
+/// Three slow colored lights as a translucent image.
+pub fn lights(t: f32) -> ColorImage {
+    const SOURCES: [([f32; 3], f32, f32, f32); 4] = [
+        ([84., 150., 255.], 0.31, 0.0, 0.30),
+        ([176., 112., 255.], 0.23, 2.1, 0.27),
+        ([64., 214., 220.], 0.27, 4.2, 0.24),
+        ([255., 140., 190.], 0.19, 5.3, 0.18),
+    ];
+    let [w, h] = LIGHTS;
+    let sources = SOURCES.map(|(color, speed, phase, size)| {
+        let a = t * speed + phase;
+        let center = [0.5 + 0.42 * a.cos(), 0.5 + 0.40 * (a * 1.3 + phase).sin()];
+        (color, center, size * (1. + 0.12 * (a * 2.1).sin()))
+    });
+    let pixels = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            let mut sum = [0.; 3];
+            let mut light = 0.;
+            for (color, [cx, cy], size) in sources {
+                let d = ((x - cx) * 1.5).powi(2) + (y - cy).powi(2);
+                let glow = (-d / (size * size)).exp();
+                light += glow;
+                for c in 0..3 {
+                    sum[c] += color[c] * glow;
+                }
+            }
+            let [r, g, b] = sum.map(|v| (v / light.max(1e-4)).min(255.) as u8);
+            Color32::from_rgba_unmultiplied(r, g, b, (light.min(1.) * 92.) as u8)
+        })
+        .collect();
+    ColorImage::new(LIGHTS, pixels)
 }
 
 struct Grain {
@@ -194,6 +230,17 @@ impl Worker {
             let mut renderer: Option<Renderer> = None;
             let mut next = Instant::now();
             while let Ok((size, t)) = jobs.recv() {
+                if size == LIGHTS {
+                    let image = lights(t);
+                    let frame = Frame { size, glass: image.clone(), grain: image };
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                    next = Instant::now() + FRAME;
+                    if done.send(frame).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                    continue;
+                }
                 if renderer.as_ref().is_none_or(|r| r.size != size) {
                     renderer = Some(Renderer::new(size));
                 }

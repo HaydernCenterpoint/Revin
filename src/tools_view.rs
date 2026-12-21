@@ -272,8 +272,8 @@ impl App {
     }
 
     fn customize_screen(&mut self, ui: &mut Ui, area: Rect) {
-        let compact = area.width() < 700. || self.prefs.desktop.compact_tools;
-        let side = rect(area.min, if compact { 52. } else { 300. }, area.height());
+        let compact = area.width() < 700.;
+        let side = rect(area.min, if compact { 52. } else { 240. }, area.height());
         let p = ui.painter().clone();
         p.vline(
             side.right(),

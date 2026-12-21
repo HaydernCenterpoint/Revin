@@ -42,7 +42,7 @@ fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
     let (center, main_w, accent_off, accent_w, pulse) = match id {
         ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::FlexokiLight
-        | ThemeId::TokyoNight | ThemeId::Tide => {
+        | ThemeId::TokyoNight | ThemeId::Tide | ThemeId::Transparent | ThemeId::LiquidGlass => {
             // Rolling Cognition ocean tide swell.
             let c = 0.54 - 0.17 * (nx * 3.55 - 0.15 - t * 0.44).sin()
                 + 0.13 * (nx - 0.45)
@@ -257,9 +257,18 @@ impl Horizon {
         let painted = Rect::from_x_y_ranges(area.x_range(), area.y_range().union(ui.clip_rect().y_range()))
             .intersect(canvas);
         let horizon = theme::classic_horizon();
+        if theme::glass() == Some(theme::Glass::Liquid) {
+            self.lights(ui, painted);
+            return painted;
+        }
         if !horizon && matches!(
             id,
-            ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::FlexokiLight | ThemeId::TokyoNight
+            ThemeId::DesktopLight
+                | ThemeId::DesktopDark
+                | ThemeId::FlexokiLight
+                | ThemeId::TokyoNight
+                | ThemeId::Transparent
+                | ThemeId::LiquidGlass
         ) {
             ui.painter().rect_filled(painted, 0, theme::bg());
             return painted;
@@ -345,6 +354,31 @@ impl Horizon {
         painted
     }
 
+    /// Drifting colored light behind Liquid Glass.
+    fn lights(&mut self, ui: &Ui, painted: Rect) {
+        let id = theme::current_id();
+        let size = horizon::LIGHTS;
+        if self.grain.as_ref().is_none_or(|(_, current, tid, _)| *current != size || *tid != id) {
+            let image = horizon::lights(self.animation_time);
+            let texture = ui.ctx().load_texture("lights", image, TextureOptions::LINEAR);
+            self.grain = Some((texture, size, id, false));
+        }
+        if self.animated && !self.still && ui.input(|i| i.focused) {
+            self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
+            let worker = self.worker.get_or_insert_with(|| horizon::Worker::new(ui.ctx()));
+            if let Some(frame) = worker.take()
+                && frame.size == size
+                && let Some((texture, ..)) = &mut self.grain
+            {
+                texture.set(frame.grain, TextureOptions::LINEAR);
+            }
+            worker.request(size, self.animation_time);
+        }
+        if let Some((texture, ..)) = &self.grain {
+            ui.painter().image(texture.id(), painted, self.uv(painted), Color32::WHITE);
+        }
+    }
+
     /// Texture coordinates of `r` on the canvas, so every screen pixel always shows the same spot.
     fn uv(&self, r: Rect) -> Rect {
         let canvas = self.canvas;
@@ -355,6 +389,23 @@ impl Horizon {
     /// Frosted glass card: a blurred copy of the band behind it plus a hairline border.
     pub fn panel(&self, ui: &Ui, r: Rect, radius: u8) {
         let p = theme::current();
+        if let Some(glass) = theme::glass() {
+            if glass == theme::Glass::Liquid
+                && let Some((texture, ..)) = &self.grain
+            {
+                // A lens: the card shows the light behind it, magnified and shifted to its center.
+                let lens = Rect::from_center_size(
+                    r.center() + (self.canvas.center() - r.center()) * 0.12,
+                    r.size() * 0.62,
+                );
+                ui.painter().add(
+                    epaint::RectShape::filled(r, radius, Color32::WHITE)
+                        .with_texture(texture.id(), self.uv(lens)),
+                );
+            }
+            glass_plate(ui.painter(), r, radius);
+            return;
+        }
         if theme::classic_horizon() {
             let shape = epaint::RectShape::filled(r, radius, Color32::WHITE)
                 .with_texture(self.glass.id(), self.uv(r));
@@ -371,6 +422,81 @@ impl Horizon {
             StrokeKind::Inside,
         );
     }
+}
+
+/// A pane of glass: a clear body, a sheen from above, a bright upper rim, and a glint on the rim
+/// that follows the pointer.
+pub fn glass_plate(p: &Painter, r: Rect, radius: u8) {
+    p.rect_filled(r, radius, theme::surface());
+    if theme::glass() != Some(theme::Glass::Liquid) {
+        p.rect_stroke(r, radius, Stroke::new(1., Color32::from_white_alpha(30)), StrokeKind::Inside);
+        return;
+    }
+    let inset = radius as f32 * 0.55;
+    let sheen = Rect::from_min_max(
+        pos2(r.left() + inset, r.top() + 1.),
+        pos2(r.right() - inset, r.top() + (r.height() * 0.5).min(64.)),
+    );
+    vertical_gradient(p, sheen, Color32::from_white_alpha(24), Color32::TRANSPARENT);
+    let rim = |clip: Rect, width: f32, alpha: u8| {
+        p.with_clip_rect(clip).rect_stroke(
+            r,
+            radius,
+            Stroke::new(width, Color32::from_white_alpha(alpha)),
+            StrokeKind::Inside,
+        );
+    };
+    rim(r, 1., 34);
+    let upper = |share: f32| Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * share));
+    rim(upper(0.55), 1., 26);
+    rim(upper(0.22), 1., 54);
+    if let Some(pointer) = p.pointer_hover_pos()
+        && r.expand(90.).contains(pointer)
+    {
+        for (reach, alpha) in [(240., 34), (150., 46), (80., 60)] {
+            rim(Rect::from_center_size(pointer, Vec2::splat(reach)), 1.5, alpha);
+        }
+    }
+}
+
+/// Two-stop gradient from the top of `r` to its bottom.
+pub fn vertical_gradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = epaint::Mesh::default();
+    mesh.colored_vertex(r.left_top(), top);
+    mesh.colored_vertex(r.right_top(), top);
+    mesh.colored_vertex(r.right_bottom(), bottom);
+    mesh.colored_vertex(r.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(mesh);
+}
+
+/// The moving part of a switch.
+pub fn raised(p: &Painter, r: Rect, radius: u8) {
+    if theme::glass().is_some() {
+        p.rect_filled(r, radius, Color32::from_white_alpha(34));
+        glass_plate(p, r, radius);
+        return;
+    }
+    p.rect_filled(r.translate(vec2(0., 1.)), radius, Color32::from_black_alpha(if theme::is_light() { 18 } else { 60 }));
+    p.rect_filled(r, radius, if theme::is_light() { theme::surface() } else { Color32::from_gray(58) });
+    p.rect_stroke(r, radius, Stroke::new(1., theme::border()), StrokeKind::Inside);
+}
+
+/// The outer shell that holds the composer and its tray.
+pub fn shell(p: &Painter, r: Rect, radius: u8) {
+    if theme::glass().is_some() {
+        glass_plate(p, r, radius);
+        return;
+    }
+    let c = theme::surface_alt();
+    let fill = if theme::is_light() {
+        c
+    } else {
+        theme::solid_bg().lerp_to_gamma(theme::surface(), 0.55)
+    };
+    p.rect_filled(r, radius, fill.gamma_multiply(0.96));
+    p.rect_stroke(r, radius, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
 }
 
 pub fn glyph(p: &Painter, center: Pos2, ch: char, size: f32, color: Color32) {
@@ -525,33 +651,46 @@ pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
     devin_logo_sized(p, c, 17.5, color);
 }
 
-/// Animated three-lobe Devin spinner matching the desktop splash cycle (1.0167s snap-spin).
-pub fn devin_thinking_spinner(ui: &mut Ui, size: f32, color: Color32) {
-    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let t = (ui.input(|i| i.time) as f32 / 1.0167).fract();
-    // Smooth steep ease-in-out approximating cubic-bezier(0.9, 0, 0.1, 1).
-    let s = if t < 0.5 {
-        0.5 * (2. * t).powi(5)
-    } else {
-        1. - 0.5 * (2. * (1. - t)).powi(5)
-    };
-    let angle = (60. + 60. * s).to_radians();
+/// The Devin mark as a loader. It turns by one lobe per beat with a soft start and stop, breathes
+/// slightly, and a light travels from lobe to lobe.
+pub fn devin_loader_at(p: &Painter, c: Pos2, size: f32, color: Color32, time: f64) {
+    const BEAT: f64 = 1.35;
+    const LOBES: [[f32; 2]; 3] = [[-0.233, -0.269], [0.228, 0.], [-0.233, 0.269]];
+    let beats = time / BEAT;
+    let x = beats.fract() as f32;
+    // Quintic smoothstep: speed and acceleration are zero at both ends, so beats join smoothly.
+    let eased = x * x * x * (x * (x * 6. - 15.) + 10.);
+    let angle = ((beats.floor() % 3.) as f32 + eased) * std::f32::consts::TAU / 3.;
+    let scale = size * (1. - 0.09 * (x * std::f32::consts::PI).sin().powi(2));
     let (sin, cos) = angle.sin_cos();
-    let c = r.center();
-    let outline = DEVIN_LOGO_VERTS
-        .iter()
-        .map(|&[x, y]| {
-            let rx = x * cos - y * sin;
-            let ry = x * sin + y * cos;
-            c + vec2(rx * size, ry * size)
-        })
-        .collect();
-    ui.painter().add(Shape::Path(epaint::PathShape {
-        points: outline,
-        closed: true,
-        fill: color,
-        stroke: epaint::PathStroke::NONE,
-    }));
+    let place = |[x, y]: [f32; 2]| c + vec2(x * cos - y * sin, x * sin + y * cos) * scale;
+    let shape = |points: Vec<Pos2>, fill: Color32| {
+        p.add(Shape::Path(epaint::PathShape {
+            points,
+            closed: true,
+            fill,
+            stroke: epaint::PathStroke::NONE,
+        }));
+    };
+    shape(
+        DEVIN_LOGO_VERTS.iter().map(|&v| place(v)).collect(),
+        color.gamma_multiply(0.42),
+    );
+    for (i, [cx, cy]) in LOBES.into_iter().enumerate() {
+        let phase = (time / BEAT - i as f64 / 3.) as f32 * std::f32::consts::TAU;
+        let glow = (0.5 + 0.5 * phase.cos()).powi(2);
+        let lobe = DEVIN_LOGO_VERTS
+            .iter()
+            .filter(|[x, y]| (x - cx).hypot(y - cy) < 0.262)
+            .map(|&v| place(v))
+            .collect();
+        shape(lobe, color.gamma_multiply(glow * 0.9));
+    }
+}
+
+pub fn devin_loader(ui: &mut Ui, size: f32, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    devin_loader_at(ui.painter(), r.center(), size, color, ui.input(|i| i.time));
     ui.ctx().request_repaint();
 }
 

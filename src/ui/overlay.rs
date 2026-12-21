@@ -94,6 +94,8 @@ pub mod scroll_area {
 }
 #[derive(Default, Clone, Copy)]
 struct ScrollState {
+    /// Distance the wheel still has to travel.
+    glide: Vec2,
     offset: Vec2,
     max: Vec2,
 }
@@ -197,6 +199,7 @@ impl ScrollArea {
         view.max.y = view.top() + view.height().min(self.max_h).max(self.min_h);
         let mut state = ui.data(|d| d.get_temp::<ScrollState>(id).unwrap_or_default());
         if let Some(y) = self.offset {
+            state.glide.y = 0.;
             state.offset.y = y;
         }
         let stick = self.bottom && (state.max.y - state.offset.y).abs() < 2.;
@@ -254,11 +257,29 @@ impl ScrollArea {
                     };
                     let delta = input.scroll[src];
                     let old = state.offset[axis];
-                    state.offset[axis] = (old - delta).clamp(0., max);
-                    if old != state.offset[axis] {
+                    let goal = (old + state.glide[axis] - delta).clamp(0., max);
+                    if goal != (old + state.glide[axis]).clamp(0., max) {
                         input.scroll[src] = 0.;
+                        // A wheel notch glides. Touchpad deltas are already smooth.
+                        if delta.abs() >= 24. {
+                            state.glide[axis] = goal - old;
+                        } else {
+                            state.glide[axis] = 0.;
+                            state.offset[axis] = goal;
+                        }
                     }
                 });
+            }
+            if state.glide[axis] != 0. {
+                let dt = ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                let step = if state.glide[axis].abs() < 0.5 {
+                    state.glide[axis]
+                } else {
+                    state.glide[axis] * (1. - (-dt * 20.).exp())
+                };
+                state.offset[axis] += step;
+                state.glide[axis] -= step;
+                ui.ctx().request_repaint();
             }
             if let Some((target, align)) = reveal {
                 let delta = if let Some(a) = align {
@@ -283,6 +304,7 @@ impl ScrollArea {
                 bar.max[axis] = bar.min[axis] + len;
                 let resp = ui.interact(bar.expand(2.), id.with(axis), Sense::drag());
                 if resp.dragged() {
+                    state.glide = Vec2::ZERO;
                     state.offset[axis] += resp.drag_delta()[axis] * max / travel;
                 }
                 let opacity = if resp.dragged() || resp.hovered() {
@@ -316,10 +338,8 @@ pub enum RectAlign {
     RightStart,
 }
 impl RectAlign {
-    pub const BOTTOM_START: Self = Self::BottomStart;
     pub const BOTTOM_END: Self = Self::BottomEnd;
     pub const TOP_END: Self = Self::TopEnd;
-    pub const RIGHT_START: Self = Self::RightStart;
 }
 pub enum PopupCloseBehavior {
     CloseOnClick,

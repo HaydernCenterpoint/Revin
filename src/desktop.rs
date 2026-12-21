@@ -98,8 +98,6 @@ pub struct Preferences {
     pub horizon_bg: bool,
     pub horizon: Option<bool>,
     pub icon_color: Option<[u8; 3]>,
-    pub compact_settings: bool,
-    pub compact_tools: bool,
     pub shifted_shortcuts: std::collections::BTreeSet<String>,
     pub activity_source: ActivitySource,
     pub github_activity_user: String,
@@ -129,8 +127,6 @@ impl Default for Preferences {
             horizon_bg: false,
             horizon: None,
             icon_color: None,
-            compact_settings: false,
-            compact_tools: false,
             shifted_shortcuts: Default::default(),
             activity_source: ActivitySource::Devin,
             github_activity_user: String::new(),
@@ -161,7 +157,6 @@ impl Preferences {
 pub struct Desktop {
     pub workspaces: workspaces::Workspaces,
     pub browser: browser::Browser,
-    pub browser_sidebar: bool,
     pub sidebar_overlay: bool,
     pub automations: automations::Automations,
     pub palette: bool,
@@ -178,6 +173,8 @@ pub struct Desktop {
     editor_settings: bool,
     modified_shortcuts: bool,
     pub cloud_platform: agent::CloudPlatform,
+    /// Which local agent to return to after a visit to Cloud.
+    pub local_target: Option<model_picker::SendTarget>,
     server: Server,
     pub bot: bots::LocalBot,
     pub archived: bool,
@@ -229,7 +226,6 @@ enum Action {
     Sidebar,
     Folder,
     Workspaces,
-    Panel(rail::SidePanel),
     Inbox,
     Session(usize),
     SessionLayout { list: bool },
@@ -289,9 +285,6 @@ fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>
         Action::Workspaces => (snapicon::Icon::GitBranch, "Remote", None),
         Action::Sidebar => (snapicon::Icon::PanelLeft, "Ctrl+B", None),
         Action::Terminal => (snapicon::Icon::Terminal, "Ctrl+J", None),
-        Action::Panel(rail::SidePanel::Bots) => (snapicon::Icon::Bot, "Panel", None),
-        Action::Panel(rail::SidePanel::Review) => (snapicon::Icon::GitPr, "Panel", None),
-        Action::Panel(_) => (snapicon::Icon::Home, "Panel", None),
         Action::Inbox => (snapicon::Icon::Inbox, "Inbox", None),
         Action::Settings(SettingsTab::Desktop) => (snapicon::Icon::Settings, "Ctrl+,", None),
         Action::Settings(_) => (snapicon::Icon::Settings, "Settings", None),
@@ -1016,7 +1009,7 @@ impl App {
                 ui.spacing_mut().interact_size.y = 18.;
                 let (icon, _) = ui.allocate_exact_size(vec2(15., 16.), Sense::hover());
                 ui.painter().circle_filled(icon.center(), 7.5, theme::primary());
-                ui.painter().text(icon.center(), Align2::CENTER_CENTER, "i", semi(11.), theme::bg());
+                ui.painter().text(icon.center(), Align2::CENTER_CENTER, "i", semi(11.), theme::solid_bg());
                 ui.label(RichText::new("MCPs are now in Customize").font(semi(14.)));
             });
             ui.horizontal_wrapped(|ui| {
@@ -1026,7 +1019,7 @@ impl App {
                 ui.hyperlink_to("Learn more", "https://docs.devin.ai/cli/extensibility/plugins/overview");
             });
             ui.add_space(6.);
-            if ui.add(Button::new(RichText::new("Go to Customize").color(theme::bg())).fill(theme::fg())).clicked() {
+            if ui.add(Button::new(RichText::new("Go to Customize").color(theme::solid_bg())).fill(theme::fg())).clicked() {
                 self.open_tools(ToolsTab::Mcp);
             }
         });
@@ -1329,15 +1322,11 @@ impl App {
             }
         } else if pressed(Modifiers::COMMAND, Key::Quote) {
             let next = if self.cloud_mode {
-                model_picker::SendTarget::Local
+                self.desktop.local_target.unwrap_or(model_picker::SendTarget::Local)
             } else {
                 model_picker::SendTarget::Cloud
             };
             self.set_send_target(next);
-            self.notice = match next {
-                model_picker::SendTarget::Cloud => "Switched to Devin Cloud".into(),
-                _ => "Switched to Local".into(),
-            };
         } else if !typing
             && (pressed(Modifiers::SHIFT, Key::Questionmark)
                 || pressed(Modifiers::SHIFT, Key::Slash))
@@ -1417,14 +1406,14 @@ impl App {
         } else if self.desktop.palette {
             self.command_palette(ctx);
         } else if self.desktop.sidebar_overlay {
-            if !self.needs_sidebar_overlay() {
+            if !self.narrow_window() {
                 self.desktop.sidebar_overlay = false;
                 return;
             }
             let id = Id::unique("sidebar_overlay");
             let dialog = Modal::new(id)
-                .area(Modal::default_area(id).anchor(Align2::LEFT_TOP, vec2(rail::RAIL_W, 40.)))
-                .frame(Frame::NONE.fill(theme::bg()))
+                .area(Modal::default_area(id).anchor(Align2::LEFT_TOP, vec2(0., TOP_BAR)))
+                .frame(Frame::NONE.fill(theme::solid_bg()))
                 .show(ctx, |ui| {
                     let t = motion::appear(ui.ctx(), id.with("slide"), motion::OPEN);
                     ui.ctx().set_transform_layer(
@@ -1435,9 +1424,9 @@ impl App {
                         )),
                     );
                     ui.multiply_opacity(t);
-                    let size = vec2(SIDEBAR_W, ctx.content_rect().height() - 46.);
+                    let size = vec2(SIDEBAR_W, ctx.content_rect().height() - TOP_BAR);
                     let (panel, _) = ui.allocate_exact_size(size, Sense::hover());
-                    self.side_panel_ui(ui, panel);
+                    self.unified_sidebar(ui, panel, 1.);
                 });
             if dialog.should_close() || self.desktop.inbox {
                 self.desktop.sidebar_overlay = false;
@@ -1446,7 +1435,6 @@ impl App {
     }
 
     fn command_palette(&mut self, ctx: &Context) {
-        use rail::SidePanel;
         let entries = self.entries();
         let mut choices = vec![
             ("Start session with a prompt...", Action::New),
@@ -1484,7 +1472,7 @@ impl App {
                 "Codemaps · trace local code",
                 Action::Analysis(analysis::Profile::Codemap),
             ),
-            ("Review pull requests", Action::Panel(SidePanel::Review)),
+            ("Review pull requests", Action::View(View::Review)),
             ("Inbox", Action::Inbox),
             ("App Settings", Action::Settings(SettingsTab::Desktop)),
             (
@@ -1516,6 +1504,8 @@ impl App {
             ("Cloud bots and outcomes", Action::Hosted("/bots")),
             ("Theme: Desktop Light", Action::Theme(theme::ThemeId::DesktopLight)),
             ("Theme: Desktop Dark", Action::Theme(theme::ThemeId::DesktopDark)),
+            ("Theme: Transparent", Action::Theme(theme::ThemeId::Transparent)),
+            ("Theme: Liquid Glass", Action::Theme(theme::ThemeId::LiquidGlass)),
             ("Theme: Flexoki Light (GPUI Kit)", Action::Theme(theme::ThemeId::FlexokiLight)),
             ("Theme: Tokyo Night (GPUI Kit)", Action::Theme(theme::ThemeId::TokyoNight)),
             ("Theme: Tide (Cognition)", Action::Theme(theme::ThemeId::Tide)),
@@ -1866,7 +1856,6 @@ impl App {
             Some(Action::Tools(t)) => self.open_tools(t),
             Some(Action::Sidebar) => self.toggle_sidebar(),
             Some(Action::Terminal) => self.toggle_terminal(),
-            Some(Action::Panel(p)) => self.show_panel(p),
             Some(Action::Inbox) => self.desktop.inbox = true,
             Some(Action::Session(i)) => self.open_entry(entries[i].clone()),
             Some(Action::SessionLayout { list }) => self.open_session_layout(list),

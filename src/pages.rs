@@ -10,6 +10,7 @@ pub struct PagesState {
     pub review_url: String,
     pub review_selected: Option<String>,
     pub review_hide_pane: bool,
+    pub pull: pull_request::PullRequests,
     pub wiki_query: String,
     pub apps_query: String,
     pub apps_list_view: bool,
@@ -105,7 +106,7 @@ impl App {
             let active_mcps = self.hub.mcp_servers.iter().filter(|m| !m.disabled).count();
             let disabled_mcps = self.hub.mcp_servers.len().saturating_sub(active_mcps);
             let changed = self.git.info.changed.len();
-            let mode = self.mode_for(self.aicore_mode);
+            let mode = self.mode_for(self.send_target());
             let api_key_set = std::env::var_os("DEVIN_API_KEY").is_some_and(|v| !v.is_empty());
 
             let stats = [
@@ -251,6 +252,7 @@ impl App {
         if ref_btn.clicked() {
             self.github.refresh(self.ctx.clone(), vec![self.folder.clone()]);
             self.cloud.refresh(self.ctx.clone());
+            self.desktop.pages.pull.reload();
         }
         x = ref_r.left() - 8.;
         if hdr.width() > 640. {
@@ -259,7 +261,9 @@ impl App {
             let go = ui.place(go_r, Button::new("Open").wrap_mode(TextWrapMode::Extend).corner_radius(7)).clicked();
             input_box(ui, url_r, &mut self.desktop.pages.review_url, "Paste PR URL...");
             if go && !self.desktop.pages.review_url.trim().is_empty() {
-                cloud::open_url(self.desktop.pages.review_url.trim());
+                self.desktop.pages.review_hide_pane = false;
+                self.desktop.pages.review_selected =
+                    Some(std::mem::take(&mut self.desktop.pages.review_url).trim().to_owned());
             }
             x = url_r.left() - 8.;
         }
@@ -352,12 +356,18 @@ impl App {
         if split {
             ui.painter().line_segment([list_r.right_top(), list_r.right_bottom()], Stroke::new(1., theme::border_subtle()));
             let pane = Rect::from_min_max(pos2(list_r.right() + 1., body.top()), body.max);
-            let active_pr = filtered.iter().find(|pr| {
-                let key = if !pr.url.is_empty() { pr.url.as_str() } else { "" };
-                self.desktop.pages.review_selected.as_deref() == Some(key)
-            });
-            let mut pane_ui = child(ui, pane.shrink2(vec2(28., 28.)), "review_detail");
-            if let Some(pr) = active_pr {
+            let selected = self.desktop.pages.review_selected.clone().filter(|url| !url.is_empty());
+            if let Some(url) = &selected {
+                self.desktop.pages.pull.select(&self.ctx, url);
+            }
+            let listed = filtered.iter().find(|pr| selected.as_ref() == Some(&pr.url)).cloned();
+            // A pasted link shows its title once it has loaded.
+            let active_pr = listed.or_else(|| self.desktop.pages.pull.loaded().filter(|_| selected.is_some()));
+            let mut detail_ui = child(ui, pane, "review_detail");
+            let scroll = ScrollArea::vertical().id_salt(("review_scroll", &selected)).auto_shrink([false, false]);
+            scroll_column(&mut detail_ui, scroll, (pane.width() - 48.).min(860.), |pane_ui| {
+            pane_ui.add_space(24.);
+            if let Some(pr) = &active_pr {
                 let st_col = match pr.state.as_str() {
                     "MERGED" => theme::accent(),
                     "OPEN" => theme::green(),
@@ -391,14 +401,19 @@ impl App {
                         self.notice = "Copied pull request link".into();
                     }
                 });
+                pane_ui.add_space(14.);
+                self.desktop.pages.pull.show(pane_ui);
+            } else if selected.is_some() {
+                self.desktop.pages.pull.show(pane_ui);
             } else {
                 pane_ui.add_space((pane.height() * 0.25).max(20.));
                 pane_ui.vertical_centered(|ui| {
                     ui.label(RichText::new("No pull request selected").font(semi(15.)).color(theme::fg()));
                     ui.add_space(4.);
-                    ui.label(RichText::new("Select one from the list to inspect and open a review.").size(12.5).color(theme::sub()));
+                    ui.label(RichText::new("Select one from the list, or paste a link, to read its changes.").size(12.5).color(theme::sub()));
                 });
             }
+            });
         }
         if let Some(pr) = start_pr_review {
             let prompt = format!("Review pull request #{} ({}) in {}: {}", pr.number, pr.title, pr.repo, pr.url);

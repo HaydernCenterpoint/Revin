@@ -194,6 +194,7 @@ impl App {
         } else {
             prefs.bots.push(bot.clone());
         }
+        self.prefs_writer.flush();
         if let Err(e) = store::save_prefs(&self.prefs_path, &prefs, self.prefs_read_only) {
             self.notice = e.to_string();
             return;

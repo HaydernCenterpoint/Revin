@@ -15,6 +15,11 @@ impl App {
     }
 
     pub fn set_send_target(&mut self, target: SendTarget) {
+        if target != SendTarget::Cloud {
+            self.desktop.local_target = Some(target);
+        } else if self.send_target() != SendTarget::Cloud {
+            self.desktop.local_target = Some(self.send_target());
+        }
         self.cloud_mode = target == SendTarget::Cloud;
         self.aicore_mode = target == SendTarget::Aicore;
         self.prefs.run_in_cloud = self.cloud_mode;
@@ -42,8 +47,8 @@ impl App {
         let ctx = self.ctx.clone();
         let transport = match &chat.backend {
             Backend::Local | Backend::Cloud => {
-                chat.desired_mode = self.mode_for(false);
-                chat.desired_model = self.model_for(false);
+                chat.desired_mode = self.mode_for(chat.target());
+                chat.desired_model = self.model_for(chat.target());
                 chat.desired_thought = self.thought_for();
                 chat.desired_speed = self.speed_for();
                 if chat.is_cloud() {

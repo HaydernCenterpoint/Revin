@@ -745,14 +745,8 @@ impl Spinner {
         if !ui.is_rect_visible(r) {
             return;
         }
-        let time = ui.input(|i| i.time) as f32;
-        for i in 0..10 {
-            ui.painter().circle_filled(
-                r.center() + Vec2::angled(time * 5. + i as f32 * 0.628) * self.size * 0.4,
-                self.size * 0.079,
-                self.color.gamma_multiply(i as f32 / 10.),
-            );
-        }
+        let time = ui.input(|i| i.time);
+        crate::art::devin_loader_at(ui.painter(), r.center(), self.size, self.color, time);
         ui.ctx().request_repaint();
     }
 }

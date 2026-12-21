@@ -78,114 +78,98 @@ pub(super) fn chevron_dir(ui: &Ui, resp: &Response, open: bool) -> Vec2 {
     vec2(angle.cos(), angle.sin())
 }
 
-fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
-    if theme::desktop() && tool.status == "completed" {
-        if tool.kind == "execute" {
-            let (r, resp) = hover_row(ui, 20.);
-            centered_label(
-                ui,
-                r.left_center(),
-                &tool.title,
-                FontId::proportional(12.),
-                theme::fg2(),
-                r.width(),
-            );
-            return resp.on_hover_text(&tool.title);
-        }
-        if let Some(file) = &tool.file {
-            let name = file.path.rsplit(['/', '\\']).next().unwrap_or(&file.path);
-            if tool.kind == "read" {
-                let (r, resp) = hover_row(ui, 20.);
-                let label = centered_label(
-                    ui,
-                    r.left_center(),
-                    "Read",
-                    FontId::proportional(12.),
-                    theme::fg2(),
-                    r.width(),
-                );
-                let pos = label.right_center() + vec2(10., 0.);
-                let font = FontId::new(11., FontFamily::Name("code".into()));
-                let width =
-                    text_width(ui, name, font.clone()).min((r.right() - pos.x - 6.).max(10.));
-                let chip = rect(pos - vec2(5., 10.), width + 10., 20.);
-                ui.painter()
-                    .rect_filled(chip, 4, theme::primary().gamma_multiply(0.08));
-                centered_label(ui, pos, name, font, theme::primary(), width);
-                return resp.on_hover_text(&file.path);
-            }
-            if let Some((added, removed)) = file.counts {
-                let (r, resp) = hover_row(ui, 34.);
-                let p = ui.painter();
-                p.rect_stroke(r, 8, Stroke::new(1., theme::border()), StrokeKind::Inside);
-                snapicon::paint(
-                    p,
-                    r.left_center() + vec2(19., 0.),
-                    snapicon::Icon::Code,
-                    16.,
-                    theme::primary(),
-                    0.,
-                );
-                let font = FontId::new(11., FontFamily::Name("code".into()));
-                let minus = p.text(
-                    r.right_center() - vec2(12., 0.),
-                    Align2::RIGHT_CENTER,
-                    format!("-{removed}"),
-                    font.clone(),
-                    theme::red(),
-                );
-                let plus = p.text(
-                    minus.left_center() - vec2(6., 0.),
-                    Align2::RIGHT_CENTER,
-                    format!("+{added}"),
-                    font,
-                    theme::green(),
-                );
-                centered_label(
-                    ui,
-                    r.left_center() + vec2(34., 0.),
-                    name,
-                    FontId::proportional(12.),
-                    theme::fg(),
-                    plus.left() - r.left() - 40.,
-                );
-                return resp.on_hover_text(&file.path);
-            }
-        }
-    }
-    let (row_r, resp) = hover_row(ui, 30.);
-    let dot = match tool.status.as_str() {
-        "completed" => theme::green(),
-        "failed" => theme::red(),
-        _ => theme::amber(),
+/// A short verb and what it acted on, such as "Ran" and "cargo test".
+fn tool_summary(tool: &agent::ToolCallState) -> (&'static str, String) {
+    let done = tool.status == "completed" || tool.status == "failed";
+    let title = tool.title.trim();
+    let subject = |verbs: &[&str]| {
+        let rest = verbs
+            .iter()
+            .find_map(|verb| title.strip_prefix(verb))
+            .unwrap_or(title);
+        rest.trim().trim_matches('`').to_owned()
     };
-    ui.painter()
-        .circle_filled(pos2(row_r.left() + 10., row_r.center().y), 3.5, dot);
-    let kind = format!("{} · {}", tool.kind, tool.status.replace('_', " "));
-    let kind_w = text_width(ui, &kind, FontId::proportional(11.5));
-    text_fit(
-        ui,
-        pos2(row_r.left() + 22., row_r.top() + 7.),
-        &tool.title,
-        13.,
-        theme::fg(),
-        row_r.width() - kind_w - 56.,
-    );
-    ui.painter().text(
-        pos2(row_r.right() - 26., row_r.center().y),
-        Align2::RIGHT_CENTER,
-        &kind,
-        FontId::proportional(11.5),
-        theme::sub(),
-    );
-    let dir = chevron_dir(ui, &resp, tool.expanded);
-    art::chevron(
-        ui.painter(),
-        pos2(row_r.right() - 12., row_r.center().y),
-        dir,
-        theme::sub(),
-    );
-    resp
+    let file = || {
+        tool.file.as_ref().map(|file| {
+            let name = file.path.rsplit(['/', '\\']).next();
+            name.unwrap_or(&file.path).to_owned()
+        })
+    };
+    match tool.kind.as_str() {
+        "execute" => (if done { "Ran" } else { "Running" }, subject(&["Run ", "Ran ", "Running "])),
+        "read" => (
+            if done { "Read" } else { "Reading" },
+            file().unwrap_or_else(|| subject(&["Read "])),
+        ),
+        "edit" => (
+            if done { "Edited" } else { "Editing" },
+            file().unwrap_or_else(|| subject(&["Edit ", "Write "])),
+        ),
+        _ => ("", title.to_owned()),
+    }
+}
+
+/// Every tool call is one quiet line: icon, verb, subject. Only running and failed calls add a
+/// status, and edits show their line counts.
+fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
+    use snapicon::Icon;
+    let (r, resp) = hover_row(ui, 28.);
+    let running = !matches!(tool.status.as_str(), "completed" | "failed");
+    let failed = tool.status == "failed";
+    let icon = match tool.kind.as_str() {
+        "execute" => Icon::Terminal,
+        "read" => Icon::FileText,
+        "edit" | "delete" | "move" => Icon::Edit,
+        "search" => Icon::Search,
+        "fetch" => Icon::Globe,
+        "think" => Icon::Sparkles,
+        _ => Icon::Wrench,
+    };
+    let y = r.center().y;
+    let center = pos2(r.left() + 14., y);
+    if running {
+        let time = ui.input(|i| i.time);
+        art::devin_loader_at(ui.painter(), center, 15., theme::primary(), time);
+        ui.ctx().request_repaint();
+    } else {
+        let ink = if failed { theme::red() } else { theme::sub() };
+        art::icon_resp(ui, center, icon, 13.5, ink, &resp);
+    }
+    let mut end = r.right() - 10.;
+    let has_details = !tool.input.is_empty() || !tool.output.is_empty();
+    if has_details {
+        let ink = theme::sub().gamma_multiply(0.35 + 0.65 * motion::hover(ui.ctx(), &resp));
+        art::chevron(ui.painter(), pos2(end - 4., y), chevron_dir(ui, &resp, tool.expanded), ink);
+        end -= 18.;
+    }
+    let code = |size| FontId::new(size, FontFamily::Name("code".into()));
+    let mut note = |text: String, ink: Color32| {
+        let shown = ui
+            .painter()
+            .text(pos2(end, y), Align2::RIGHT_CENTER, text, code(11.5), ink);
+        end = shown.left() - 7.;
+    };
+    if failed {
+        note("Failed".into(), theme::red());
+    } else if let Some((added, removed)) = tool.file.as_ref().and_then(|file| file.counts) {
+        note(format!("-{removed}"), theme::red());
+        note(format!("+{added}"), theme::green());
+    }
+    let (verb, subject) = tool_summary(tool);
+    let mut x = r.left() + 30.;
+    if !verb.is_empty() {
+        let shown = ui.painter().text(
+            pos2(x, y),
+            Align2::LEFT_CENTER,
+            verb,
+            FontId::proportional(13.),
+            theme::sub(),
+        );
+        x = shown.right() + 6.;
+    }
+    let font = if verb.is_empty() { FontId::proportional(13.) } else { code(12.) };
+    centered_label(ui, pos2(x, y), &subject, font, theme::fg2(), (end - x).max(10.));
+    resp.on_hover_text(tool.file.as_ref().map_or(&tool.title, |file| &file.path))
 }
 
 fn diff_color(line: &str) -> Color32 {
@@ -211,18 +195,20 @@ impl App {
     }
 
     /// Remember a mode picked in a composer, for the backend it applies to.
-    pub fn remember_mode(&mut self, mode: String, aicore: bool) {
-        if aicore {
-            self.prefs.aicore.mode = mode;
-        } else {
-            self.prefs.mode = mode;
+    pub fn remember_mode(&mut self, mode: String, target: SendTarget) {
+        match target {
+            SendTarget::Aicore => self.prefs.aicore.mode = mode,
+            SendTarget::Cloud => self.prefs.cloud.mode = mode,
+            SendTarget::Local => self.prefs.mode = mode,
         }
         self.save_prefs();
     }
 
-    pub fn remember_model(&mut self, model: String, aicore: bool) {
-        if aicore {
+    pub fn remember_model(&mut self, model: String, target: SendTarget) {
+        if target == SendTarget::Aicore {
             self.prefs.aicore.model = model;
+        } else if target == SendTarget::Cloud {
+            self.prefs.cloud.model = model;
         } else {
             self.prefs.recent_models.retain(|m| m != &model);
             self.prefs.recent_models.insert(0, model.clone());
@@ -243,6 +229,23 @@ impl App {
         } else {
             self.prefs.pinned_models.push(base_name);
         }
+        self.save_prefs();
+    }
+
+    /// Home offers the modes and models that Devin Cloud last advertised.
+    fn learn_cloud_choices(&mut self) {
+        let (mode, model) = (&self.chat.config.mode, &self.chat.config.model);
+        let cloud = &mut self.prefs.cloud;
+        if !self.chat.connected
+            || !self.chat.is_cloud()
+            || model.choices.is_empty()
+            || (cloud.models == model.choices && cloud.modes == mode.choices)
+        {
+            return;
+        }
+        cloud.modes = mode.choices.clone();
+        cloud.models = model.choices.clone();
+        cloud.groups = model.groups.clone();
         self.save_prefs();
     }
 
@@ -315,6 +318,10 @@ impl App {
         self.git.poll();
         self.poll_attachments();
         self.editor.poll_diff();
+        self.learn_cloud_choices();
+        if let Some(e) = self.prefs_writer.error() {
+            self.notice = format!("Could not save preferences: {e}");
+        }
         if self.github.poll() && self.prefs.desktop.celebration_effects {
             self.desktop.merge_effect = Some(std::time::Instant::now());
         }
@@ -424,7 +431,7 @@ impl App {
         let browser_chat = self.view == View::Browser && self.desktop.browser.split;
         self.chatting
             && width >= 840.
-            && (self.agents_window(width) || browser_chat)
+            && (self.view != View::Browser || browser_chat)
             && self.view != View::Board
             && theme::desktop()
     }
@@ -650,6 +657,16 @@ impl App {
             theme::fg(),
             (end - start.x - 20.).max(0.),
         );
+        if let Some(status) = &self.chat.reconnecting {
+            text_fit(
+                ui,
+                pos2(label.right() + 12., y - 8.),
+                status,
+                12.,
+                theme::amber(),
+                (end - label.right() - 24.).max(0.),
+            );
+        }
         ui.interact(label, ui.scope_id().with("session_title"), Sense::hover())
             .on_hover_text(title);
         bar.bottom()
@@ -673,7 +690,7 @@ impl App {
             title_x += 20.;
         }
 
-        let actions_left = if self.renaming || (self.compact_chat(ui) && !self.desktop_shell()) {
+        let actions_left = if self.renaming {
             area.right()
         } else {
             self.chat_actions(ui, area, None)
@@ -928,7 +945,9 @@ impl Chat {
                 } else {
                     None
                 };
+                let mut reply_starts = true;
                 for (i, item) in self.items.iter_mut().enumerate() {
+                    let first = std::mem::replace(&mut reply_starts, matches!(item, ChatItem::User(_)));
                     if hide_thoughts && matches!(item, ChatItem::Thought { .. }) {
                         continue;
                     }
@@ -969,8 +988,7 @@ impl Chat {
                     ui.multiply_opacity(t);
                     match item {
                         ChatItem::User(body) => {
-                            let align = if theme::desktop() { Align::Min } else { Align::Max };
-                            ui.with_layout(Layout::top_down(align), |ui| {
+                            ui.with_layout(Layout::top_down(Align::Max), |ui| {
                                 let (fill, stroke) = if theme::desktop() {
                                     let color = if theme::is_light() {
                                         Color32::from_gray(242)
@@ -989,20 +1007,14 @@ impl Chat {
                                 Frame::new()
                                     .fill(fill)
                                     .stroke(stroke)
-                                    .corner_radius(if theme::desktop() { 10 } else { 14 })
-                                    .inner_margin(if theme::desktop() {
-                                        Margin::symmetric(12, 9)
-                                    } else {
-                                        Margin::symmetric(14, 10)
-                                    })
+                                    .corner_radius(14)
+                                    .inner_margin(Margin::symmetric(14, 9))
                                     .show(ui, |ui| {
-                                        let mut text = RichText::new(body.as_str()).size(14.).color(theme::fg());
-                                        if theme::desktop() {
-                                            ui.set_width(bubble_w);
-                                            text = text.size(13.).line_height(Some(19.));
-                                        } else {
-                                            ui.set_max_width(bubble_w);
-                                        }
+                                        let text = RichText::new(body.as_str())
+                                            .size(13.5)
+                                            .line_height(Some(20.))
+                                            .color(theme::fg());
+                                        ui.set_max_width(bubble_w);
                                         ui.add(
                                             Label::new(text)
                                             .wrap()
@@ -1013,7 +1025,7 @@ impl Chat {
                             ui.add_space(if theme::desktop() { 18. } else { 16. });
                         }
                         ChatItem::Assistant(body) => {
-                            if !theme::desktop() || speaker_name != "Devin" {
+                            if first && speaker_name != "Devin" {
                                 let (head, _) = ui.allocate_exact_size(
                                     vec2(ui.available_width(), 22.),
                                     Sense::hover(),
@@ -1280,13 +1292,7 @@ impl Chat {
                                         }
                                     });
                             }
-                            let edit = tc.file.as_ref().is_some_and(|file| file.counts.is_some());
-                            let gap = match (theme::desktop(), edit, tc.kind.as_str()) {
-                                (true, true, _) => 17.,
-                                (true, _, "read") => 3.,
-                                _ => 4.,
-                            };
-                            ui.add_space(gap);
+                            ui.add_space(if tc.expanded { 8. } else { 1. });
                         }
                         ChatItem::Notice(msg) => {
                             let err_col = theme::red();
@@ -1318,35 +1324,61 @@ impl Chat {
                     }
                     list.add_space(height);
                 }
-                if self.waiting && self.connected && !self.stopped && theme::desktop() {
-                    ui.add_space(14.);
-                    ui.horizontal(|ui| {
-                        art::devin_thinking_spinner(ui, 15., theme::primary());
-                        ui.label(
-                            RichText::new(if live_thought_idx.is_some() {
-                                "Thinking…"
-                            } else {
-                                "Working…"
-                            })
-                            .size(13.)
-                            .color(theme::sub()),
-                        );
+                let clock = Id::unique(("turn_clock", self.tab_id));
+                if self.waiting {
+                    let now = ui.input(|i| i.time);
+                    let started = ui.data(|d| d.get_temp::<Option<f64>>(clock)).flatten();
+                    let started = started.unwrap_or_else(|| {
+                        ui.data_mut(|d| d.insert_temp(clock, Some(now)));
+                        now
                     });
-                } else if self.waiting {
-                    ui.horizontal(|ui| {
-                        ui.add_space(4.);
-                        art::devin_thinking_spinner(ui, 15., theme::primary());
-                        ui.label(
-                            RichText::new(if !self.connected {
-                                format!("Connecting to {speaker_name}...")
-                            } else if self.stopped {
-                                "Stopping...".to_string()
-                            } else {
-                                format!("{speaker_name} is working...")
-                            })
-                            .color(theme::sub()),
+                    let label = if !self.connected {
+                        format!("Connecting to {speaker_name}")
+                    } else if self.stopped {
+                        "Stopping".into()
+                    } else if !self.permissions.is_empty() {
+                        "Waiting for your approval".into()
+                    } else if live_thought_idx.is_some() {
+                        "Thinking".into()
+                    } else {
+                        "Working".into()
+                    };
+                    ui.add_space(12.);
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
+                    let y = r.center().y;
+                    art::devin_loader_at(
+                        ui.painter(),
+                        pos2(r.left() + 14., y),
+                        20.,
+                        theme::primary(),
+                        now,
+                    );
+                    let shown = ui.painter().text(
+                        pos2(r.left() + 32., y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        semi(13.),
+                        theme::fg2(),
+                    );
+                    let seconds = (now - started) as u64;
+                    if seconds >= 3 {
+                        let elapsed = if seconds < 60 {
+                            format!("{seconds}s")
+                        } else {
+                            format!("{}m {:02}s", seconds / 60, seconds % 60)
+                        };
+                        ui.painter().text(
+                            pos2(shown.right() + 8., y),
+                            Align2::LEFT_CENTER,
+                            elapsed,
+                            FontId::proportional(12.),
+                            theme::sub(),
                         );
-                    });
+                    }
+                    ui.ctx().request_repaint();
+                } else {
+                    ui.data_mut(|d| d.insert_temp(clock, None::<f64>));
                 }
                 ui.add_space(12.);
             },
@@ -1390,7 +1422,7 @@ impl App {
             self.chat.config.mode.choices.clone()
         };
         let cur_mode = if self.chat.config.mode.current.is_empty() {
-            self.mode_for(self.chat.is_aicore())
+            self.mode_for(self.chat.target())
         } else {
             self.chat.config.mode.current.clone()
         };
@@ -1411,13 +1443,12 @@ impl App {
             model_picker::mode_rect(c, 70., width)
         };
         let mode = model_picker::mode_button(ui, mode_r, "chat_mode", &active_mode);
-        self.native.menu(ui, &mode, native::Menu::Mode, &active_mode.name);
         let mut next_mode = model_picker::show_mode_menu(&mode, &modes, &cur_mode);
         if next_mode.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
             next_mode = model_picker::cycle_mode(&modes, &cur_mode);
         }
         if let Some(m) = next_mode {
-            self.remember_mode(m.clone(), self.chat.is_aicore());
+            self.remember_mode(m.clone(), self.chat.target());
             if let Some(req) = self.chat.set_config("mode", &m)
                 && let Some(t) = &self.transport
             {
@@ -1500,7 +1531,7 @@ impl App {
             p.rect_filled(
                 Rect::from_center_size(send.center(), Vec2::splat(14.)),
                 2,
-                theme::bg(),
+                theme::solid_bg(),
             );
             focus_outline(&p, send, 14, &resp);
             (resp, None)
@@ -1510,6 +1541,7 @@ impl App {
                 send,
                 "chat_send",
                 self.chat.waiting,
+                self.chat.waiting || has_draft,
                 &primary_tip,
             );
             let action = model_picker::show_chat_send_menu(
@@ -1520,12 +1552,9 @@ impl App {
                 self.prefs.desktop.queue,
                 self.chat.id.is_some(),
             );
-            self.native.menu(ui, &more, native::Menu::SendOptions, "More send options");
             (main, action)
         };
         let send_clicked = send_resp.clicked();
-        let send_clicked = self.native.send_button(ui, &send_resp, self.chat.tab_id, self.chat.waiting,
-            self.chat.waiting || has_draft) || send_clicked;
         let mut do_send = false;
         let mut do_queue = false;
         let mut do_side_chat = false;
@@ -1639,7 +1668,7 @@ impl App {
         };
         let models = &model_options.choices;
         let cur_model = if self.chat.config.model.current.is_empty() {
-            self.model_for(self.chat.is_aicore())
+            self.model_for(self.chat.target())
         } else {
             self.chat.config.model.current.clone()
         };
@@ -1701,12 +1730,10 @@ impl App {
                 &self.git.info.branch,
                 folder_icon_only,
             );
-            self.native.menu(ui, &folder, native::Menu::Folder, &model_picker::folder_name(&self.folder));
             let folder_action =
                 model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
             (model, folder_action)
         };
-        self.native.menu(ui, &model, native::Menu::Model, &model_name);
         let outcome = model_picker::show_menu(
             &model,
             &mut self.model_picker_state,
@@ -1725,7 +1752,7 @@ impl App {
         );
         let switching_model = outcome.model.is_some();
         if let Some(m) = outcome.model {
-            self.remember_model(m.clone(), self.chat.is_aicore());
+            self.remember_model(m.clone(), self.chat.target());
             if let Some(req) = self.chat.set_config("model", &m)
                 && let Some(t) = &self.transport
             {
@@ -2096,17 +2123,11 @@ impl App {
             .min(area.width() - 16.);
         let left = area.center().x - col_w / 2.;
         let compact = self.compact_chat(ui);
-        let show_toolbar = self.desktop_shell() && area.width() >= 200.;
+        let show_toolbar = area.width() >= 200.;
         let mut top = if (compact || show_toolbar)
             && !self.renaming
-            && self.chat.connected
-            && self.chat.reconnecting.is_none()
         {
-            if self.desktop_shell() {
-                self.session_toolbar(ui, area) + 8.
-            } else {
-                area.top() + 8.
-            }
+            self.session_toolbar(ui, area) + 8.
         } else {
             self.chat_header(ui, area) + 14.
         };
@@ -2251,16 +2272,10 @@ impl App {
         if has_plan {
             // Soft edge so messages fade out below the plan card instead of being cut off.
             let fade = rect(history.min, col_w, 18.);
-            let bg = theme::bg();
-            let top_fade = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 190);
-            let mut mesh = Mesh::default();
-            mesh.colored_vertex(fade.left_top(), top_fade);
-            mesh.colored_vertex(fade.right_top(), top_fade);
-            mesh.colored_vertex(fade.right_bottom(), Color32::TRANSPARENT);
-            mesh.colored_vertex(fade.left_bottom(), Color32::TRANSPARENT);
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            ui.painter().add(mesh);
+            if theme::glass().is_none() {
+                let top = theme::bg().gamma_multiply(0.75);
+                art::vertical_gradient(ui.painter(), fade, top, Color32::TRANSPARENT);
+            }
         }
         if compact_reply {
             ui.painter().hline(
@@ -2514,6 +2529,26 @@ pub(super) fn format_commas(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_lines_name_the_verb_and_subject() {
+        let tool = |kind: &str, title: &str, status: &str| agent::ToolCallState {
+            id: String::new(),
+            title: title.into(),
+            kind: kind.into(),
+            status: status.into(),
+            input: String::new(),
+            output: String::new(),
+            expanded: false,
+            file: None,
+        };
+        let run = tool("execute", "Run `cargo test`", "in_progress");
+        assert_eq!(tool_summary(&run), ("Running", "cargo test".into()));
+        let read = tool("read", "Read src/main.rs", "completed");
+        assert_eq!(tool_summary(&read), ("Read", "src/main.rs".into()));
+        let other = tool("other", "docs: search", "completed");
+        assert_eq!(tool_summary(&other), ("", "docs: search".into()));
+    }
 
     #[test]
     fn format_commas_groups_thousands() {

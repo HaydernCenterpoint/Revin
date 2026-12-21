@@ -80,6 +80,16 @@ struct Changes {
 }
 
 impl Chat {
+    pub(super) fn target(&self) -> SendTarget {
+        if self.is_aicore() {
+            SendTarget::Aicore
+        } else if self.is_cloud() {
+            SendTarget::Cloud
+        } else {
+            SendTarget::Local
+        }
+    }
+
     pub fn pause_queue(&mut self) {
         self.queue_paused = !self.queue.is_empty();
     }
@@ -1338,11 +1348,11 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 6.;
                         kv(ui, "Agent", self.chat.agent_name().to_string());
-                        let mode = self.mode_for(self.chat.is_aicore());
+                        let mode = self.mode_for(self.chat.target());
                         if !mode.is_empty() {
                             kv(ui, "Mode", mode);
                         }
-                        let model = self.model_for(self.chat.is_aicore());
+                        let model = self.model_for(self.chat.target());
                         if !model.is_empty() {
                             kv(ui, "Model", model);
                         }

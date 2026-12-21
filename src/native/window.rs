@@ -1,5 +1,5 @@
 //! GPUI owns the workspace, input entities and graphics resources.
-use super::{Host, Output, Surface, paint::Images};
+use super::{Content, Host, Output, Surface, paint::Images};
 use crate::ui::{
     self, Event, Id, Key, Kind, RawInput, Rect, ViewportCommand as Command, pos2, vec2,
 };
@@ -99,6 +99,7 @@ pub(crate) fn run() {
                         timer: None,
                         anim_timer: None,
                         icon,
+                        glass: None,
                     };
                     Surface::new(runtime, output, window, cx)
                 });
@@ -152,6 +153,7 @@ pub(super) struct Runtime {
     timer: Option<Task<()>>,
     anim_timer: Option<Task<()>>,
     icon: WindowIcon,
+    glass: Option<crate::theme::Glass>,
 }
 fn modifiers(m: Modifiers) -> ui::Modifiers {
     ui::Modifiers {
@@ -446,6 +448,20 @@ impl Surface {
                 .ctx
                 .memory(|m| m.modal.is_some() || m.areas.values().any(|r| r.contains(pos)))
     }
+    /// A prompt that overflows scrolls itself.
+    fn over_scroller(&self, pos: ui::Pos2) -> bool {
+        self.over_slot(pos)
+            && self.frame.as_ref().is_some_and(|frame| {
+                frame.regions.iter().any(|r| {
+                    r.clip.contains(pos)
+                        && match &r.content {
+                            Content::Prompt { value, .. } => {
+                                value.lines().count() > 8 || value.len() > 900
+                            }
+                        }
+                })
+            })
+    }
     fn over_field(&self, pos: ui::Pos2) -> bool {
         self.runtime.field_rects.iter().any(|r| r.contains(pos))
     }
@@ -513,7 +529,7 @@ impl Surface {
         cx: &mut Context<Self>,
     ) {
         let pos = self.position(e.position);
-        if !skip_slots || !self.over_slot(pos) {
+        if !skip_slots || !self.over_scroller(pos) {
             let d = e.delta.pixel_delta(px(32.));
             self.runtime.input.events.push(Event::PointerMoved(pos));
             self.runtime.input.events.push(Event::Scroll(
@@ -636,6 +652,15 @@ impl Render for Surface {
         if frame.focus || self.frame.as_ref() != Some(&frame) {
             self.apply(frame, window, cx);
         }
+        let glass = crate::theme::glass();
+        if self.runtime.glass != glass {
+            self.runtime.glass = glass;
+            window.set_background_appearance(match glass {
+                None => WindowBackgroundAppearance::Opaque,
+                Some(crate::theme::Glass::Clear) => WindowBackgroundAppearance::Transparent,
+                Some(crate::theme::Glass::Liquid) => WindowBackgroundAppearance::Blurred,
+            });
+        }
         self.commands(close, scene.commands, window, cx);
         self.runtime.images.update(scene.textures_delta, window);
         if let Some(delay) = scene.delay {
@@ -688,7 +713,7 @@ impl Render for Surface {
         if !modal {
             root = self.controls(root, base, overlay, window, cx);
         }
-        root = self.slots(root, cx);
+        root = self.slots(root);
         if overlay {
             let blockers = ctx.memory(|m| {
                 if m.modal.is_some() {

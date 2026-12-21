@@ -181,7 +181,10 @@ impl App {
         let hint = match (desktop, home) {
             (false, true) => "What should Devin work on?",
             (false, false) => "Ask Devin a follow-up",
-            (true, true) => "Describe a task for Devin...",
+            (true, true) if self.send_target() == SendTarget::Cloud => {
+                "Describe a task. Devin works on it in the cloud."
+            }
+            (true, true) => "Describe a task for this computer.",
             _ if !self.chat.waiting => "Ask a question or give direction",
             _ if self.prefs.desktop.queue && !self.chat.stopped => "Send to the queue",
             _ => "Guide Devin while it works",
@@ -202,7 +205,6 @@ impl App {
         let start = if desktop { layout.inset + 14. } else { 26. };
         let add_r = Rect::from_center_size(pos2(r.left() + start, y), Vec2::splat(26.));
         let add = hit(ui, add_r, "composer_add").on_hover_text("Add context");
-        self.native.menu(ui, &add, native::Menu::Add, "Add context");
         self.add_menu(&add);
         art::icon_resp(
             ui,
@@ -214,7 +216,6 @@ impl App {
         );
         let slash_r = add_r.translate(vec2(if running_cloud { 29. } else { 28. }, 0.));
         let slash = hit(ui, slash_r, "composer_slash").on_hover_text("Commands and skills");
-        self.native.menu(ui, &slash, native::Menu::Slash, "Commands and skills");
         art::icon_resp(
             ui,
             slash_r.center(),

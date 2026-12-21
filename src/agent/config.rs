@@ -1,6 +1,7 @@
 use serde_json::Value;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ConfigChoice {
     pub value: String,
     pub name: String,

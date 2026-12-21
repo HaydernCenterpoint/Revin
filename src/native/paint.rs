@@ -184,6 +184,16 @@ impl Pass<'_> {
                 }
                 self.image(m.texture_id, m.calc_bounds(), uv, Corners::default());
             }
+            Shape::Mesh(m) if m.indices == [0, 1, 2, 0, 2, 3] && m.vertices.len() == 4 => {
+                self.window.paint_quad(fill(
+                    bounds(self.t * m.calc_bounds()),
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(color(m.vertices[0].color), 0.),
+                        linear_color_stop(color(m.vertices[2].color), 1.),
+                    ),
+                ));
+            }
             Shape::Mesh(m) => {
                 // The animated dot field is packed as a series of ten-sided fans. Each
                 // disc can be drawn with one anti-aliased GPU quad.

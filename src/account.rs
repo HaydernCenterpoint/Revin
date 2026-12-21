@@ -522,7 +522,7 @@ impl App {
                 p.rect_stroke(r, 6, Stroke::new(1., theme::border()), StrokeKind::Inside);
             }
             let response = hit(ui, r, label);
-            let color = if primary { theme::bg() } else { ink };
+            let color = if primary { theme::solid_bg() } else { ink };
             p.text(r.center(), Align2::CENTER_CENTER, label, semi(13.), color);
             if response.clicked() && !checking {
                 if primary {
@@ -607,11 +607,11 @@ impl App {
                 pos2(area.center().x + col_w / 2., area.bottom() - 18.),
             )
         };
-        let narrow = shell.width() < 700. || (desktop && self.prefs.desktop.compact_settings);
+        let narrow = shell.width() < 700.;
         let nav_w = if narrow {
             52.
         } else if desktop {
-            300.
+            240.
         } else {
             200.
         };

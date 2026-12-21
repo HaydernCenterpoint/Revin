@@ -587,7 +587,7 @@ impl App {
                 self.focus_prompt = true;
             }
             SlashAction::SwitchToAsk => {
-                self.remember_mode("ask".into(), self.aicore_mode);
+                self.remember_mode("ask".into(), self.send_target());
                 if let Some((typed, true)) = draft_slash_token(&self.draft) {
                     let start = self.draft.len() - typed.len() - 1;
                     self.draft.truncate(start);

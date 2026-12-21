@@ -398,7 +398,6 @@ impl App {
 
     fn draw_sessions(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter().rect_filled(area, 0, theme::bg());
-        self.native.session_layout(ui, rect(area.min + vec2(16., 9.),156.,32.),self.prefs.desktop.board.list);
         let mut entries = self.entries();
         let extra = self
             .prefs
@@ -414,11 +413,6 @@ impl App {
             return;
         }
         let mut open = None;
-        if !entries.is_empty() {
-            self.native.sessions(ui, body, &entries, self.prefs.desktop.board.list,
-                self.prefs.desktop.board.hide_space, self.selected.as_ref());
-            if self.native.active(ui) { return; }
-        }
         if entries.is_empty() {
             let label = if self.cloud.loading || self.hub.loading {
                 "Loading sessions…"
@@ -946,13 +940,6 @@ impl App {
                     collapsed
                 })
             };
-            if !searching && ui.is_rect_visible(head) && head.width() > 144. {
-                self.native.project(ui, head, native::Project {
-                    id, name: group.name.to_owned(), count: group.rows.len(), collapsed,
-                    selected: has_active, running: has_running, unread: has_unread,
-                    pinned: group.icon == Icon::Pin,
-                });
-            }
             selection_fill(ui, head, &response, has_active && collapsed);
             let center = head.left_center() + vec2(15., 0.);
             let icon_color = if !collapsed || has_active || response.hovered() {

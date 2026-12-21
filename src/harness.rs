@@ -1,12 +1,14 @@
-//! Home as the control room for agents: what needs you, what is running, whether the next run is
-//! ready, and starting points taken from the open project.
+//! Home as the control room for agents: where the next task runs, what needs you and what is
+//! running.
 use super::*;
 use agent::{Chat, ChatItem};
 use model_picker::SendTarget;
 use snapicon::Icon;
-use tools_view::ToolsTab;
 
 const ROW: f32 = 46.;
+/// Height of the strip under the Home composer that says where a task runs.
+pub(super) const TRAY_H: f32 = 42.;
+pub(super) const BOTS_H: f32 = 100.;
 pub(super) const MAX_AGENTS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,31 +75,6 @@ fn activity(chat: &Chat) -> Option<(State, String, String)> {
             "Paused".into(),
         )
     })
-}
-
-struct Starter {
-    icon: Icon,
-    label: String,
-    action: StarterAction,
-}
-
-enum StarterAction {
-    Prompt(String),
-    Open(Entry),
-}
-
-/// Status reads quietly, problems ask for a fix, and actions look like buttons.
-#[derive(Clone, Copy)]
-enum Chip {
-    Status,
-    Problem,
-    Action,
-}
-
-enum Check {
-    Harness,
-    Changes,
-    Mcp,
 }
 
 impl App {
@@ -226,206 +203,362 @@ impl App {
         }
     }
 
-    /// Agent, repository and tool status for the selected target. Problems are amber and lead to
-    /// the screen that fixes them.
-    pub(super) fn harness_status(&mut self, ui: &mut Ui, r: Rect) {
-        let (label, tip, ok) = match self.send_target() {
-            SendTarget::Aicore => {
-                let model = self.prefs.aicore.effective_model();
-                if model.is_empty() {
-                    ("Choose a model".into(), "aicore has no model yet".into(), false)
-                } else if self.prefs.aicore.needs_key() {
-                    let tip = format!("API key: {}", self.prefs.aicore.key_status());
-                    ("Add an API key".into(), tip, false)
-                } else {
-                    let tip = format!("aicore · {model}\nAPI key: {}", self.prefs.aicore.key_status());
-                    ("aicore ready".to_owned(), tip, true)
+    pub(super) fn home_header(&mut self, ui: &mut Ui, composer: Rect) {
+        let y = composer.top() - 32.;
+        art::devin_logo_sized(
+            ui.painter(),
+            pos2(composer.left() + 11., y),
+            22.,
+            theme::fg(),
+        );
+        let title = if matches!(self.selected, Some(Selection::Draft(_))) {
+            "Draft"
+        } else {
+            "Devin"
+        };
+        ui.painter().text(
+            pos2(composer.left() + 28., y),
+            Align2::LEFT_CENTER,
+            title,
+            semi(21.),
+            theme::fg(),
+        );
+        self.target_switch(ui, pos2(composer.right(), y));
+    }
+
+    /// Cloud or Local. The thumb glides and the rest of the composer follows on the same frame.
+    fn target_switch(&mut self, ui: &mut Ui, right: Pos2) {
+        const LABELS: [(&str, &str); 2] = [
+            ("Cloud", "Run on a Devin Cloud machine (Ctrl+')"),
+            ("Local", "Run on this computer (Ctrl+')"),
+        ];
+        let active = usize::from(self.send_target() != SendTarget::Cloud);
+        let widths = LABELS.map(|(label, _)| text_width(ui, label, semi(13.)) + 28.);
+        let track = rect(
+            right - vec2(widths[0] + widths[1] + 6., 16.),
+            widths[0] + widths[1] + 6.,
+            32.,
+        );
+        let id = ui.scope_id().with("target_switch");
+        let p = ui.painter().clone();
+        p.rect_filled(track, 16, theme::surface());
+        p.rect_stroke(track, 16, Stroke::new(1., theme::border()), StrokeKind::Inside);
+        let from = if active == 0 { 0. } else { widths[0] };
+        let x = motion::slide(ui.ctx(), id.with("x"), from);
+        let w = motion::slide(ui.ctx(), id.with("w"), widths[active]);
+        // The thumb stretches while it travels, then settles.
+        let travel = (1. - (x / widths[0] * 2. - 1.).abs()).clamp(0., 1.);
+        let thumb = rect(
+            track.min + vec2(3. + x - travel * 4., 3. + travel * 1.5),
+            w + travel * 8.,
+            26. - travel * 3.,
+        );
+        art::raised(&p, thumb, 13);
+        let mut next = None;
+        for (i, (label, tip)) in LABELS.into_iter().enumerate() {
+            let r = rect(
+                track.min + vec2(3. + if i == 0 { 0. } else { widths[0] }, 3.),
+                widths[i],
+                26.,
+            );
+            let resp = ui
+                .interact(r, id.with(i), Sense::click())
+                .on_hover_text(tip)
+                .on_hover_cursor(CursorIcon::PointingHand);
+            resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, i == active, label));
+            focus_outline(&p, r, 13, &resp);
+            let near = 1. - ((r.center().x - thumb.center().x).abs() / widths[0]).clamp(0., 1.);
+            let near = near.max(motion::hover(ui.ctx(), &resp) * 0.6);
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                semi(13.),
+                theme::sub().lerp_to_gamma(theme::fg(), near),
+            );
+            if resp.clicked() && i != active {
+                next = Some(i);
+            }
+        }
+        match next {
+            Some(0) => self.set_send_target(SendTarget::Cloud),
+            Some(_) => {
+                let local = self.desktop.local_target.unwrap_or(SendTarget::Local);
+                self.set_send_target(local);
+            }
+            None => {}
+        }
+    }
+
+    /// The shell around the Home composer. Local shows the workspace, folder and agent; Cloud shows
+    /// the machine and organization.
+    pub(super) fn composer_tray(&mut self, ui: &mut Ui, composer: Rect) {
+        let outer = Rect::from_min_max(
+            composer.min - vec2(6., 6.),
+            composer.max + vec2(6., TRAY_H),
+        );
+        let radius = Composer::new(composer.width(), true).radius + 6;
+        art::shell(ui.painter(), outer, radius);
+        let cloud = self.cloud_mode && !self.aicore_mode;
+        let t = motion::appear(ui.ctx(), Id::unique(("home_tray", cloud)), 0.2);
+        let mut tray = ui.new_child(UiBuilder::new().id_salt("home_tray").max_rect(outer));
+        tray.multiply_opacity(t);
+        let ui = &mut tray;
+        let y = composer.bottom() + TRAY_H * 0.5 - 1.;
+        let mut x = composer.left() + 6. + (1. - t) * if cloud { -10. } else { 10. };
+        let end = composer.right() - 6.;
+        if cloud {
+            self.cloud_tray(ui, &mut x, end, y);
+        } else {
+            self.local_tray(ui, &mut x, end, y);
+        }
+    }
+
+    fn cloud_tray(&mut self, ui: &mut Ui, x: &mut f32, end: f32, y: f32) {
+        use agent::CloudPlatform as P;
+        let platform = self.desktop.cloud_platform;
+        let label = if platform == P::Automatic { "Automatic machine" } else { platform.label() };
+        let Some(machine) = tray_button(ui, x, end, y, Icon::Monitor, label, true, "Cloud machine") else {
+            return;
+        };
+        let mut settings = false;
+        motion::menu(&machine, 210., |ui| {
+            for choice in [P::Automatic, P::Ubuntu, P::MacOs, P::Windows] {
+                if menu_row(ui, Icon::Monitor, choice.label(), choice == platform) {
+                    self.desktop.cloud_platform = choice;
+                    ui.close();
                 }
             }
-            _ if !self.auth.is_ready() => (
-                "Not signed in".into(),
-                "Sign in with Devin, or choose aicore in the send menu".into(),
-                false,
-            ),
-            SendTarget::Cloud => ("Devin Cloud".into(), "Runs on a Devin Cloud machine".into(), true),
-            _ if self.hub.ready => (
-                "Local agent ready".into(),
-                format!("Devin CLI {}", self.hub.agent_version),
-                true,
-            ),
-            _ if self.hub.last_error.is_empty() => {
-                ("Connecting to agent…".into(), "Starting the Devin CLI".into(), true)
+            ui.separator();
+            if menu_row(ui, Icon::Settings, "Cloud settings…", false) {
+                settings = true;
+                ui.close();
             }
-            _ => ("Agent unavailable".into(), self.hub.last_error.clone(), false),
-        };
-        let mut checks = vec![(Icon::Bot, label, tip, ok, Check::Harness)];
-        let info = &self.git.info;
-        if info.is_repo {
-            let n = info.changed.len();
-            let label = if n == 0 {
-                info.branch.clone()
-            } else {
-                format!("{} · {n} changed", short(&info.branch, 24))
-            };
-            let tip = if n == 0 { "Working tree clean" } else { "View changes" };
-            checks.push((Icon::GitBranch, label, tip.into(), true, Check::Changes));
+        });
+        if settings {
+            self.open_settings(account::SettingsTab::Directory);
         }
-        let servers: Vec<_> = self.hub.mcp_servers.iter().filter(|s| !s.disabled).collect();
-        if !servers.is_empty() && self.send_target() == SendTarget::Local {
-            let failed: Vec<&str> = servers
+        let org = self.cloud.snap.billing.org_name.clone();
+        let several = self.cloud.snap.orgs.len() > 1;
+        if org.is_empty() {
+            return;
+        }
+        let Some(button) = tray_button(ui, x, end, y, Icon::Users, &org, several, "Organization") else {
+            return;
+        };
+        if !several {
+            return;
+        }
+        let mut pick = None;
+        motion::menu(&button, 250., |ui| {
+            for item in &self.cloud.snap.orgs {
+                let current = item.org_id == self.cloud.snap.billing.org_id;
+                if menu_row(ui, Icon::Users, &item.name, current) && !current {
+                    pick = Some(item.org_id.clone());
+                    ui.close();
+                }
+            }
+        });
+        if let Some(id) = pick {
+            self.switch_org(id);
+        }
+    }
+
+    fn local_tray(&mut self, ui: &mut Ui, x: &mut f32, end: f32, y: f32) {
+        let Some(place) = tray_button(ui, x, end, y, Icon::Monitor, "Local", true, "Where the agent works") else {
+            return;
+        };
+        motion::menu(&place, 236., |ui| {
+            if menu_row(ui, Icon::Monitor, "This computer", true) {
+                ui.close();
+            }
+            let remote = if cfg!(windows) { "Worktree, WSL or SSH…" } else { "Worktree or SSH…" };
+            if menu_row(ui, Icon::GitBranch, remote, false) {
+                self.desktop.workspaces.open = true;
+                ui.close();
+            }
+        });
+        let folder = self.folder.clone();
+        let tip = if self.git.info.branch.is_empty() {
+            folder.display().to_string()
+        } else {
+            format!("{} · {}", folder.display(), self.git.info.branch)
+        };
+        let name = model_picker::folder_name(&folder);
+        if let Some(button) = tray_button(ui, x, end, y, Icon::Folder, &name, false, &tip) {
+            let action = model_picker::show_folder_menu(&button, &folder, &self.prefs.recent_folders);
+            self.apply_folder_action(action);
+        }
+        let aicore = self.aicore_mode;
+        let picked = self.prefs.selected_acp_agent.clone();
+        let agents: Vec<(String, String)> = self
+            .desktop
+            .acp_agents
+            .iter()
+            .filter(|a| a.available)
+            .map(|a| (a.id.clone(), a.name.clone()))
+            .collect();
+        let current = if aicore {
+            "aicore"
+        } else {
+            agents
                 .iter()
-                .filter(|s| !s.error.is_empty())
-                .map(|s| s.id.as_str())
-                .collect();
-            let (label, tip) = if failed.is_empty() {
-                (format!("{} MCP", servers.len()), "MCP servers available to the agent".into())
-            } else {
-                (
-                    format!("{} of {} MCP failed", failed.len(), servers.len()),
-                    format!("Failed: {}", failed.join(", ")),
-                )
-            };
-            checks.push((Icon::Wrench, label, tip, failed.is_empty(), Check::Mcp));
+                .find(|(id, _)| *id == picked)
+                .map_or("Devin Local", |(_, name)| name)
+        };
+        let Some(button) = tray_button(ui, x, end, y, Icon::Bot, current, true, "Agent") else {
+            return;
+        };
+        let mut choice = None;
+        motion::menu(&button, 236., |ui| {
+            let devin = !aicore && !agents.iter().any(|(id, _)| *id == picked);
+            if menu_row(ui, Icon::Bot, "Devin Local", devin) {
+                choice = Some((SendTarget::Local, String::new()));
+                ui.close();
+            }
+            for (id, name) in &agents {
+                if menu_row(ui, Icon::Terminal, name, !aicore && *id == picked) {
+                    choice = Some((SendTarget::Local, id.clone()));
+                    ui.close();
+                }
+            }
+            if menu_row(ui, Icon::Wrench, "aicore · your own model", aicore) {
+                choice = Some((SendTarget::Aicore, picked.clone()));
+                ui.close();
+            }
+        });
+        if aicore && self.prefs.aicore.needs_key()
+            && tray_button(ui, x, end, y, Icon::ShieldOff, "Add an API key", false, "aicore has no API key")
+                .is_some_and(|r| r.clicked())
+        {
+            self.open_settings(account::SettingsTab::Harness);
         }
-        let mut x = r.left();
-        let mut open = None;
-        for (i, (icon, label, tip, ok, check)) in checks.into_iter().enumerate() {
-            let width = text_width(ui, &label, FontId::proportional(12.5)) + 38.;
-            if x + width > r.right() && i > 0 {
-                break;
-            }
-            let chip = rect(pos2(x, r.top()), width.min(r.width()), r.height());
-            x += width + 8.;
-            if self.chip(ui, chip, &format!("harness_{i}"), icon, &label, &tip, if ok { Chip::Status } else { Chip::Problem }) {
-                open = Some(check);
-            }
-        }
-        match open {
-            Some(Check::Harness) if self.send_target() != SendTarget::Aicore && !self.auth.is_ready() => {
-                self.login()
-            }
-            Some(Check::Harness) => self.open_settings(account::SettingsTab::Harness),
-            Some(Check::Changes) => {
-                self.editor.mode = editor::SidebarMode::Git;
-                self.goto_view(View::Editor);
-            }
-            Some(Check::Mcp) => self.open_tools(ToolsTab::Mcp),
-            None => {}
+        if let Some((target, agent)) = choice {
+            self.prefs.selected_acp_agent = agent;
+            self.set_send_target(target);
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn chip(&self, ui: &mut Ui, r: Rect, salt: &str, icon: Icon, label: &str, tip: &str, kind: Chip) -> bool {
-        ui.painter().rect_filled(r, 8, theme::surface());
-        let resp = hit(ui, r, salt).on_hover_text(tip);
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-        let (ink, edge) = match kind {
-            Chip::Status => (theme::sub(), Color32::TRANSPARENT),
-            Chip::Problem => (theme::amber(), theme::amber().gamma_multiply(0.6)),
-            Chip::Action => (theme::fg(), theme::border()),
-        };
-        ui.painter().rect_stroke(r, 8, Stroke::new(1., edge), StrokeKind::Inside);
-        snapicon::paint(ui.painter(), pos2(r.left() + 15., r.center().y), icon, 12.5, ink, 0.);
-        centered_label(
-            ui,
-            pos2(r.left() + 28., r.center().y),
-            label,
+    pub(super) fn home_bots(&mut self, ui: &mut Ui, area: Rect, bots: &[cloud::Bot]) {
+        let icon = self.card(ui, area, "Your bots");
+        snapicon::paint(ui.painter(), icon, Icon::Bot, 14., theme::fg2(), 0.);
+        let all = rect(pos2(area.right() - 78., area.top() + 8.), 68., 26.);
+        if hit(ui, all, "home_bots_all").clicked() {
+            self.open_bots_page();
+        }
+        ui.painter().text(
+            all.center(),
+            Align2::CENTER_CENTER,
+            "View all",
             FontId::proportional(12.5),
-            ink,
-            r.width() - 36.,
+            theme::fg2(),
         );
-        resp.clicked()
-    }
-
-    /// Up to three starting points, most specific first. Prompts only fill the composer.
-    fn starters(&self, entries: &[Entry]) -> Vec<Starter> {
-        let prompt = |icon, label: String, text: String| Starter {
-            icon,
-            label,
-            action: StarterAction::Prompt(text),
-        };
-        let info = &self.git.info;
-        let cloud = self.send_target() == SendTarget::Cloud;
-        let mut out = Vec::new();
-        if let Some(e) = entries
-            .iter()
-            .filter(|e| !e.done && e.status == board::Status::Recent && e.cwd == self.folder)
-            .max_by_key(|e| e.stamp)
-        {
-            out.push(Starter {
-                icon: Icon::History,
-                label: format!("Continue “{}”", short(&e.title, 28)),
-                action: StarterAction::Open(e.clone()),
+        let width = (area.width() - 12.) / bots.len() as f32;
+        let mut open = None;
+        for (i, bot) in bots.iter().enumerate() {
+            if !bot.avatar_url.is_empty() && !self.bots_page.avatars.contains_key(&bot.avatar_url) {
+                self.bots_page.request_avatar(&self.ctx, &bot.avatar_url);
+            }
+            let r = rect(
+                pos2(area.left() + 6. + i as f32 * width, area.top() + 42.),
+                width,
+                50.,
+            );
+            let resp = hit(ui, r, &format!("home_bot_{}", bot.id)).on_hover_text(if bot.description.is_empty() {
+                &bot.name
+            } else {
+                &bot.description
             });
-        }
-        // A cloud machine cannot see uncommitted work.
-        if !cloud && !info.changed.is_empty() {
-            let n = info.changed.len();
-            out.push(prompt(
-                Icon::Eye,
-                format!("Review {n} uncommitted {}", if n == 1 { "change" } else { "changes" }),
-                "Review my uncommitted changes. Look for bugs, missing tests and unsafe code, then list what you find by severity. Don't change files yet.".into(),
-            ));
-        }
-        let repo = git::remote_repo_name(&info.remote).unwrap_or_default();
-        if let Some(pr) = self
-            .cloud
-            .snap
-            .prs
-            .iter()
-            .chain(&self.github.prs)
-            .filter(|pr| pr.state == "OPEN" && !repo.is_empty() && pr.repo.rsplit('/').next() == Some(repo))
-            .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-        {
-            out.push(prompt(
-                Icon::GitPr,
-                format!("Get PR #{} ready", pr.number),
-                format!("Get this pull request ready to merge: {}\nCheck failing CI and unresolved review comments, then fix what is needed.", pr.url),
-            ));
-        }
-        if info.is_repo {
-            out.push(prompt(
-                Icon::Bug,
-                "Fix failing tests".into(),
-                "Run the test suite, find the root cause of any failures and fix them. If everything passes, tell me which risky code has no tests.".into(),
-            ));
-            out.push(prompt(
-                Icon::BookOpen,
-                "Explain this project".into(),
-                "Explain how this project is structured: the main parts, how data flows between them, and how to build and test it.".into(),
-            ));
-        }
-        out.truncate(3);
-        out
-    }
-
-    pub(super) fn starter_chips(&mut self, ui: &mut Ui, r: Rect, entries: &[Entry]) {
-        let mut x = r.left();
-        let mut picked = None;
-        for (i, starter) in self.starters(entries).into_iter().enumerate() {
-            let width = text_width(ui, &starter.label, FontId::proportional(12.5)) + 38.;
-            if x + width > r.right() {
-                break;
-            }
-            let chip = rect(pos2(x, r.top()), width, r.height());
-            x += width + 8.;
-            let tip = match &starter.action {
-                StarterAction::Prompt(text) => text.as_str(),
-                StarterAction::Open(e) => e.title.as_str(),
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &bot.name));
+            bots_page::paint_avatar(
+                ui,
+                self.bots_page.avatars.get(&bot.avatar_url),
+                pos2(r.left() + 24., r.center().y),
+                15.,
+                &bot.name,
+                bots_page::bot_accent(Some(bot)),
+            );
+            let badge = bot.is_unread || bot.has_unseen_asks;
+            let left = r.left() + 48.;
+            let room = (r.right() - left - if badge { 24. } else { 10. }).max(10.);
+            centered_label(ui, pos2(left, r.center().y - 8.), &bot.name, semi(13.), theme::fg(), room);
+            let sub = if bot.has_unseen_asks {
+                "Needs your review"
+            } else if !bot.latest_message.trim().is_empty() {
+                bot.latest_message.trim()
+            } else if !bot.description.trim().is_empty() {
+                bot.description.trim()
+            } else {
+                "Open chat"
             };
-            if self.chip(ui, chip, &format!("starter_{i}"), starter.icon, &starter.label, tip, Chip::Action) {
-                picked = Some(starter.action);
+            centered_label(ui, pos2(left, r.center().y + 9.), sub, FontId::proportional(12.), theme::sub(), room);
+            if badge {
+                let ink = if bot.has_unseen_asks { theme::amber() } else { theme::primary() };
+                ui.painter().circle_filled(pos2(r.right() - 14., r.center().y), 3.5, ink);
+            }
+            if resp.clicked() {
+                open = Some(bot.id.clone());
             }
         }
-        match picked {
-            Some(StarterAction::Prompt(text)) => {
-                self.draft = text;
-                self.focus_prompt = true;
-            }
-            Some(StarterAction::Open(entry)) => self.open_entry(entry),
-            None => {}
+        if let Some(id) = open {
+            self.open_cloud_bot_page(&id);
         }
     }
+}
+
+/// A quiet button in the composer tray. Advances `x`, or returns `None` when it does not fit.
+#[allow(clippy::too_many_arguments)]
+fn tray_button(
+    ui: &mut Ui,
+    x: &mut f32,
+    end: f32,
+    y: f32,
+    icon: Icon,
+    label: &str,
+    chevron: bool,
+    tip: &str,
+) -> Option<Response> {
+    let label = short(label, 26);
+    let extra = if chevron { 48. } else { 36. };
+    let width = text_width(ui, &label, FontId::proportional(13.)) + extra;
+    if *x + width > end {
+        return None;
+    }
+    let r = rect(pos2(*x, y - 14.), width, 28.);
+    *x += width + 4.;
+    let resp = hit(ui, r, tip).on_hover_text(tip);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    let ink = theme::sub().lerp_to_gamma(theme::fg(), motion::hover(ui.ctx(), &resp));
+    snapicon::paint(ui.painter(), pos2(r.left() + 15., y), icon, 14., ink, 0.);
+    ui.painter().text(
+        pos2(r.left() + 28., y),
+        Align2::LEFT_CENTER,
+        &label,
+        FontId::proportional(13.),
+        ink,
+    );
+    if chevron {
+        art::chevron(ui.painter(), pos2(r.right() - 11., y), Vec2::DOWN, ink);
+    }
+    Some(resp)
+}
+
+fn menu_row(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> bool {
+    let (r, resp) = hover_row(ui, 30.);
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
+    snapicon::paint(ui.painter(), pos2(r.left() + 15., r.center().y), icon, 13.5, theme::fg2(), 0.);
+    centered_label(
+        ui,
+        pos2(r.left() + 32., r.center().y),
+        label,
+        FontId::proportional(13.5),
+        theme::fg(),
+        r.width() - 60.,
+    );
+    if selected {
+        snapicon::paint(ui.painter(), pos2(r.right() - 14., r.center().y), Icon::Check, 12., theme::fg(), 0.);
+    }
+    resp.clicked()
 }
 
 #[cfg(test)]

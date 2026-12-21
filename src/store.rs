@@ -60,6 +60,76 @@ pub struct Prefs {
     pub selected_acp_agent: String,
     #[serde(default)]
     pub aicore: crate::byom::AicorePrefs,
+    #[serde(default)]
+    pub cloud: CloudPrefs,
+}
+
+/// Devin Cloud has its own modes and models. The choices come from the last cloud session.
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct CloudPrefs {
+    pub mode: String,
+    pub model: String,
+    pub modes: Vec<crate::agent::ConfigChoice>,
+    pub models: Vec<crate::agent::ConfigChoice>,
+    pub groups: std::collections::HashMap<String, String>,
+}
+
+/// Saves preferences in order on one thread. Only the newest of several waiting copies is written.
+pub struct PrefsWriter {
+    tx: Option<std::sync::mpsc::Sender<Prefs>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    errors: std::sync::mpsc::Receiver<io::Error>,
+    path: PathBuf,
+}
+
+impl PrefsWriter {
+    pub fn new(path: PathBuf) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<Prefs>();
+        let (failed, errors) = std::sync::mpsc::channel();
+        let file = path.clone();
+        let thread = std::thread::spawn(move || {
+            while let Ok(mut prefs) = rx.recv() {
+                while let Ok(newer) = rx.try_recv() {
+                    prefs = newer;
+                }
+                if let Err(e) = save_json(&file, &prefs) {
+                    let _ = failed.send(e);
+                }
+            }
+        });
+        Self {
+            tx: Some(tx),
+            thread: Some(thread),
+            errors,
+            path,
+        }
+    }
+
+    pub fn save(&self, prefs: Prefs) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(prefs);
+        }
+    }
+
+    pub fn error(&self) -> Option<io::Error> {
+        self.errors.try_recv().ok()
+    }
+
+    /// Wait until everything queued is on disk, then keep accepting saves.
+    pub fn flush(&mut self) {
+        let path = self.path.clone();
+        *self = Self::new(path);
+    }
+}
+
+impl Drop for PrefsWriter {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 pub fn load(path: &Path) -> io::Result<Vec<Session>> {
@@ -278,6 +348,22 @@ fn corrupt_prefs_are_kept_before_defaults_can_replace_them() -> io::Result<()> {
 
     assert!(save_prefs(&path, &startup.prefs, true).is_err());
     Ok(())
+}
+
+#[test]
+fn queued_prefs_reach_the_disk_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let mut writer = PrefsWriter::new(path.clone());
+    for i in 0..50 {
+        writer.save(Prefs {
+            model: format!("m{i}"),
+            ..Default::default()
+        });
+    }
+    writer.flush();
+    assert_eq!(load_prefs(&path).prefs.model, "m49");
+    assert!(writer.error().is_none());
 }
 
 #[test]

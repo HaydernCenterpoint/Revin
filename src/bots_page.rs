@@ -1383,7 +1383,7 @@ impl App {
             self.bots_page.sidebar_open,
         );
         let target_side_w = if theme::desktop() {
-            (area.width() - drawer_w - 320.).clamp(0., 300.)
+            (area.width() - drawer_w - 320.).clamp(0., 256.)
         } else {
             236.
         };
@@ -2893,9 +2893,9 @@ impl App {
         let send_ink = if sending {
             Color32::WHITE
         } else if can_send {
-            theme::bg()
+            theme::solid_bg()
         } else {
-            theme::bg().gamma_multiply(0.8)
+            theme::solid_bg().gamma_multiply(0.8)
         };
         ui.painter().circle_filled(send_r.center(), 13.5, send_fill);
         if sending {
@@ -2904,7 +2904,6 @@ impl App {
             art::arrow_up(ui.painter(), send_r.center(), send_ink);
         }
         let send_clicked = send_resp.clicked();
-        let send_clicked = self.native.send_button(ui, &send_resp, self.chat.tab_id, sending, can_send || sending) || send_clicked;
         if send_clicked {
             if sending {
                 self.stop();

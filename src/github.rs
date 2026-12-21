@@ -604,22 +604,32 @@ fn fetch_activity(target: Option<&str>) -> Result<GithubActivity, String> {
     parse_activity_response(&resp)
 }
 
-/// The signed-in GitHub login and the PRs to show.
-fn fetch(repos: &[PathBuf]) -> Result<(String, Vec<CloudPr>), String> {
-    let token = github_token()?;
-    let auth = format!("Bearer {token}");
-    let get = |path: &str| {
+/// Read access to the GitHub API with one lookup of the stored token.
+pub struct Api(String);
+
+impl Api {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self(format!("Bearer {}", github_token()?)))
+    }
+
+    pub fn get(&self, path: &str) -> Result<Value, String> {
         crate::cloud::curl_json(
             "GET",
             &format!("{API}{path}"),
             &[
-                ("Authorization", &auth),
+                ("Authorization", &self.0),
                 ("Accept", "application/vnd.github+json"),
                 ("User-Agent", "devin-rust"),
             ],
             None,
         )
-    };
+    }
+}
+
+/// The signed-in GitHub login and the PRs to show.
+fn fetch(repos: &[PathBuf]) -> Result<(String, Vec<CloudPr>), String> {
+    let api = Api::new()?;
+    let get = |path: &str| api.get(path);
     let login = get("/user")?["login"].as_str().unwrap_or_default().to_string();
 
     let mut prs = Vec::new();

@@ -23,12 +23,16 @@ pub enum ThemeId {
     Abyss,
     Bloom,
     DevinDark,
+    Transparent,
+    LiquidGlass,
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 15] = [
+    pub const ALL: [ThemeId; 17] = [
         ThemeId::DesktopLight,
         ThemeId::DesktopDark,
+        ThemeId::Transparent,
+        ThemeId::LiquidGlass,
         ThemeId::FlexokiLight,
         ThemeId::TokyoNight,
         ThemeId::Tide,
@@ -61,6 +65,8 @@ impl ThemeId {
             ThemeId::DesktopDark => 12,
             ThemeId::FlexokiLight => 13,
             ThemeId::TokyoNight => 14,
+            ThemeId::Transparent => 15,
+            ThemeId::LiquidGlass => 16,
         }
     }
 
@@ -379,6 +385,44 @@ pub const PALETTES: [Palette; ThemeId::ALL.len()] = [
             rgb(192, 202, 245),
         )
     },
+    Palette {
+        chrome: rgb(20, 21, 24),
+        surface_alt: rgb(40, 42, 47),
+        fg2: rgb(190, 193, 200),
+        sub: rgb(168, 172, 181),
+        ..make(
+            ThemeId::Transparent,
+            "Transparent",
+            "Your desktop shows through",
+            false,
+            false,
+            rgb(17, 18, 21),
+            rgb(30, 32, 36),
+            rgb(110, 165, 255),
+            rgb(150, 190, 255),
+            rgb(14, 18, 26),
+            rgb(242, 243, 246),
+        )
+    },
+    Palette {
+        chrome: rgb(26, 30, 42),
+        surface_alt: rgb(48, 54, 72),
+        fg2: rgb(200, 206, 220),
+        sub: rgb(176, 184, 202),
+        ..make(
+            ThemeId::LiquidGlass,
+            "Liquid Glass",
+            "Blurred desktop, lit glass",
+            false,
+            false,
+            rgb(22, 26, 38),
+            rgb(36, 41, 57),
+            rgb(122, 176, 255),
+            rgb(186, 156, 255),
+            rgb(12, 18, 32),
+            rgb(246, 248, 255),
+        )
+    },
 ];
 
 /// Use the unified Desktop layout across every theme palette.
@@ -407,7 +451,7 @@ pub fn classic_horizon() -> bool {
     current().classic_horizon
         || match HORIZON.load(Ordering::Relaxed) {
             0 => current_id() == ThemeId::DesktopDark,
-            mode => mode == 1,
+            mode => mode == 1 && glass().is_none(),
         }
 }
 
@@ -427,29 +471,65 @@ pub fn current() -> &'static Palette {
     &PALETTES[idx]
 }
 
+/// Themes that let the desktop show through the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Glass {
+    Clear,
+    Liquid,
+}
+
+pub fn glass_for(id: ThemeId) -> Option<Glass> {
+    match id {
+        ThemeId::Transparent => Some(Glass::Clear),
+        ThemeId::LiquidGlass => Some(Glass::Liquid),
+        _ => None,
+    }
+}
+
+pub fn glass() -> Option<Glass> {
+    if high_contrast() {
+        return None;
+    }
+    glass_for(current_id())
+}
+
+fn with_alpha(c: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+/// The one layer under everything else. In glass themes it alone darkens the desktop, and the
+/// regions above it only add a slight tint, so overlapping fills do not build up.
+pub fn base() -> Color32 {
+    match glass() {
+        None => current().chrome,
+        Some(Glass::Clear) => with_alpha(current().bg, 172),
+        Some(Glass::Liquid) => with_alpha(current().bg, 118),
+    }
+}
+
+/// Opaque background color, for ink on light fills and for drawing over other content.
+pub fn solid_bg() -> Color32 {
+    current().bg
+}
+
 pub fn is_light() -> bool {
     current().light
 }
 pub fn bg() -> Color32 {
-    current().bg
+    if glass().is_some() { Color32::TRANSPARENT } else { current().bg }
 }
 pub fn surface() -> Color32 {
-    current().surface
-}
-pub fn window_bar_for(id: ThemeId) -> Color32 {
-    if id == ThemeId::DesktopDark {
-        Color32::from_rgb(49, 50, 50)
-    } else {
-        id.palette().chrome
+    match glass() {
+        None => current().surface,
+        Some(Glass::Clear) => with_alpha(current().surface, 190),
+        Some(Glass::Liquid) => with_alpha(current().surface, 150),
     }
 }
-
-pub fn window_bar() -> Color32 {
-    window_bar_for(current_id())
-}
-
 pub fn desktop_card() -> Color32 {
-    if current_id() == ThemeId::DesktopDark {
+    // Menus and dialogs have to stay readable over anything.
+    if glass().is_some() {
+        with_alpha(current().surface, 240)
+    } else if current_id() == ThemeId::DesktopDark {
         Color32::from_gray(37)
     } else {
         surface()
@@ -457,9 +537,15 @@ pub fn desktop_card() -> Color32 {
 }
 
 pub fn surface_alt() -> Color32 {
+    if glass().is_some() {
+        return Color32::from_white_alpha(18);
+    }
     current().surface_alt
 }
 pub fn chrome() -> Color32 {
+    if glass().is_some() {
+        return Color32::from_black_alpha(46);
+    }
     current().chrome
 }
 pub fn primary() -> Color32 {
@@ -533,15 +619,6 @@ pub fn border_subtle() -> Color32 {
         return if is_light() { Color32::from_black_alpha(15) } else { Color32::from_white_alpha(10) };
     }
     tint(if is_light() { 18 } else { 13 })
-}
-
-pub fn send_pill_ink() -> Color32 {
-    let p = current();
-    if p.classic_horizon {
-        Color32::from_gray(28)
-    } else {
-        p.on_primary
-    }
 }
 
 pub fn hex(c: Color32) -> String {

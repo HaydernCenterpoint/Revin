@@ -78,10 +78,6 @@ fn identify(id: &str, name: &str, family: &str) -> Option<Brand> {
     None
 }
 
-pub(crate) fn logo_bytes(id: &str, name: &str) -> Option<&'static [u8]> {
-    identify(id, name, "").map(|brand| brand.model.bytes)
-}
-
 /// Top flagship families surfaced under "Recommended" in order.
 const RECOMMENDED: &[&str] = &[
     "SWE-2.1",
@@ -932,8 +928,6 @@ pub enum SendTarget {
 pub enum HomeSendAction {
     StartBackground,
     SaveDraft,
-    Target(SendTarget),
-    CloudSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -978,7 +972,8 @@ pub fn send_split_button(
     ui: &mut Ui,
     r: Rect,
     salt: &str,
-    _stop: bool,
+    stop: bool,
+    ready: bool,
     primary_tip: &str,
 ) -> (Response, Response) {
     let p = ui.painter().clone();
@@ -993,7 +988,24 @@ pub fn send_split_button(
         .on_hover_text("More send options")
         .on_hover_cursor(CursorIcon::PointingHand);
 
-    let ink = theme::send_pill_ink();
+    let t = motion::reveal(ui.ctx(), main_resp.id.with("ready"), ready);
+    let fill = theme::tint(30).lerp_to_gamma(theme::primary(), t);
+    let ink = theme::sub().lerp_to_gamma(theme::on_primary(), t);
+    let radius = (r.height() * 0.5) as u8;
+    p.rect_filled(r, radius, fill);
+    p.rect_filled(r, radius, motion::hover_fill(ui.ctx(), &main_resp, 26));
+    p.vline(
+        more_r.left(),
+        r.shrink2(vec2(0., 8.)).y_range(),
+        Stroke::new(1., ink.gamma_multiply(0.3)),
+    );
+    let center = main_r.center() + vec2(1.5, 0.);
+    if stop {
+        p.rect_filled(Rect::from_center_size(center, vec2(9., 9.)), 2, ink);
+    } else {
+        art::arrow_up(&p, center, ink);
+    }
+    art::chevron(&p, more_r.center() - vec2(1.5, 0.), Vec2::DOWN, ink);
     for response in [&main_resp, &more_resp] {
         if response.has_focus() {
             p.rect_stroke(
@@ -1124,8 +1136,6 @@ pub fn show_home_send_menu(
     anchor: &Response,
     has_draft: bool,
     has_files: bool,
-    target: SendTarget,
-    platform: &mut agent::CloudPlatform,
 ) -> Option<HomeSendAction> {
     let mut action = None;
     let empty_tip = (!has_draft).then_some("Type a prompt first");
@@ -1159,54 +1169,6 @@ pub fn show_home_send_menu(
         ) {
             action = Some(HomeSendAction::SaveDraft);
             ui.close();
-        }
-        ui.add_space(3.);
-        ui.separator();
-        section_header(ui, "Where to run");
-        for (t, icon, label, tip) in [
-            (SendTarget::Local, snapicon::Icon::Monitor, "Local", None),
-            (SendTarget::Cloud, snapicon::Icon::Cloud, "Devin Cloud", None),
-            (
-                SendTarget::Aicore,
-                snapicon::Icon::Bot,
-                "aicore (your model)",
-                Some("Built-in agent core talking to your own model API. Configure it in Settings > Harness."),
-            ),
-        ] {
-            if send_menu_row(ui, icon, label, &[], target == t, true, false, tip) {
-                action = Some(HomeSendAction::Target(t));
-                ui.close();
-            }
-        }
-        if target == SendTarget::Cloud {
-            use agent::CloudPlatform;
-            ui.separator();
-            section_header(ui, "Cloud machine");
-            ui.horizontal_wrapped(|ui| {
-                for choice in [
-                    CloudPlatform::Automatic,
-                    CloudPlatform::Ubuntu,
-                    CloudPlatform::MacOs,
-                    CloudPlatform::Windows,
-                ] {
-                    if ui.selectable_value(platform, choice, choice.label()).clicked() {
-                        ui.close();
-                    }
-                }
-            });
-            if send_menu_row(
-                ui,
-                snapicon::Icon::Settings,
-                "Cloud settings",
-                &[],
-                false,
-                true,
-                false,
-                None,
-            ) {
-                action = Some(HomeSendAction::CloudSettings);
-                ui.close();
-            }
         }
     });
     action
@@ -2180,7 +2142,9 @@ pub fn show_menu(
                             if visible.is_empty() {
                                 ui.add_space(8.);
                                 ui.label(
-                                    RichText::new(if models.is_empty() {
+                                    RichText::new(if models.is_empty() && cloud_groups.is_some() {
+                                        "Cloud models are listed after your first Cloud session. Until then Devin picks one."
+                                    } else if models.is_empty() {
                                         "Loading models..."
                                     } else {
                                         "No matching models"

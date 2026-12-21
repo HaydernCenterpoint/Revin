@@ -13,6 +13,9 @@ impl Painter {
             self.add(shape);
         }
     }
+    pub fn pointer_hover_pos(&self) -> Option<Pos2> {
+        self.ctx.pointer_hover_pos()
+    }
     pub fn with_clip_rect(&self, r: Rect) -> Self {
         Self {
             clip: self.clip.intersect(r),
@@ -598,9 +601,6 @@ impl Ui {
     }
     pub fn scroll_to_rect(&self, r: Rect, align: Option<Align>) {
         self.ctx().memory_mut(|m| m.scroll_to = Some((r, align)));
-    }
-    pub fn scroll_with_delta(&mut self, d: Vec2) {
-        self.scroll_delta += d;
     }
     pub fn scope_builder<R>(
         &mut self,
