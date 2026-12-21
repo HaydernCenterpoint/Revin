@@ -1922,7 +1922,9 @@ impl App {
         // Each new screen fades in while rising into place.
         // Split view is the same screen with a pane beside it, and a title can change mid-session.
         let screen_view = if self.view == View::Split { View::Sessions } else { self.view };
-        let key = Id::unique((screen_view, self.chatting, self.chat.tab_id, signed_in));
+        // Every empty Home looks the same, so a new tab does not fade it in again.
+        let session = if self.chatting { self.chat.tab_id } else { 0 };
+        let key = Id::unique((screen_view, self.chatting, session, signed_in));
         let now = ctx.input(|i| i.time);
         if key != self.screen_key {
             self.screen_key = key;

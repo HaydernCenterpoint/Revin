@@ -271,10 +271,14 @@ fn extract_tool_content(val: &Value, files: &mut Vec<ToolFile>) -> String {
 }
 
 impl Chat {
-    pub fn draft(title: String) -> Self {
+    pub fn next_tab_id() -> u64 {
         static NEXT_TAB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT_TAB.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn draft(title: String) -> Self {
         Self {
-            tab_id: NEXT_TAB.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            tab_id: Self::next_tab_id(),
             title: if title.is_empty() {
                 "Draft".into()
             } else {

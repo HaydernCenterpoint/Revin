@@ -163,6 +163,7 @@ pub struct Desktop {
     pub automations: automations::Automations,
     pub palette: bool,
     pub(super) closed_tab: Option<sessions::ClosedTab>,
+    pub(super) tab_strip: agents_window::TabStrip,
     pub analysis: Option<analysis::Request>,
     pub query: String,
     cursor: usize,

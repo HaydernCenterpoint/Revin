@@ -2,6 +2,50 @@
 use super::*;
 use snapicon::Icon;
 
+/// Animates the title bar tabs. A new tab grows in and its neighbours make room; closing one lets
+/// them slide back. Switching tabs only reorders them, so that happens at once.
+#[derive(Default)]
+pub(super) struct TabStrip {
+    ids: Vec<u64>,
+    born: Vec<u64>,
+    since: f64,
+    from: std::collections::HashMap<u64, f32>,
+    shown: std::collections::HashMap<u64, f32>,
+}
+
+impl TabStrip {
+    const SECONDS: f32 = 0.24;
+
+    fn update(&mut self, ids: Vec<u64>, now: f64) {
+        if self.ids == ids {
+            return;
+        }
+        self.born.clear();
+        self.from.clear();
+        if !self.ids.is_empty() && self.ids.len() != ids.len() {
+            self.since = now;
+            self.from.clone_from(&self.shown);
+            if ids.len() > self.ids.len() {
+                self.born = ids.iter().copied().filter(|id| !self.ids.contains(id)).collect();
+            }
+        }
+        self.shown.retain(|id, _| *id == 0 || ids.contains(id));
+        self.ids = ids;
+    }
+
+    /// Where to draw a tab whose resting place is `x`, and how far it has opened.
+    fn place(&mut self, id: u64, x: f32, t: f32) -> (f32, f32) {
+        if self.born.contains(&id) {
+            self.shown.insert(id, x);
+            return (x, t);
+        }
+        let from = self.from.get(&id).copied().unwrap_or(x);
+        let x = from + (x - from) * t;
+        self.shown.insert(id, x);
+        (x, 1.)
+    }
+}
+
 impl App {
     /// The shared title bar: sidebar controls over the sidebar, then history and the open sessions.
     pub(super) fn shared_title(&mut self, ui: &mut Ui, bar: Rect, caption: f32, sidebar_w: f32) {
@@ -60,6 +104,17 @@ impl App {
                 self.chat_title(),
             ),
         };
+        if self.chat.tab_id == 0 {
+            self.chat.tab_id = agent::Chat::next_tab_id();
+        }
+        let active_id = self.chat.tab_id;
+        let ids = std::iter::once(active_id)
+            .chain(self.background.iter().map(|tab| tab.chat.tab_id))
+            .collect();
+        let now = ui.input(|i| i.time);
+        let mut strip = std::mem::take(&mut self.desktop.tab_strip);
+        strip.update(ids, now);
+        let strip_t = motion::progress(ui.ctx(), now - strip.since, TabStrip::SECONDS);
         // Reserve the overflow button while more tabs might follow.
         let overflow_width = 30.;
         let reserve = if self.background.is_empty() {
@@ -73,7 +128,9 @@ impl App {
         let closable = width >= 92. && (!home || !self.background.is_empty());
         let mut close_active = false;
         if width >= 56. {
-            let tab = rect(pos2(start, y - 14.), width, 28.);
+            let (x, open) = strip.place(active_id, start, strip_t);
+            let tab = rect(pos2(x, y - 14.), width, 28.);
+            let ui = &mut opening_tab(ui, tab, active_id, open);
             ui.painter().rect_filled(tab, 6, theme::tint(15));
             let resp = ui.interact(tab, ui.scope_id().with("desktop_tab"), Sense::hover()).on_hover_text(&heading);
             let center = tab.left_center() + vec2(14., 0.);
@@ -136,7 +193,9 @@ impl App {
                 plus_x += overflow_width;
                 break;
             }
-            let bounds = rect(pos2(plus_x - 14., y - 14.), width, 28.);
+            let (x, open) = strip.place(tab.chat.tab_id, plus_x - 14., strip_t);
+            let bounds = rect(pos2(x, y - 14.), width, 28.);
+            let ui = &mut opening_tab(ui, bounds, tab.chat.tab_id, open);
             let response =
                 hit(ui, bounds, &format!("window_tab_{index}")).on_hover_text(tab.title());
             selection_fill(ui, bounds, &response, false);
@@ -155,6 +214,9 @@ impl App {
             }
             plus_x += width + 4.;
         }
+        // Tab ids start at 1, so 0 is free for the button after the last tab.
+        let (plus_x, _) = strip.place(0, plus_x, strip_t);
+        self.desktop.tab_strip = strip;
         if close_active {
             self.close_window_tab();
         } else if let Some(index) = close {
@@ -389,6 +451,17 @@ impl App {
     }
 }
 
+/// A tab is revealed from its left edge while it opens.
+fn opening_tab(ui: &mut Ui, tab: Rect, id: u64, open: f32) -> Ui {
+    let mut child = ui.new_child(UiBuilder::new().id_salt(("tab", id)).max_rect(tab));
+    if open < 1. {
+        let shown = rect(tab.min, tab.width() * open, tab.height());
+        child.set_clip_rect(ui.clip_rect().intersect(shown));
+        child.multiply_opacity(open);
+    }
+    child
+}
+
 /// The close button at the right end of a tab. It is dim until the tab is active or hovered.
 fn tab_close(ui: &mut Ui, tab: Rect, salt: &str, strong: bool) -> bool {
     let r = Rect::from_center_size(tab.right_center() - vec2(14., 0.), Vec2::splat(20.));
@@ -403,4 +476,24 @@ fn tab_close(ui: &mut Ui, tab: Rect, salt: &str, strong: bool) -> bool {
     };
     art::icon_resp(ui, r.center(), Icon::Close, 11., ink, &resp);
     resp.clicked()
+}
+
+#[test]
+fn tabs_make_room_for_a_new_one_and_switch_at_once() {
+    let mut strip = TabStrip::default();
+    strip.update(vec![1], 0.);
+    assert_eq!(strip.place(1, 10., 1.), (10., 1.));
+    // Tab 2 opens in front and tab 1 moves over.
+    strip.update(vec![2, 1], 5.);
+    assert_eq!(strip.since, 5.);
+    assert_eq!(strip.place(2, 10., 0.), (10., 0.));
+    assert_eq!(strip.place(1, 110., 0.5), (60., 1.));
+    assert_eq!(strip.place(1, 110., 1.), (110., 1.));
+    // Switching reorders without motion.
+    strip.update(vec![1, 2], 9.);
+    assert_eq!(strip.place(1, 10., 0.), (10., 1.));
+    strip.place(2, 110., 1.);
+    // Closing tab 1 lets tab 2 slide back.
+    strip.update(vec![2], 12.);
+    assert_eq!(strip.place(2, 10., 0.), (110., 1.));
 }

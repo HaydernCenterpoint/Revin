@@ -563,7 +563,16 @@ impl App {
     }
 
     pub fn park_chat(&mut self) {
-        self.park_tab(None);
+        self.park_beside(None);
+    }
+
+    /// Park the active tab right after the one that replaces it, so the row only shifts.
+    fn park_beside(&mut self, page: Option<Page>) {
+        let count = self.background.len();
+        self.park_tab(page);
+        if self.background.len() > count {
+            self.background.rotate_right(1);
+        }
     }
 
     // Explicit window tabs also retain empty composers and the current settings/tools page.
@@ -583,6 +592,9 @@ impl App {
                     .map_or(self.draft.as_str(), |(name, _)| name.as_str());
                 let mut chat = Chat::draft(short(title, 40));
                 chat.inline_edit = self.chat.inline_edit.take();
+                if self.chat.tab_id != 0 {
+                    chat.tab_id = self.chat.tab_id;
+                }
                 self.chat = chat;
             }
             self.background.push(Tab {
@@ -683,7 +695,7 @@ impl App {
     }
 
     pub(super) fn new_window_tab(&mut self) {
-        self.park_tab(Some(self.page(self.view)));
+        self.park_beside(Some(self.page(self.view)));
         self.goto_view(View::Sessions);
         self.focus_prompt = true;
     }
@@ -736,7 +748,8 @@ impl App {
             folder: self.folder.clone(),
         });
         self.clear_chat();
-        if let Some(tab) = self.background.pop() {
+        if !self.background.is_empty() {
+            let tab = self.background.remove(0);
             self.restore_window_tab(tab);
         } else {
             self.goto_view(View::Sessions);
