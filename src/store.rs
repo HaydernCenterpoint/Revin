@@ -92,12 +92,53 @@ pub fn load_for_startup(path: &Path) -> StartupHistory {
 pub const HISTORY_READ_ONLY_NOTICE: &str =
     "Local history is read-only. Back up and repair sessions.json, then restart.";
 
-pub fn load_prefs(path: &Path) -> Prefs {
-    fs::read(path)
-        .ok()
-        .and_then(|d| serde_json::from_slice(&d).ok())
-        .unwrap_or_default()
+/// Unreadable preferences fall back to defaults. They hold bots and MCP servers, so the original
+/// file is copied aside first; if that fails, nothing may be saved over it.
+#[derive(Default)]
+pub struct StartupPrefs {
+    pub prefs: Prefs,
+    pub read_only: bool,
+    pub notice: Option<String>,
 }
+
+pub fn load_prefs(path: &Path) -> StartupPrefs {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return StartupPrefs::default(),
+        Err(_) => return prefs_read_only(),
+    };
+    if let Ok(prefs) = serde_json::from_slice(&data) {
+        return StartupPrefs {
+            prefs,
+            ..Default::default()
+        };
+    }
+    let backup = path.with_extension(format!(
+        "corrupt-{}.json",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    match fs::write(&backup, &data) {
+        Ok(()) => StartupPrefs {
+            notice: Some(format!(
+                "Settings could not be read and were reset. The old file was kept as {}.",
+                backup.display()
+            )),
+            ..Default::default()
+        },
+        Err(_) => prefs_read_only(),
+    }
+}
+
+fn prefs_read_only() -> StartupPrefs {
+    StartupPrefs {
+        read_only: true,
+        notice: Some(PREFS_READ_ONLY_NOTICE.into()),
+        ..Default::default()
+    }
+}
+
+pub const PREFS_READ_ONLY_NOTICE: &str =
+    "Settings are read-only. Back up and repair prefs.json, then restart.";
 
 pub fn save_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
     let dir = path.parent().unwrap();
@@ -123,7 +164,13 @@ pub fn save_history(path: &Path, items: &[Session], read_only: bool) -> io::Resu
     save_json(path, items)
 }
 
-pub fn save_prefs(path: &Path, prefs: &Prefs) -> io::Result<()> {
+pub fn save_prefs(path: &Path, prefs: &Prefs, read_only: bool) -> io::Result<()> {
+    if read_only {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            PREFS_READ_ONLY_NOTICE,
+        ));
+    }
     save_json(path, prefs)
 }
 
@@ -166,8 +213,8 @@ fn upgrades_preferences_and_persists_bot_and_mcp_choices() -> io::Result<()> {
     )?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("settings.json");
-    save_prefs(&path, &p)?;
-    let saved = load_prefs(&path);
+    save_prefs(&path, &p, false)?;
+    let saved = load_prefs(&path).prefs;
     assert_eq!(saved.model, "old");
     let servers = saved.desktop.mcp_servers();
     assert_eq!(servers.len(), 1);
@@ -213,10 +260,31 @@ fn first_launch_can_create_history() -> io::Result<()> {
 }
 
 #[test]
+fn corrupt_prefs_are_kept_before_defaults_can_replace_them() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("prefs.json");
+    let original = br#"{"bots":[{"name":"Scout""#;
+    fs::write(&path, original)?;
+
+    let startup = load_prefs(&path);
+    assert!(startup.notice.is_some() && !startup.read_only);
+    save_prefs(&path, &startup.prefs, startup.read_only)?;
+    let kept = fs::read_dir(dir.path())?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| *p != path)
+        .expect("backup");
+    assert_eq!(fs::read(kept)?, original);
+    assert!(load_prefs(&path).notice.is_none());
+
+    assert!(save_prefs(&path, &startup.prefs, true).is_err());
+    Ok(())
+}
+
+#[test]
 fn prefs_round_trip() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("prefs.json");
-    let mut p = load_prefs(&path);
+    let mut p = load_prefs(&path).prefs;
     p.done_ids.insert("slimy-slipper".into());
     p.mode = "smart".into();
     p.model = "swe-2-flash-medium".into();
@@ -232,8 +300,8 @@ fn prefs_round_trip() -> io::Result<()> {
     p.desktop.high_contrast = Some(false);
     p.desktop.keep_errors = true;
     p.desktop.celebration_effects = false;
-    save_prefs(&path, &p)?;
-    let loaded = load_prefs(&path);
+    save_prefs(&path, &p, false)?;
+    let loaded = load_prefs(&path).prefs;
     assert!(loaded.done_ids.contains("slimy-slipper"));
     assert_eq!(loaded.mode, "smart");
     assert_eq!(serde_json::to_value(loaded.desktop.board)?, board);

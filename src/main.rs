@@ -673,6 +673,7 @@ struct App {
     path: PathBuf,
     prefs_path: PathBuf,
     prefs: Prefs,
+    prefs_read_only: bool,
     sessions: Vec<Session>,
     history_read_only: bool,
     selected: Option<Selection>,
@@ -824,7 +825,7 @@ impl App {
     }
 
     pub fn save_prefs(&mut self) {
-        if let Err(e) = store::save_prefs(&self.prefs_path, &self.prefs) {
+        if let Err(e) = store::save_prefs(&self.prefs_path, &self.prefs, self.prefs_read_only) {
             self.notice = format!("Could not save preferences: {e}");
         }
     }
@@ -2337,7 +2338,11 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     let path = dir.join("sessions.json");
     let prefs_path = dir.join("prefs.json");
     let history = store::load_for_startup(&path);
-    let prefs = store::load_prefs(&prefs_path);
+    let store::StartupPrefs {
+        prefs,
+        read_only: prefs_read_only,
+        notice: prefs_notice,
+    } = store::load_prefs(&prefs_path);
     theme::set_high_contrast(
         prefs
             .desktop
@@ -2401,6 +2406,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         prefs,
         sessions: history.sessions,
         history_read_only: history.read_only,
+        prefs_read_only,
         selected: None,
         draft: String::new(),
         attachments: Vec::new(),
@@ -2411,7 +2417,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         notice: if history.read_only {
             store::HISTORY_READ_ONLY_NOTICE.into()
         } else {
-            String::new()
+            prefs_notice.unwrap_or_default()
         },
         sidebar: true,
         view: View::Sessions,
