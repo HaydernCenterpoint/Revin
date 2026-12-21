@@ -305,7 +305,8 @@ impl Horizon {
         }
         if self.animated && ui.input(|i| i.focused) {
             self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
-            ui.ctx().request_repaint();
+            // The drift is slow, and every frame rebuilds the whole UI, so 30 fps is enough.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         }
         let time = if self.animated { self.animation_time } else { 0. };
 
