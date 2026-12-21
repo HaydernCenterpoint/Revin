@@ -313,6 +313,8 @@ impl App {
         self.catalog.poll(&mut self.hub.config.model);
         self.model_probe.poll();
         self.git.poll();
+        self.poll_attachments();
+        self.editor.poll_diff();
         if self.github.poll() && self.prefs.desktop.celebration_effects {
             self.desktop.merge_effect = Some(std::time::Instant::now());
         }

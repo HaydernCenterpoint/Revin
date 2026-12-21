@@ -87,6 +87,7 @@ pub struct Editor {
     search_query: String,
     search: FolderSearch,
     pub diff_view: Option<(String, String)>,
+    diff_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
 
 #[derive(Default)]
@@ -269,9 +270,28 @@ impl Editor {
         Ok(())
     }
 
-    pub fn show_diff(&mut self, folder: &Path, rel: &str) {
-        self.diff_view = Some((rel.to_string(), git::diff_file(folder, rel)));
+    pub fn show_diff(&mut self, ctx: &Context, folder: &Path, rel: &str) {
+        self.diff_view = Some((rel.to_string(), "Loading diff...".into()));
         self.mode = SidebarMode::Git;
+        // Replacing the receiver drops the result of an earlier, slower diff.
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.diff_rx = Some(rx);
+        let (ctx, folder, rel) = (ctx.clone(), folder.to_path_buf(), rel.to_string());
+        std::thread::spawn(move || {
+            let _ = tx.send(git::diff_file(&folder, &rel));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn poll_diff(&mut self) {
+        if let Some(rx) = &self.diff_rx
+            && let Ok(diff) = rx.try_recv()
+        {
+            self.diff_rx = None;
+            if let Some((_, text)) = &mut self.diff_view {
+                *text = diff;
+            }
+        }
     }
 
     pub fn guard_exit(&mut self, ctx: &Context) {
@@ -759,7 +779,7 @@ impl App {
             }
         });
         if let Some(rel) = pick_diff {
-            self.editor.show_diff(&self.folder, &rel);
+            self.editor.show_diff(&self.ctx, &self.folder, &rel);
         }
     }
 

@@ -82,7 +82,7 @@ impl Chat {
                                 ui.label("This agent cannot accept images.");
                                 if ui.small_button("Remove images").clicked() {
                                     self.queue[index].files.retain(|(_, file)| {
-                                        matches!(file, crate::attachments::Content::Text(_))
+                                        !matches!(file, crate::attachments::Content::Image { .. })
                                     });
                                     if self.queue[index].text.trim().is_empty()
                                         && self.queue[index].files.is_empty()

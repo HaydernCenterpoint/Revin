@@ -1,6 +1,7 @@
 //! The composer's + menu, like the Devin app's: attach files, or add workspace files, folders,
 //! Git changes, MCP servers, skills, earlier conversations and terminal output as context.
 use super::*;
+use crate::attachments::Content;
 use std::path::Path;
 use tools_view::ToolsTab;
 
@@ -216,7 +217,6 @@ impl App {
         else {
             return;
         };
-        let listing = workspace_files(&dir);
         let label = dir
             .strip_prefix(&self.folder)
             .ok()
@@ -230,16 +230,16 @@ impl App {
                     format!("{name}/")
                 }
             });
-        let body = if listing.is_empty() {
-            format!("Directory {label} in {}\n(empty)", dir.display())
-        } else {
-            format!(
-                "Directory {label} in {}\n{}",
-                dir.display(),
-                listing.join("\n")
-            )
-        };
-        self.attachments.push((label, head(&body).into()));
+        let title = format!("Directory {label} in {}", dir.display());
+        let content = Content::load(&self.ctx, move || {
+            let listing = workspace_files(&dir);
+            Ok(if listing.is_empty() {
+                format!("{title}\n(empty)")
+            } else {
+                head(&format!("{title}\n{}", listing.join("\n")))
+            })
+        });
+        self.attachments.push((label, content));
     }
 
     fn apply_pick(&mut self, pick: Pick) {
@@ -247,20 +247,24 @@ impl App {
             Pick::AttachFiles => self.attach_file(),
             Pick::Directory => self.attach_folder(),
             Pick::WorkingChanges => {
-                match git::run_cmd("git", &["diff", "HEAD"], &self.folder) {
-                    Some(diff) if !diff.trim().is_empty() => {
-                        self.attachments.push(("git diff".into(), head(&diff).into()))
-                    }
-                    _ => self.notice = "No uncommitted changes".into(),
-                }
+                let folder = self.folder.clone();
+                let content = Content::load(&self.ctx, move || {
+                    git::run_cmd("git", &["diff", "HEAD"], &folder)
+                        .filter(|diff| !diff.trim().is_empty())
+                        .map(|diff| head(&diff))
+                        .ok_or_else(|| "No uncommitted changes".into())
+                });
+                self.attachments.push(("git diff".into(), content));
             }
             Pick::Commit(hash, subject) => {
-                match git::run_cmd("git", &["show", "--stat", "--patch", &hash], &self.folder) {
-                    Some(show) => self
-                        .attachments
-                        .push((format!("commit {hash} {subject}"), head(&show).into())),
-                    None => self.notice = format!("Could not read commit {hash}"),
-                }
+                let folder = self.folder.clone();
+                let label = format!("commit {hash} {subject}");
+                let content = Content::load(&self.ctx, move || {
+                    git::run_cmd("git", &["show", "--stat", "--patch", &hash], &folder)
+                        .map(|show| head(&show))
+                        .ok_or_else(|| format!("Could not read commit {hash}"))
+                });
+                self.attachments.push((label, content));
             }
             Pick::Mention(text) => {
                 if !self.draft.is_empty() && !self.draft.ends_with(char::is_whitespace) {

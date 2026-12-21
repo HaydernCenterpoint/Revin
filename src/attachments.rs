@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::{
     io::{Cursor, Read},
     path::Path,
+    sync::mpsc,
 };
 
 pub type Attachment = (String, Content);
@@ -15,6 +16,23 @@ pub enum Content {
         data: String,
         preview: TextureHandle,
     },
+    /// Text a worker is still collecting. The chip shows at once and moves with the prompt.
+    Loading(mpsc::Receiver<Result<String, String>>),
+}
+
+impl Content {
+    pub fn load(
+        ctx: &Context,
+        job: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+        Self::Loading(rx)
+    }
 }
 
 impl From<String> for Content {
@@ -79,11 +97,20 @@ pub fn has_image(files: &[Attachment]) -> bool {
 
 pub fn prompt_blocks(mut text: String, files: &[Attachment]) -> Vec<Value> {
     let mut blocks = vec![];
+    let mut attach = |name: &str, content: &str| {
+        text.push_str(&format!(
+            "\n\n<attached_file name=\"{name}\">\n{content}\n</attached_file>"
+        ))
+    };
     for (name, file) in files {
         match file {
-            Content::Text(content) => text.push_str(&format!(
-                "\n\n<attached_file name=\"{name}\">\n{content}\n</attached_file>"
-            )),
+            Content::Text(content) => attach(name, content),
+            // Sent before the worker finished: wait, so the prompt never loses its context.
+            Content::Loading(rx) => match rx.recv() {
+                Ok(Ok(content)) => attach(name, &content),
+                Ok(Err(e)) => attach(name, &format!("({e})")),
+                Err(_) => attach(name, "(could not be read)"),
+            },
             Content::Image { mime, data, .. } => {
                 blocks.push(json!({"type":"image","mimeType":mime,"data":data}))
             }
@@ -101,6 +128,28 @@ impl App {
         }
     }
 
+    pub fn poll_attachments(&mut self) {
+        let notice = &mut self.notice;
+        self.attachments.retain_mut(|(name, file)| {
+            let Content::Loading(rx) = file else {
+                return true;
+            };
+            match rx.try_recv() {
+                Ok(Ok(text)) => *file = Content::Text(text),
+                Ok(Err(e)) => {
+                    *notice = e;
+                    return false;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *notice = format!("Could not read {name}");
+                    return false;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            true
+        });
+    }
+
     pub fn attachment_chips(&mut self, ui: &mut Ui) {
         let mut remove = None;
         ScrollArea::horizontal()
@@ -115,8 +164,13 @@ impl App {
                                 ui.image((preview.id(), size * (240. / size.max_elem()).min(1.)));
                             });
                         }
+                        let loading = if matches!(content, Content::Loading(_)) {
+                            " (loading)"
+                        } else {
+                            ""
+                        };
                         if ui
-                            .small_button(format!("{}  ×", short(name, 36)))
+                            .small_button(format!("{}{loading}  ×", short(name, 36)))
                             .on_hover_text(format!("Remove {name}"))
                             .clicked()
                         {
@@ -134,6 +188,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prompts_wait_for_attachments_that_are_still_loading() {
+        let ctx = Context::default();
+        let slow = Content::load(&ctx, || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            Ok("late".into())
+        });
+        let failed = Content::load(&ctx, || Err("No uncommitted changes".into()));
+        let blocks = prompt_blocks("look".into(), &[("a".into(), slow), ("b".into(), failed)]);
+        assert_eq!(
+            blocks[0]["text"],
+            "look\n\n<attached_file name=\"a\">\nlate\n</attached_file>\n\n<attached_file name=\"b\">\n(No uncommitted changes)\n</attached_file>"
+        );
+    }
+
     #[test]
     fn images_use_their_actual_format_and_separate_acp_blocks() {
         let ctx = Context::default();

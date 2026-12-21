@@ -852,6 +852,9 @@ impl IdeState {
         self.install_rx = Some(rx);
         thread::spawn(move || {
             let res = download_and_install_rscode();
+            if let Ok(bin) = &res {
+                patch_managed_rscode_watermark(bin);
+            }
             let _ = tx.send(res);
             ctx.request_repaint();
         });

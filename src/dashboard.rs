@@ -2380,7 +2380,7 @@ impl App {
             cloud::open_url(&url);
         }
         if let Some(rel) = open_diff {
-            self.editor.show_diff(&self.folder, &rel);
+            self.editor.show_diff(&self.ctx, &self.folder, &rel);
             self.goto_view(View::Editor);
         }
     }
