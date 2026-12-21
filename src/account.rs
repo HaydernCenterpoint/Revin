@@ -145,7 +145,7 @@ fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static s
             SettingsTab::About,
             '\u{e897}',
             "About",
-            "Version details, runtime paths, and diagnostics",
+            "Version, runtime paths, diagnostics, and credits",
         ),
     ]
 }
@@ -2196,6 +2196,20 @@ impl App {
                     cloud::open_url(DEVIN_WEB);
                 }
             });
+        });
+        section(ui, "Credits", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Developed by");
+                ui.hyperlink_to("HaydernCenterpoint", "https://github.com/HaydernCenterpoint");
+                ui.label("and");
+                ui.hyperlink_to("cmdr-chara", "https://github.com/cmdr-chara");
+            });
+            ui.label(
+                RichText::new(
+                    "Devin Rust is an unofficial desktop client for Devin. The project is not affiliated with Cognition.",
+                )
+                .color(theme::sub()),
+            );
             ui.collapsing("GPUI Kit theme credits and license", |ui| {
                 ui.label("Flexoki Light by kepano and Tokyo Night by Folke Lemaitre, adapted for Devin Rust.");
                 ui.hyperlink_to("GPUI Kit themes", "https://github.com/longbridge/gpui-kit/tree/813b630/themes");
