@@ -121,3 +121,10 @@ start with an empty local history. This doesn't delete sessions hosted by Devin.
   and checks for conflicting disk changes before writing. Run `.\build.cmd test`.
   The native dashboard also exposes Cloud sessions, billing, GitHub pull
   requests, bots, automations, browser previews, worktrees and remote workspaces.
+
+## Credits
+
+[HaydernCenterpoint](https://github.com/HaydernCenterpoint) and
+[cmdr-chara](https://github.com/cmdr-chara) develop Devin Rust.
+
+Devin Rust is an unofficial desktop client for Devin. The project is not affiliated with Cognition.
