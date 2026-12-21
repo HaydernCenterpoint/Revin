@@ -387,7 +387,8 @@ pub fn desktop() -> bool {
 }
 
 static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
-static HORIZON_BG: AtomicBool = AtomicBool::new(false);
+/// 0: the theme decides, 1: always, 2: only the theme built around it.
+static HORIZON: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_high_contrast(enabled: bool) {
     HIGH_CONTRAST.store(enabled, Ordering::Relaxed);
@@ -397,12 +398,17 @@ pub fn high_contrast() -> bool {
     HIGH_CONTRAST.load(Ordering::Relaxed)
 }
 
-pub fn set_horizon_bg(enabled: bool) {
-    HORIZON_BG.store(enabled, Ordering::Relaxed);
+pub fn set_horizon(choice: Option<bool>) {
+    let mode = choice.map_or(0, |on| if on { 1 } else { 2 });
+    HORIZON.store(mode, Ordering::Relaxed);
 }
 
 pub fn classic_horizon() -> bool {
-    current().classic_horizon || HORIZON_BG.load(Ordering::Relaxed)
+    current().classic_horizon
+        || match HORIZON.load(Ordering::Relaxed) {
+            0 => current_id() == ThemeId::DesktopDark,
+            mode => mode == 1,
+        }
 }
 
 static ACTIVE_IDX: AtomicU8 = AtomicU8::new(0);

@@ -1,4 +1,5 @@
 use crate::{
+    horizon::{self, hash},
     snapicon::{self, Icon},
     theme::{self, ThemeId},
 };
@@ -22,42 +23,9 @@ pub struct Horizon {
     /// the sidebar or the terminal reveals or covers it without stretching it.
     pub canvas: Rect,
     pub animated: bool,
-}
-
-/// Stable per-pixel noise in 0..1 so the dither pattern does not shimmer when the texture is rebuilt.
-fn hash(x: u32, y: u32, salt: u32) -> f32 {
-    let mut h = x.wrapping_mul(0x8da6_b343) ^ y.wrapping_mul(0xd816_3841) ^ salt.wrapping_mul(0xcb1a_b31f);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0x5bd1_e995);
-    h ^= h >> 15;
-    (h & 0xffff) as f32 / 65535.
-}
-
-/// Light from the horizon band at normalized position (x, y) of the main area, as RGB in 0..255.
-/// The band runs from the upper left to the lower right: blue haze on top, a white and orange core
-/// and a thin red rim on the lower edge.
-fn band(x: f32, y: f32, blur: f32) -> [f32; 3] {
-    let rim = 0.17 + 0.45 * x + 0.24 * x * x;
-    let thickness = 1. - 0.35 * x;
-    let d = (y - rim) / thickness;
-    let glow = |center: f32, width: f32| (-((d - center) / (width + blur)).powi(2)).exp();
-    let brightness = 1. - 0.25 * x;
-    let layers = [
-        (glow(-0.17, 0.12), [12., 30., 74.]),
-        (glow(-0.1, 0.06), [36., 96., 200.]),
-        (glow(-0.052, 0.026), [130., 165., 210.]),
-        (glow(-0.028, 0.012), [240., 210., 165.]),
-        (glow(-0.014, 0.009), [250., 128., 40.]),
-        (glow(-0.002, 0.006), [222., 40., 22.]),
-        (glow(0.02, 0.03), [55., 10., 6.]),
-    ];
-    let mut out = [0.; 3];
-    for (weight, color) in layers {
-        for channel in 0..3 {
-            out[channel] += weight * color[channel] * brightness;
-        }
-    }
-    out.map(|v| v.min(255.))
+    /// Hold the horizon still behind screens with text to read.
+    pub still: bool,
+    worker: Option<horizon::Worker>,
 }
 
 fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -169,31 +137,22 @@ pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
 }
 
 fn build_glass(ctx: &Context, id: ThemeId) -> TextureHandle {
-    let (w, h) = (240usize, 160usize);
+    if theme::classic_horizon() {
+        let image = horizon::Renderer::new([0, 0]).glass(0.);
+        return ctx.load_texture("glass", image, TextureOptions::LINEAR);
+    }
+    let [w, h] = horizon::GLASS;
     let p = id.palette();
-    let pixels = if theme::classic_horizon() {
-        (0..w * h)
-            .map(|i| {
-                let [r, g, b] = band((i % w) as f32 / w as f32, (i / w) as f32 / h as f32, 0.035);
-                Color32::from_rgb(
-                    (20. + r * 0.17) as u8,
-                    (20. + g * 0.17) as u8,
-                    (22. + b * 0.17) as u8,
-                )
-            })
-            .collect()
-    } else {
-        (0..w * h)
-            .map(|i| {
-                let nx = (i % w) as f32 / w as f32;
-                let ny = (i / w) as f32 / h as f32;
-                let (density, mix) = theme_wave(id, nx, ny, 0.);
-                let wave_col = lerp_rgb(p.primary, p.accent, mix);
-                let tint = density * if p.light { 0.09 } else { 0.16 };
-                lerp_rgb(p.surface, wave_col, tint)
-            })
-            .collect()
-    };
+    let pixels = (0..w * h)
+        .map(|i| {
+            let nx = (i % w) as f32 / w as f32;
+            let ny = (i / w) as f32 / h as f32;
+            let (density, mix) = theme_wave(id, nx, ny, 0.);
+            let wave_col = lerp_rgb(p.primary, p.accent, mix);
+            let tint = density * if p.light { 0.09 } else { 0.16 };
+            lerp_rgb(p.surface, wave_col, tint)
+        })
+        .collect();
     ctx.load_texture("glass", ColorImage::new([w, h], pixels), TextureOptions::LINEAR)
 }
 
@@ -271,6 +230,8 @@ impl Horizon {
             glass_horizon: horizon,
             canvas: Rect::NOTHING,
             animated: true,
+            still: false,
+            worker: None,
         }
     }
 
@@ -303,10 +264,14 @@ impl Horizon {
             ui.painter().rect_filled(painted, 0, theme::bg());
             return painted;
         }
-        if self.animated && ui.input(|i| i.focused) {
+        let moving = self.animated && !(horizon && self.still) && ui.input(|i| i.focused);
+        if moving {
             self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
             // The drift is slow, and every frame rebuilds the whole UI, so 30 fps is enough.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            // The horizon's worker wakes the window itself.
+            if !horizon {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            }
         }
         let time = if self.animated { self.animation_time } else { 0. };
 
@@ -339,30 +304,25 @@ impl Horizon {
             .as_ref()
             .is_none_or(|(_, current, tid, gh)| *current != size || *tid != id || *gh != horizon)
         {
-            let [w, h] = size;
-            const BAYER: [f32; 16] = [
-                0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.,
-            ];
-            let pixels = (0..w * h)
-                .map(|i| {
-                    let (x, y) = ((i % w) as u32, (i / w) as u32);
-                    let [r, g, b] = band(x as f32 / w as f32, y as f32 / h as f32, 0.);
-                    let threshold = (BAYER[((y % 4) * 4 + x % 4) as usize] + 0.5) / 16.;
-                    let flicker = 0.8 + 0.4 * hash(x, y, 1);
-                    let channel = |light: f32, salt: u32| {
-                        let level = light * flicker / 255. * 5.;
-                        let quantized =
-                            (level + threshold - 0.5).round().clamp(0., 5.) / 5. * 255.;
-                        let speck = hash(x, y, salt).powi(12) * 70.;
-                        (7. + quantized * 0.94 + speck).min(255.) as u8
-                    };
-                    Color32::from_rgb(channel(r, 2), channel(g, 3), channel(b, 4))
-                })
-                .collect();
+            let renderer = horizon::Renderer::new(size);
+            self.glass.set(renderer.glass(time), TextureOptions::LINEAR);
             let texture = ui
                 .ctx()
-                .load_texture("horizon", ColorImage::new(size, pixels), TextureOptions::NEAREST);
+                .load_texture("horizon", renderer.grain(time), TextureOptions::NEAREST);
             self.grain = Some((texture, size, id, horizon));
+        }
+        if moving {
+            let worker = self.worker.get_or_insert_with(|| horizon::Worker::new(ui.ctx()));
+            if let Some(frame) = worker.take()
+                && frame.size == size
+                && let Some((texture, ..)) = &mut self.grain
+            {
+                texture.set(frame.grain, TextureOptions::NEAREST);
+                self.glass.set(frame.glass, TextureOptions::LINEAR);
+            }
+            worker.request(size, time);
+        } else if !self.animated {
+            self.worker = None;
         }
         if let Some((texture, _, _, _)) = &self.grain {
             ui.painter().image(texture.id(), painted, self.uv(painted), Color32::WHITE);

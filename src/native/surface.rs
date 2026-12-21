@@ -555,10 +555,13 @@ impl Surface {
     fn home(&self, draft: bool, target: SendTarget, width: f32, cx: &App) -> AnyElement {
         let narrow = width < 422.;
         let dark = cx.theme().is_dark() || crate::theme::classic_horizon();
-        let controls = [
+        let mut controls = vec![
             ("Cloud", IconName::Globe, SendTarget::Cloud, "Run in Devin Cloud"),
             ("Local", IconName::SquareTerminal, SendTarget::Local, "Run on this machine"),
         ];
+        if target == SendTarget::Aicore {
+            controls.push(("aicore", IconName::Bot, SendTarget::Aicore, "Run with aicore and your model"));
+        }
         let (track_bg, track_border, active_bg, active_border): (Hsla, Hsla, Hsla, Hsla) = if dark {
             (
                 rgba(0x12161ee0).into(),

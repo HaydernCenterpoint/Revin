@@ -450,6 +450,8 @@ impl App {
         }
         let heading = if self.chatting && self.view != View::Board {
             self.chat_title()
+        } else if self.view == View::Sessions {
+            "Home".to_owned()
         } else {
             "Sessions".to_owned()
         };

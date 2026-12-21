@@ -18,7 +18,10 @@ impl Images {
             let [w, h] = image.resolution();
             let mut data = Vec::with_capacity(w * h * 4);
             for pixel in image.pixels() {
-                let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+                let [r, g, b, a] = match pixel.to_array() {
+                    opaque @ [_, _, _, 255] => opaque,
+                    _ => pixel.to_srgba_unmultiplied(),
+                };
                 data.extend_from_slice(&[b, g, r, a]);
             }
             if let Some(buffer) = image::RgbaImage::from_raw(w as u32, h as u32, data) {

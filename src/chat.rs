@@ -2007,6 +2007,7 @@ impl App {
                 ui.add_space(8.);
                 ui.horizontal_wrapped(|ui| {
                     let mut first_id = None;
+                    let mut reject = None;
                     if let Some(options) = params["options"].as_array() {
                         for (i, opt) in options.iter().enumerate() {
                             let (Some(id), Some(name)) =
@@ -2014,6 +2015,11 @@ impl App {
                             else {
                                 continue;
                             };
+                            // One Reject button: the agent's own, on Esc.
+                            if opt["kind"] == "reject_once" {
+                                reject = Some(id.to_owned());
+                                continue;
+                            }
                             if i == 0 {
                                 first_id = Some(id.to_owned());
                             }
@@ -2038,7 +2044,7 @@ impl App {
                         .add(Button::new("Reject  [Esc]").corner_radius(7))
                         .clicked()
                     {
-                        answer = Some(None);
+                        answer = Some(reject.clone());
                     }
                     if answer.is_none() && !ui.ctx().wants_keyboard_input() {
                         let approved = ui
@@ -2050,7 +2056,7 @@ impl App {
                         if approved && let Some(id) = first_id {
                             answer = Some(Some(id));
                         } else if rejected {
-                            answer = Some(None);
+                            answer = Some(reject);
                         }
                     }
                 });

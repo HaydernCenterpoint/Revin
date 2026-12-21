@@ -442,6 +442,45 @@ impl App {
         }
     }
 
+    fn open_chats(&self) -> impl Iterator<Item = (&Chat, &PathBuf)> {
+        std::iter::once((&self.chat, &self.folder))
+            .filter(|_| self.chatting)
+            .chain(self.background.iter().map(|tab| (&tab.chat, &tab.folder)))
+    }
+
+    pub fn tab_needs_approval(&self, sel: &Selection) -> bool {
+        self.open_chats()
+            .any(|(chat, _)| !chat.permissions.is_empty() && chat.selection().as_ref() == Some(sel))
+    }
+
+    /// Sessions running in this window are listed before their agent has saved them.
+    pub(super) fn add_live_sessions(&self, entries: &mut Vec<Entry>) {
+        for (chat, folder) in self.open_chats().filter(|(chat, _)| chat.waiting) {
+            let (Some(sel), Some(id)) = (chat.selection(), chat.id.as_ref()) else {
+                continue;
+            };
+            let bot = self.prefs.bots.iter().any(|bot| bot.id == *id)
+                || self.cloud.snap.bots.iter().any(|bot| bot.devin_id == *id);
+            if bot || entries.iter().any(|e| e.sel == sel) {
+                continue;
+            }
+            entries.push(Entry {
+                pinned: self.prefs.pinned_ids.contains(id),
+                sel,
+                title: chat.title.clone(),
+                when: "Now".into(),
+                hint: folder.display().to_string(),
+                stamp: Local::now().timestamp(),
+                cwd: folder.clone(),
+                done: false,
+                status: board::Status::Running,
+                pull_request: None,
+                space: String::new(),
+                unread: false,
+            });
+        }
+    }
+
     pub fn tab_busy(&self, sel: &Selection) -> bool {
         (self.selected.as_ref() == Some(sel) && (self.chat.waiting || !self.chat.queue.is_empty()))
             || self.background.iter().any(|t| {
@@ -726,7 +765,7 @@ impl App {
         }
     }
 
-    fn jump_to_tab(&mut self, id: u64) {
+    pub(super) fn jump_to_tab(&mut self, id: u64) {
         if self.chat.tab_id == id {
             self.goto_view(View::Sessions);
             self.mark_read();

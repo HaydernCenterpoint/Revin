@@ -94,7 +94,9 @@ pub struct Preferences {
     pub queue: bool,
     pub animated_bg: bool,
     #[serde(default)]
+    /// Older setting that could only turn the horizon on. `horizon` replaces it.
     pub horizon_bg: bool,
+    pub horizon: Option<bool>,
     pub icon_color: Option<[u8; 3]>,
     pub compact_settings: bool,
     pub compact_tools: bool,
@@ -125,6 +127,7 @@ impl Default for Preferences {
             queue: true,
             animated_bg: true,
             horizon_bg: false,
+            horizon: None,
             icon_color: None,
             compact_settings: false,
             compact_tools: false,
@@ -136,6 +139,10 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn horizon(&self) -> Option<bool> {
+        self.horizon.or(self.horizon_bg.then_some(true))
+    }
+
     pub fn mcp_servers(&self) -> Vec<serde_json::Value> {
         self.servers
             .iter()
@@ -524,11 +531,10 @@ impl App {
             changed |= ui
                 .checkbox(&mut p.animated_bg, "Animated theme background")
                 .changed();
-            if ui
-                .checkbox(&mut p.horizon_bg, "Classic horizon background")
-                .changed()
-            {
-                theme::set_horizon_bg(p.horizon_bg);
+            let mut horizon = theme::classic_horizon();
+            if ui.checkbox(&mut horizon, "Horizon background").changed() {
+                p.horizon = Some(horizon);
+                theme::set_horizon(p.horizon);
                 changed = true;
             }
         });

@@ -142,7 +142,15 @@ struct PrLine {
 impl App {
     pub fn home(&mut self, ui: &mut Ui, area: Rect) {
         self.art.background(ui, area);
-        let entries = self.entries();
+        let mut entries = self.entries();
+        let agents = self.agent_lines(&entries);
+        if agents.len() <= harness::MAX_AGENTS {
+            // The Agents card already lists these.
+            entries.retain(|e| !matches!(e.status, board::Status::Running | board::Status::Review));
+        }
+        let agents_h = Self::agents_height(&agents);
+        let agents_block = if agents_h > 0. { agents_h + 16. } else { 0. };
+        let show_starters = self.draft.is_empty() && self.attachments.is_empty();
         let lines = self.pr_lines();
         let syncing = self.hub.loading || self.cloud.loading;
         let has_activity = self.cloud.snap.activity.is_some()
@@ -217,7 +225,17 @@ impl App {
             .cloned()
             .collect();
         let bots_extra = if home_bots.is_empty() { 0. } else { 92. };
-        let block_h = activity_block + 52. + comp_h + actions_h + 28. + bots_extra + grid.height;
+        // Status chips, then a row of starting points that keeps its space while you type.
+        let harness_h = 72.;
+        let block_h = activity_block
+            + 52.
+            + comp_h
+            + actions_h
+            + harness_h
+            + 28.
+            + agents_block
+            + bots_extra
+            + grid.height;
         let top_margin = if activity_h > 0. {
             ((area.height() - block_h) * 0.35).clamp(16., 40.)
         } else {
@@ -247,9 +265,20 @@ impl App {
                 if org_picker {
                     self.home_org(ui, composer);
                 }
+                let harness_top = composer.bottom() + actions_h + 12.;
+                let strip = |y| rect(pos2(col_left, y), grid.width, 28.);
+                self.harness_status(ui, strip(harness_top));
+                if show_starters {
+                    self.starter_chips(ui, strip(harness_top + 36.), &entries);
+                }
+                let agents_top = harness_top + harness_h + 8.;
+                if agents_h > 0. {
+                    let r = rect(pos2(col_left, agents_top), grid.width, agents_h);
+                    self.agents_card(ui, r, agents);
+                }
                 if !home_bots.is_empty() {
                     let bots_rect = rect(
-                        pos2(composer.left(), composer.bottom() + actions_h + 18.),
+                        pos2(composer.left(), agents_top + agents_block),
                         grid.width,
                         78.,
                     );
@@ -258,12 +287,14 @@ impl App {
                     });
                 }
 
-                let activity_top = composer.bottom() + actions_h + 28. + bots_extra;
+                // Work first; the contribution history closes the page.
+                let grid_top = agents_top + agents_block + bots_extra;
+                let activity_top = grid_top + if grid.height > 0. { grid.height + 16. } else { 0. };
                 if activity_h > 0. {
                     let activity = rect(pos2(col_left, activity_top), grid.width, activity_h);
                     self.activity_card(ui, activity);
                 }
-                let offset = vec2(col_left, activity_top + activity_block);
+                let offset = vec2(col_left, grid_top);
                 if grid.recent.is_positive() {
                     let r = grid.recent.translate(offset);
                     motion::card_enter(ui, Id::unique("home_recent_enter"), 0.06, r, |ui, r| {
@@ -675,7 +706,7 @@ impl App {
     }
 
     /// Draw a section and return the icon center aligned with its title.
-    fn card(&self, ui: &Ui, r: Rect, label: &str) -> Pos2 {
+    pub(super) fn card(&self, ui: &Ui, r: Rect, label: &str) -> Pos2 {
         self.art.panel(ui, r, 12);
         ui.painter().text(
             pos2(r.left() + 40., r.top() + 21.),

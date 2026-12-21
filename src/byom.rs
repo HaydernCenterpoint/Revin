@@ -97,6 +97,17 @@ impl AicorePrefs {
         }
     }
 
+    /// Requests to the official API cannot work without a key; a custom gateway may not need one.
+    pub fn needs_key(&self) -> bool {
+        let gateway = match self.kind() {
+            ProviderKind::Anthropic => "ANTHROPIC_BASE_URL",
+            ProviderKind::OpenAi => "OPENAI_BASE_URL",
+        };
+        self.base_url.trim().is_empty()
+            && [gateway, "AICORE_BASE_URL"].iter().all(|n| std::env::var(n).map_or(true, |v| v.trim().is_empty()))
+            && !self.key_status().starts_with("from ")
+    }
+
     pub fn mode_choices() -> Vec<ConfigChoice> {
         PermissionMode::ALL
             .iter()

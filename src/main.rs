@@ -24,6 +24,8 @@ mod directory;
 mod editor;
 mod git;
 mod github;
+mod harness;
+mod horizon;
 mod ide;
 #[cfg(not(windows))]
 mod ide_unix;
@@ -737,7 +739,9 @@ impl App {
 
     /// Dimmed horizon behind the chat and tools screens so text stays readable.
     pub fn backdrop(&mut self, ui: &Ui, area: Rect) {
+        self.art.still = true;
         let painted = self.art.background(ui, area);
+        self.art.still = false;
         let bg = theme::bg();
         let alpha = if theme::is_light() { 216 } else { 205 };
         ui.painter().rect_filled(
@@ -988,8 +992,11 @@ impl App {
                 done: d.done,
             });
         }
+        self.add_live_sessions(&mut out);
         for entry in &mut out {
-            if self.tab_busy(&entry.sel) {
+            if self.tab_needs_approval(&entry.sel) {
+                entry.status = board::Status::Review;
+            } else if self.tab_busy(&entry.sel) {
                 entry.status = board::Status::Running;
             } else if entry.done {
                 entry.status = board::Status::Done;
@@ -2349,7 +2356,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
             .high_contrast
             .unwrap_or_else(platform::high_contrast),
     );
-    theme::set_horizon_bg(prefs.desktop.horizon_bg);
+    theme::set_horizon(prefs.desktop.horizon());
     theme::apply_visuals(ctx, prefs.theme);
     if let Some(color) = prefs.desktop.icon_color {
         ctx.send_viewport_cmd(ViewportCommand::Icon(Some(
