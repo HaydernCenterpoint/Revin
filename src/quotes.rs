@@ -1,35 +1,5 @@
 use super::*;
 
-// egui reports a label selection at the end of the pass. Remember which
-// transcript the selection started in, without going through the clipboard.
-#[derive(Default)]
-pub struct TranscriptSelection {
-    tab: Option<u64>,
-    text: String,
-}
-
-impl plugin::Plugin for TranscriptSelection {
-    fn debug_name(&self) -> &'static str {
-        "Transcript selection"
-    }
-
-    fn on_begin_pass(&mut self, ui: &mut Ui) {
-        if ui.input(|input| input.pointer.any_pressed()) {
-            *self = Self::default();
-        }
-    }
-
-    fn output_hook(&mut self, _: &Context, output: &mut FullOutput) {
-        if self.tab.is_some() {
-            for command in &output.platform_output.commands {
-                if let OutputCommand::TextSelectionSettled(text) = command {
-                    self.text.clone_from(text);
-                }
-            }
-        }
-    }
-}
-
 fn append_quote(draft: &mut String, text: &str) {
     if !draft.is_empty() && !draft.ends_with('\n') {
         draft.push('\n');
@@ -66,25 +36,16 @@ impl App {
 
 fn selected_quote(ui: &Ui, history: Rect, tab_id: u64) -> Option<String> {
     let ctx = ui.ctx();
-    let handle = ctx.plugin::<TranscriptSelection>();
-    let mut selection = handle.lock();
+    let origin = Id::unique("transcript_selection");
     if ui.rect_contains_pointer(history) && ui.input(|i| i.pointer.primary_pressed()) {
-        selection.tab = Some(tab_id);
+        ctx.data_mut(|d| d.insert_temp(origin, tab_id));
     }
-    if selection.tab == Some(tab_id)
-        && !selection.text.is_empty()
-        && ctx
-            .plugin::<text_selection::LabelSelectionState>()
-            .lock()
-            .has_selection()
+    if ctx.data(|d| d.get_temp::<u64>(origin)) == Some(tab_id)
+        && ctx.has_selection()
         && ctx.memory(|m| m.top_modal_layer().is_none())
-        && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::L))
+        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L))
     {
-        let text = std::mem::take(&mut *selection).text;
-        ctx.plugin::<text_selection::LabelSelectionState>()
-            .lock()
-            .clear_selection();
-        return Some(text);
+        return ctx.take_selection();
     }
     None
 }
@@ -95,7 +56,6 @@ mod tests {
     #[test]
     fn dragging_a_label_and_pressing_command_l_quotes_only_the_originating_tab() {
         let ctx = Context::default();
-        ctx.add_plugin(TranscriptSelection::default());
         let mut rect = Rect::NOTHING;
         let mut frame = |events: Vec<Event>, tab_id: u64| {
             let mut quote = None;
@@ -109,7 +69,7 @@ mod tests {
                     rect = ui.add(Label::new("Selected text").selectable(true)).rect;
                 },
             );
-            output.drop_without_applying_deltas();
+            drop(output);
             (rect, quote)
         };
         let (label, _) = frame(vec![], 1);

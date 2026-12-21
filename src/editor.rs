@@ -58,7 +58,7 @@ impl Tab {
     }
 }
 
-#[derive(Default, PartialEq, Eq, Clone, Copy)]
+#[derive(Default, PartialEq, Eq, Clone, Copy, Hash, Debug)]
 pub enum SidebarMode {
     #[default]
     Files,
@@ -386,83 +386,65 @@ impl App {
             [pane.right_top(), pane.right_bottom()],
             Stroke::new(1., theme::tint(10)),
         );
-        let changed = self.git.info.changed.len();
-        let labels = [
-            "Files".to_string(),
-            "Search".to_string(),
-            if changed == 0 {
-                "Git".to_string()
-            } else {
-                format!("Git  {changed}")
-            },
-        ];
-        let modes = [SidebarMode::Files, SidebarMode::Search, SidebarMode::Git];
-        let active = modes
-            .iter()
-            .position(|m| *m == self.editor.mode)
-            .unwrap_or(0);
-        let selected = if theme::desktop() {
-            let mut selected = None;
-            let icons = [
-                snapicon::Icon::FileText,
-                snapicon::Icon::Search,
-                snapicon::Icon::GitBranch,
-            ];
-            for (index, icon) in icons.into_iter().enumerate() {
-                let row = rect(pane.min + vec2(8. + 29. * index as f32, 5.), 26., 26.);
-                let response = hit(ui, row, &labels[index]).on_hover_text(&labels[index]);
-                selection_fill(ui, row, &response, active == index);
-                art::icon_resp(ui, row.center(), icon, 15., theme::fg2(), &response);
-                if response.clicked() {
-                    selected = Some(index);
-                }
-            }
-            p.hline(
-                pane.x_range(),
-                pane.top() + 35.,
-                Stroke::new(1., theme::border_subtle()),
-            );
-            selected
+        // The split pane already exposes all three modes in its main tab strip.
+        let top = if self.view == View::Split {
+            8.
         } else {
-            segmented(
-                ui,
-                pane.min + vec2(10., 10.),
-                &labels,
-                active,
-                "explorer_tabs",
-            )
+            self.explorer_tabs(ui, pane);
+            40.
         };
-        if let Some(i) = selected {
-            self.editor.mode = modes[i];
-            if self.editor.mode == SidebarMode::Git {
-                self.git.refresh(self.ctx.clone(), &self.folder);
-            }
-        }
-        let body = Rect::from_min_max(
-            pane.min + vec2(8., if theme::desktop() { 40. } else { 50. }),
-            pane.max - vec2(8., 8.),
-        );
-        // The newly picked explorer tab fades in.
-        let mode_index = modes
-            .iter()
-            .position(|m| *m == self.editor.mode)
-            .unwrap_or(0);
-        let t = motion::appear(
-            ui.ctx(),
-            ui.scope_id().with(("explorer_mode", mode_index)),
-            motion::OPEN,
-        );
-        let mut body_ui = ui.new_child(
-            UiBuilder::new()
-                .id_salt(("explorer_body", mode_index))
-                .max_rect(pane),
-        );
+        let body = Rect::from_min_max(pane.min + vec2(8., top), pane.max - vec2(8., 8.));
+        let id = ("explorer_body", self.editor.mode);
+        let t = motion::appear(ui.ctx(), ui.scope_id().with(id), motion::OPEN);
+        let mut body_ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(pane));
         body_ui.multiply_opacity(t);
-        let ui = &mut body_ui;
         match self.editor.mode {
-            SidebarMode::Files => self.explorer_files(ui, body),
-            SidebarMode::Search => self.explorer_search(ui, body),
-            SidebarMode::Git => self.explorer_git(ui, body),
+            SidebarMode::Files => self.explorer_files(&mut body_ui, body),
+            SidebarMode::Search => self.explorer_search(&mut body_ui, body),
+            SidebarMode::Git => self.explorer_git(&mut body_ui, body),
+        }
+    }
+
+    pub(super) fn set_explorer_mode(&mut self, mode: SidebarMode) {
+        self.editor.mode = mode;
+        if mode == SidebarMode::Git {
+            self.git.refresh(self.ctx.clone(), &self.folder);
+        }
+    }
+
+    fn explorer_tabs(&mut self, ui: &mut Ui, pane: Rect) {
+        use snapicon::Icon;
+        let changed = self.git.info.changed.len();
+        let git = if changed == 0 {
+            "Git".into()
+        } else {
+            format!("Git  {changed}")
+        };
+        let tabs = [
+            (SidebarMode::Files, Icon::FileText, "Files", "Files"),
+            (
+                SidebarMode::Search,
+                Icon::Search,
+                "Search",
+                "Search in folder",
+            ),
+            (
+                SidebarMode::Git,
+                Icon::GitBranch,
+                git.as_str(),
+                git.as_str(),
+            ),
+        ];
+        let bounds = rect(pane.min + vec2(8., 0.), pane.width() - 16., 36.);
+        if let Some(mode) = icon_tabs(
+            ui,
+            bounds,
+            Align::Min,
+            &tabs,
+            self.editor.mode,
+            "explorer_tabs",
+        ) {
+            self.set_explorer_mode(mode);
         }
     }
 
@@ -782,7 +764,7 @@ impl App {
     }
 
     pub fn workspace(&mut self, ui: &mut Ui, mut area: Rect) {
-        let split = theme::desktop() && self.view == View::Split && self.chatting;
+        let split = theme::desktop() && self.view == View::Split;
         let desktop_editor = theme::desktop() && self.view == View::Editor;
         let paper = if (split || desktop_editor) && theme::is_light() {
             theme::surface()
@@ -791,7 +773,7 @@ impl App {
         };
         ui.painter().rect_filled(area, 0, paper);
         let show_explorer = if split {
-            self.editor.split_explorer || self.editor.is_empty()
+            !self.chatting || self.editor.split_explorer || self.editor.is_empty()
         } else {
             self.sidebar
         };
@@ -904,7 +886,12 @@ impl App {
             let path = rect(bar.left_bottom(), area.width(), 26.);
             p.line_segment([path.left_bottom(), path.right_bottom()], rule);
             let top = path.left_bottom() + vec2(0., if desktop_editor { 1. } else { 0. });
-            let body = Rect::from_min_max(top, area.max);
+            let bottom = if desktop_editor && !split {
+                area.max.y - 24.
+            } else {
+                area.max.y
+            };
+            let body = Rect::from_min_max(top, pos2(area.max.x, bottom.max(top.y)));
             (path, body)
         } else {
             let status = Rect::from_min_max(pos2(area.left(), area.bottom() - 28.), area.max);
@@ -1169,7 +1156,7 @@ impl App {
                     .selectable_label(self.terminal.open, "Terminal")
                     .clicked()
                 {
-                    self.terminal.open = !self.terminal.open;
+                    self.toggle_terminal();
                     ui.close();
                 }
             });
@@ -1466,6 +1453,22 @@ impl App {
             *counts.entry(language).or_default() += 1;
             self.save_prefs();
         }
+        if desktop_editor
+            && !split
+            && let Some(summary) = self.editor.file_status()
+        {
+            let footer = Rect::from_min_max(pos2(area.left(), body_r.bottom()), area.max);
+            p.rect_filled(footer, 0, theme::chrome());
+            p.line_segment([footer.left_top(), footer.right_top()], rule);
+            text_fit(
+                ui,
+                pos2(footer.left() + 14., footer.center().y - 7.),
+                &summary,
+                12.,
+                theme::sub(),
+                (footer.width() - 28.).max(40.),
+            );
+        }
         if save {
             let tab = &mut self.editor.tabs[self.editor.active];
             self.notice = match tab.save() {
@@ -1511,8 +1514,12 @@ impl App {
             ('\u{e74d}', "Clear output", 1),
             ('\u{e8a7}', open_tip.as_str(), 2),
         ] {
+            if action == 0 && self.terminal_in_panel() {
+                continue;
+            }
             let r = Rect::from_center_size(pos2(x, head_y), vec2(26., 24.));
             let btn = hit(ui, r, &format!("term_action_{action}")).on_hover_text(tip);
+            btn.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
             if btn.clicked() {
                 clicked = Some(action);
             }
@@ -1538,7 +1545,7 @@ impl App {
             let end = interrupt.translate(vec2(-78., 0.));
             if ui.place(end, Button::new("End shell")).clicked() {
                 self.terminal = Default::default();
-                self.terminal.open = true;
+                self.terminal.open = !self.terminal_in_panel();
             }
         }
         match clicked {

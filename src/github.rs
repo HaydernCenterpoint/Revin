@@ -2,7 +2,7 @@
 //! The token comes from Git Credential Manager, so no extra sign-in is needed.
 use crate::cloud::CloudPr;
 use chrono::{DateTime, Local, NaiveDate};
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},

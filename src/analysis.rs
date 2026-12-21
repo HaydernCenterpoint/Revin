@@ -53,6 +53,7 @@ impl App {
         let dialog = Modal::new(Id::unique("local_analysis"))
             .frame(Frame::popup(&ctx.global_style()).inner_margin(18))
             .show(ctx, |ui| {
+                motion::modal(ui, Id::unique("local_analysis_anim"));
                 ui.set_width((ctx.content_rect().width() - 64.).clamp(240., 460.));
                 ui.heading(profile.label());
                 ui.add(Label::new(format!("Devin Local · {}", self.folder.display())).truncate())

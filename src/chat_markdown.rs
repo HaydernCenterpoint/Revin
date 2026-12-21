@@ -6,21 +6,11 @@ use markdown::{
 };
 use std::{ops::Range, sync::Arc};
 
-#[derive(Default)]
-struct Parser;
-
-impl cache::ComputerMut<&str, Option<Arc<Node>>> for Parser {
-    fn compute(&mut self, body: &str) -> Option<Arc<Node>> {
-        markdown::to_mdast(body, &ParseOptions::gfm())
-            .ok()
-            .map(Arc::new)
-    }
-}
-
 fn document(ui: &Ui, body: &str) -> Option<Arc<Node>> {
-    // Keep only recently drawn messages. Streaming text gets a new key on each change.
-    type Documents = cache::FrameCache<Option<Arc<Node>>, Parser>;
-    ui.memory_mut(|m| m.caches.cache::<Documents>().get(body).clone())
+    let key = Id::unique(("markdown", body));
+    ui.data_mut(|data| data.get_temp_mut_or_insert_with(key, || {
+        markdown::to_mdast(body, &ParseOptions::gfm()).ok().map(Arc::new)
+    }).clone())
 }
 
 fn body_style(color: Color32) -> TextFormat {
@@ -481,13 +471,10 @@ mod tests {
                 modifiers: Modifiers::NONE,
             };
             let out = frame(vec![Event::PointerMoved(pos), button(true), button(false)]);
-            out.platform_output
-                .commands
-                .into_iter()
-                .find_map(|cmd| match cmd {
-                    OutputCommand::OpenUrl(open) => Some(open.url),
-                    _ => None,
-                })
+            out.commands.into_iter().find_map(|cmd| match cmd {
+                ViewportCommand::Open(url) => Some(url),
+                _ => None,
+            })
         };
         assert_eq!(click(text.pos + vec2(3., 9.)), None);
         let last = text.galley.rows.last().unwrap();

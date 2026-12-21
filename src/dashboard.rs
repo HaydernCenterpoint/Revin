@@ -207,7 +207,17 @@ impl App {
             };
         let org_picker = self.cloud_mode && !self.aicore_mode && self.cloud.snap.orgs.len() > 1;
         let actions_h = if org_picker { 36. } else { 0. };
-        let block_h = activity_block + 52. + comp_h + actions_h + 60. + grid.height;
+        let home_bots: Vec<cloud::Bot> = self
+            .cloud
+            .snap
+            .bots
+            .iter()
+            .filter(|b| !b.archived && !b.hidden)
+            .take(((grid.width + 12.) / 168.).floor().clamp(1., 3.) as usize)
+            .cloned()
+            .collect();
+        let bots_extra = if home_bots.is_empty() { 0. } else { 92. };
+        let block_h = activity_block + 52. + comp_h + actions_h + 28. + bots_extra + grid.height;
         let top_margin = if activity_h > 0. {
             ((area.height() - block_h) * 0.35).clamp(16., 40.)
         } else {
@@ -219,24 +229,16 @@ impl App {
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(&mut dashboard, |ui| {
+                if self.native.scroll != 0. {
+                    ui.scroll_with_delta(vec2(0., std::mem::take(&mut self.native.scroll)));
+                }
                 let (content, _) = ui.allocate_exact_size(
                     vec2(ui.available_width(), top_margin + block_h + 20.),
                     Sense::hover(),
                 );
                 let col_left = content.center().x - grid.width / 2.;
-                if activity_h > 0. {
-                    let act_rect = rect(
-                        pos2(col_left, content.top() + top_margin),
-                        grid.width,
-                        activity_h,
-                    );
-                    self.activity_card(ui, act_rect);
-                }
                 let composer = rect(
-                    pos2(
-                        col_left,
-                        content.top() + top_margin + activity_block + 52.,
-                    ),
+                    pos2(col_left, content.top() + top_margin + 52.),
                     grid.width,
                     comp_h,
                 );
@@ -245,44 +247,200 @@ impl App {
                 if org_picker {
                     self.home_org(ui, composer);
                 }
-                self.home_actions(ui, composer.translate(vec2(0., actions_h)), has_usage);
+                if !home_bots.is_empty() {
+                    let bots_rect = rect(
+                        pos2(composer.left(), composer.bottom() + actions_h + 18.),
+                        grid.width,
+                        78.,
+                    );
+                    motion::card_enter(ui, Id::unique("home_bots_enter"), 0.03, bots_rect, |ui, r| {
+                        self.home_bots(ui, r, &home_bots);
+                    });
+                }
 
-                let offset = vec2(composer.left(), composer.bottom() + actions_h + 60.);
+                let activity_top = composer.bottom() + actions_h + 28. + bots_extra;
+                if activity_h > 0. {
+                    let activity = rect(pos2(col_left, activity_top), grid.width, activity_h);
+                    self.activity_card(ui, activity);
+                }
+                let offset = vec2(col_left, activity_top + activity_block);
                 if grid.recent.is_positive() {
-                    self.recent_card(ui, grid.recent.translate(offset), &entries);
+                    let r = grid.recent.translate(offset);
+                    motion::card_enter(ui, Id::unique("home_recent_enter"), 0.06, r, |ui, r| {
+                        self.recent_card(ui, r, &entries);
+                    });
                 }
                 if grid.changes.is_positive() {
-                    self.prs_card(ui, grid.changes.translate(offset), &lines);
+                    let r = grid.changes.translate(offset);
+                    motion::card_enter(ui, Id::unique("home_prs_enter"), 0.09, r, |ui, r| {
+                        self.prs_card(ui, r, &lines);
+                    });
                 }
                 if grid.month.is_positive() {
-                    self.month_card(ui, grid.month.translate(offset));
+                    let r = grid.month.translate(offset);
+                    motion::card_enter(ui, Id::unique("home_month_enter"), 0.12, r, |ui, r| {
+                        self.month_card(ui, r);
+                    });
                 }
                 if grid.usage.is_positive() {
-                    self.usage_card(ui, grid.usage.translate(offset));
+                    let r = grid.usage.translate(offset);
+                    motion::card_enter(ui, Id::unique("home_usage_enter"), 0.15, r, |ui, r| {
+                        self.usage_card(ui, r);
+                    });
                 }
             });
     }
 
-    fn home_header(&self, ui: &Ui, composer: Rect) {
+    fn home_header(&mut self, ui: &mut Ui, composer: Rect) {
+        use model_picker::SendTarget;
+        use snapicon::Icon;
+
         let y = composer.top() - 32.;
-        let p = ui.painter();
-        art::devin_logo_sized(p, pos2(composer.left() + 11., y), 22., theme::primary());
-        let draft = matches!(self.selected, Some(Selection::Draft(_)));
-        p.text(
-            pos2(composer.left() + 30., y),
-            Align2::LEFT_CENTER,
-            if draft { "Draft" } else { "New session" },
-            semi(20.),
-            theme::fg(),
+        self.native.home(ui, rect(pos2(composer.left() + 30., y - 18.), composer.width() - 30., 36.),
+            matches!(self.selected, Some(Selection::Draft(_))), self.send_target());
+        let title = if matches!(self.selected, Some(Selection::Draft(_))) {
+            "Draft"
+        } else {
+            "New session"
+        };
+        let font = semi(if composer.width() < 300. { 16. } else { 20. });
+        let max_title = (composer.width() - 30. - 12. - 108.).max(0.);
+        art::devin_logo_sized(
+            ui.painter(),
+            pos2(composer.left() + 11., y),
+            22.,
+            theme::primary(),
         );
-        if composer.width() > 340. {
-            p.text(
-                pos2(composer.right() - 2., y),
-                Align2::RIGHT_CENTER,
-                format!("{}Enter to run", platform::SHORTCUT),
-                FontId::proportional(13.),
-                theme::sub(),
+        if self.native.active(ui) { return; }
+        let title = centered_label(
+            ui,
+            pos2(composer.left() + 30., y),
+            title,
+            font,
+            theme::fg(),
+            max_title,
+        );
+        let targets = [
+            (
+                SendTarget::Cloud,
+                Icon::Cloud,
+                "Cloud",
+                "Run in Devin Cloud (Ctrl+')",
+            ),
+            (
+                SendTarget::Local,
+                Icon::Monitor,
+                "Local",
+                "Run on this machine (Ctrl+')",
+            ),
+        ];
+        let bounds = Rect::from_min_max(
+            pos2(title.right() + 12., y - 15.),
+            pos2(composer.right(), y + 15.),
+        );
+        if let Some(target) = icon_tabs(
+            ui,
+            bounds,
+            Align::Max,
+            &targets,
+            self.send_target(),
+            "home_target",
+        ) {
+            self.set_send_target(target);
+        }
+    }
+
+    fn home_bots(&mut self, ui: &mut Ui, area: Rect, bots: &[cloud::Bot]) {
+        ui.painter().text(
+            pos2(area.left() + 2., area.top() + 10.),
+            Align2::LEFT_CENTER,
+            "Your Bots",
+            semi(12.5),
+            theme::fg2(),
+        );
+        let view_r = rect(pos2(area.right() - 56., area.top()), 56., 20.);
+        let view_resp = ui
+            .interact(view_r, ui.scope_id().with("home_bots_all"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        view_resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "View all bots"));
+        focus_outline(ui.painter(), view_r, 4, &view_resp);
+        let view_col = theme::primary().gamma_multiply(0.85 + 0.15 * motion::hover(ui.ctx(), &view_resp));
+        ui.painter().text(
+            view_r.right_center(),
+            Align2::RIGHT_CENTER,
+            "View all",
+            FontId::proportional(12.5),
+            view_col,
+        );
+        if view_resp.clicked() {
+            self.open_bots_page();
+        }
+        let count = bots.len();
+        let gap = 12.;
+        let card_w = (area.width() - gap * (count - 1) as f32) / count as f32;
+        let mut open_bot = None;
+        for (i, bot) in bots.iter().enumerate() {
+            if !bot.avatar_url.is_empty() && !self.bots_page.avatars.contains_key(&bot.avatar_url) {
+                self.bots_page.request_avatar(&self.ctx, &bot.avatar_url);
+            }
+            let base = rect(
+                pos2(area.left() + i as f32 * (card_w + gap), area.top() + 26.),
+                card_w,
+                50.,
             );
+            let resp = ui
+                .interact(base, ui.scope_id().with(("home_bot", &bot.id)), Sense::click())
+                .on_hover_text(if bot.description.is_empty() { &bot.name } else { &bot.description })
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let lift = motion::hover(ui.ctx(), &resp) * 1.5;
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &bot.name));
+            let card_r = base.translate(vec2(0., -lift));
+            ui.painter().rect_filled(card_r, 10, theme::surface());
+            ui.painter().rect_filled(card_r, 10, motion::hover_fill(ui.ctx(), &resp, 14));
+            ui.painter().rect_stroke(
+                card_r,
+                10,
+                Stroke::new(
+                    1.,
+                    theme::border_subtle()
+                        .lerp_to_gamma(theme::primary().gamma_multiply(0.45), motion::hover(ui.ctx(), &resp)),
+                ),
+                StrokeKind::Inside,
+            );
+            focus_outline(ui.painter(), card_r, 10, &resp);
+            let accent = bots_page::bot_accent(Some(bot));
+            bots_page::paint_avatar(
+                ui,
+                self.bots_page.avatars.get(&bot.avatar_url),
+                pos2(card_r.left() + 24., card_r.center().y),
+                14.,
+                &bot.name,
+                accent,
+            );
+            let text_x = card_r.left() + 46.;
+            let has_badge = bot.is_unread || bot.has_unseen_asks;
+            let text_w = (card_r.right() - text_x - if has_badge { 20. } else { 10. }).max(10.);
+            centered_label(ui, pos2(text_x, card_r.center().y - 8.), &bot.name, semi(13.), theme::fg(), text_w);
+            let sub = if bot.has_unseen_asks {
+                "Needs your review"
+            } else if !bot.latest_message.trim().is_empty() {
+                bot.latest_message.trim()
+            } else if !bot.description.trim().is_empty() {
+                bot.description.trim()
+            } else {
+                "Open bot chat"
+            };
+            centered_label(ui, pos2(text_x, card_r.center().y + 9.), sub, FontId::proportional(11.5), theme::sub(), text_w);
+            if has_badge {
+                let dot_col = if bot.has_unseen_asks { theme::amber() } else { theme::primary() };
+                ui.painter().circle_filled(pos2(card_r.right() - 12., card_r.center().y), 3.5, dot_col);
+            }
+            if resp.clicked() {
+                open_bot = Some(bot.id.clone());
+            }
+        }
+        if let Some(id) = open_bot {
+            self.open_cloud_bot_page(&id);
         }
     }
 
@@ -307,49 +465,6 @@ impl App {
         }
     }
 
-    fn home_actions(&mut self, ui: &mut Ui, composer: Rect, has_usage: bool) {
-        let y = composer.bottom() + 24.;
-        let mut x = composer.left();
-        let mut action = |icon, label: &str, tip: &str| {
-            let icons_only = composer.width() < 300.;
-            let width = if icons_only {
-                30.
-            } else {
-                text_width(ui, label, FontId::proportional(13.)) + 36.
-            };
-            let r = rect(pos2(x, y - 15.), width, 30.);
-            x += width + 4.;
-            let response = hit(ui, r, label).on_hover_text(tip);
-            let color = if response.hovered() {
-                theme::fg()
-            } else {
-                theme::fg2()
-            };
-            art::glyph_resp(ui, pos2(r.left() + 14., y), icon, 13., color, &response);
-            if icons_only {
-                return response.clicked();
-            }
-            ui.painter().text(
-                pos2(r.left() + 28., y),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(13.),
-                color,
-            );
-            response.clicked()
-        };
-        if action('\u{e8b7}', "Open folder", "Change working folder") {
-            self.pick_folder();
-        }
-        let tip = format!("Command palette ({}K)", platform::SHORTCUT);
-        if action('\u{e756}', "Commands", &tip) {
-            self.open_command_palette();
-        }
-        if !has_usage && action('\u{e77b}', "Usage", "View account usage") {
-            self.open_tools(tools_view::ToolsTab::Account);
-        }
-    }
-
     /// Eased progress of something that starts animating `delay` seconds after the screen opened.
     fn reveal(&self, ui: &Ui, delay: f32) -> f32 {
         let now = ui.input(|i| i.time);
@@ -371,7 +486,7 @@ impl App {
         };
         composer_frame(ui, c, radius);
         let p = ui.painter().clone();
-        self.prompt_field(ui, c, true, 0., radius, false);
+        let enter_send = self.prompt_field(ui, c, true, 0., radius, false);
         let y = model_picker::toolbar_y(c);
 
         let mode_value = self.mode_for(self.aicore_mode);
@@ -396,6 +511,7 @@ impl App {
             model_picker::mode_button_width(ui, &active_mode.name),
         );
         let mode = model_picker::mode_button(ui, mode_r, "composer_mode", &active_mode);
+        self.native.menu(ui, &mode, native::Menu::Mode, &active_mode.name);
         let mut next_mode = model_picker::show_mode_menu(&mode, &mode_list, &mode_value);
         if next_mode.is_none()
             && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab))
@@ -415,9 +531,15 @@ impl App {
         } else {
             "Run locally"
         };
-        let run_tip = format!("{run_tip} ({}Enter)", platform::SHORTCUT);
+        let run_tip = format!("{run_tip} (Enter)");
         let (main_resp, more_resp) =
             model_picker::send_split_button(ui, send, "composer_send", false, &run_tip);
+        let clicked = main_resp.clicked();
+        let clicked = {
+            self.native.menu(ui, &more_resp, native::Menu::SendOptions, "More send options");
+            let ready = !self.draft.trim().is_empty() || !self.attachments.is_empty();
+            self.native.send_button(ui, &main_resp, self.chat.tab_id, false, ready) || clicked
+        };
         let target = self.send_target();
         let send_action = model_picker::show_home_send_menu(
             &more_resp,
@@ -442,7 +564,7 @@ impl App {
             None => {
                 if bg_shortcut {
                     self.submit_background();
-                } else if main_resp.clicked() || run_shortcut {
+                } else if clicked || run_shortcut || enter_send {
                     self.submit(true);
                 }
             }
@@ -472,6 +594,7 @@ impl App {
         let model_w = label_w(ui, &model_name, 200.) + 32.;
         let model_r = model_picker::model_rect(c, mode_r, voice_left, model_w);
         let model = model_picker::button(ui, model_r, "composer_model", &model_value, &model_name);
+        self.native.menu(ui, &model, native::Menu::Model, &model_name);
         let indicator = pos2(model_r.left() - 12., model_r.center().y);
         if self.aicore_mode {
             art::glyph(&p, indicator, '\u{e99a}', 12.5, theme::accent());
@@ -499,6 +622,7 @@ impl App {
                 &self.git.info.branch,
                 folder_icon_only,
             );
+            self.native.menu(ui, &folder, native::Menu::Folder, &model_picker::folder_name(&self.folder));
             model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders)
         };
         let outcome = model_picker::show_menu(
@@ -1961,6 +2085,14 @@ impl App {
     }
 
     fn recent_card(&mut self, ui: &mut Ui, r: Rect, entries: &[Entry]) {
+        if !entries.is_empty() {
+            self.native.recent(ui, r.shrink(6.), entries, self.selected.as_ref());
+            if self.native.active(ui) {
+                ui.painter().rect_filled(r, 10, theme::surface());
+                ui.painter().rect_stroke(r, 10, Stroke::new(1.,theme::border()),StrokeKind::Inside);
+                return;
+            }
+        }
         let icon = self.card(ui, r, "Recent sessions");
         art::glyph(ui.painter(), icon, '\u{e81c}', 12.5, theme::fg2());
         let shown = 3;

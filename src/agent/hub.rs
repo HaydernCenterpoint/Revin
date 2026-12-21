@@ -3,7 +3,7 @@ use super::{
     config::{SessionConfig, Setting},
     devin_cmd, init_request,
 };
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,

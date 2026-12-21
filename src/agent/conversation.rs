@@ -135,6 +135,11 @@ pub enum Backend {
     Local,
     Cloud,
     Aicore,
+    Acp {
+        name: String,
+        cmd: String,
+        args: Vec<String>,
+    },
     Remote(crate::workspaces::Remote),
     Analysis(crate::analysis::Profile),
 }
@@ -177,6 +182,7 @@ pub struct Chat {
     pub stopped: bool,
     next_prompt_id: u64,
     active_prompt_id: Option<u64>,
+    pending_user_echo: Option<String>,
 }
 
 fn tool_diff(item: &Value, budget: &mut usize) -> (ToolFile, String) {
@@ -308,6 +314,59 @@ impl Chat {
         }
     }
 
+    fn consume_user_echo(&mut self, text: &str) -> bool {
+        let Some(remaining) = self.pending_user_echo.take() else {
+            return false;
+        };
+        if let Some(rest) = remaining.strip_prefix(text) {
+            if !rest.is_empty() {
+                self.pending_user_echo = Some(rest.to_string());
+            }
+            return true;
+        }
+        false
+    }
+
+    fn matches_last_turn_item(&self, is_user: bool, text: &str) -> bool {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        for item in self.items.iter().rev() {
+            match item {
+                ChatItem::User(body) if is_user => return body.trim() == trimmed,
+                ChatItem::Assistant(body) if !is_user => return body.trim() == trimmed,
+                ChatItem::User(_) | ChatItem::Assistant(_) => return false,
+                _ => continue,
+            }
+        }
+        false
+    }
+
+    fn dedupe_trailing_assistant(&mut self) {
+        let mut seen = self
+            .items
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(idx, item)| match item {
+                ChatItem::Assistant(body) => Some((idx, body.trim())),
+                _ => None,
+            });
+        let Some((last_idx, last_body)) = seen.next() else {
+            return;
+        };
+        let Some((prev_idx, prev_body)) = seen.next() else {
+            return;
+        };
+        let has_user_between = self.items[prev_idx + 1..last_idx]
+            .iter()
+            .any(|item| matches!(item, ChatItem::User(_)));
+        if !has_user_between && !last_body.is_empty() && prev_body == last_body {
+            self.items.remove(last_idx);
+        }
+    }
+
     fn push_assistant(&mut self, text: &str) {
         if let Some(ChatItem::Assistant(body)) = self.items.last_mut() {
             body.push_str(text);
@@ -344,12 +403,14 @@ impl Chat {
                 self.inline_edit = None;
             }
         }
+        self.dedupe_trailing_assistant();
         self.items.push(ChatItem::User(if attachments.is_empty() {
-            prompt
+            prompt.clone()
         } else {
             let names: Vec<&str> = attachments.iter().map(|(n, _)| n.as_str()).collect();
             format!("{prompt}\n[Attached: {}]", names.join(", "))
         }));
+        self.pending_user_echo = (!prompt.is_empty()).then_some(prompt);
         self.waiting = true;
         self.stopped = false;
         let id = self.next_prompt_id.max(10);
@@ -390,12 +451,15 @@ impl Chat {
         if self.reconnecting.is_some() && self.id.is_some() {
             // Server replays session transcript on session/load; clear to prevent duplicate rows.
             self.items.clear();
+            self.pending_user_echo = None;
             self.transcript_layout = Default::default();
         }
         let cwd_val = match &self.backend {
             Backend::Cloud => json!("/"),
             Backend::Remote(remote) => json!(remote.cwd),
-            Backend::Local | Backend::Aicore | Backend::Analysis(_) => json!(folder),
+            Backend::Local | Backend::Aicore | Backend::Acp { .. } | Backend::Analysis(_) => {
+                json!(folder)
+            }
         };
         let mut params = json!({
             "cwd": cwd_val,
@@ -545,6 +609,8 @@ impl Chat {
             if msg["id"].as_u64().is_some() && msg["id"].as_u64() == self.active_prompt_id {
                 self.waiting = false;
                 self.active_prompt_id = None;
+                self.pending_user_echo = None;
+                self.dedupe_trailing_assistant();
                 self.permissions.clear();
                 let text = err["message"].as_str().unwrap_or("The request failed");
                 self.items.push(ChatItem::Notice(format!("Error: {text}")));
@@ -598,6 +664,8 @@ impl Chat {
             id if Some(id) == self.active_prompt_id || id == 3 => {
                 self.waiting = false;
                 self.active_prompt_id = None;
+                self.pending_user_echo = None;
+                self.dedupe_trailing_assistant();
                 self.permissions.clear();
                 let stop = msg["result"]["stopReason"].as_str().unwrap_or("end_turn");
                 if stop != "end_turn" {
@@ -619,16 +687,24 @@ impl Chat {
         match kind {
             "agent_message_chunk" | "agent_message" => {
                 if let Some(text) = u["content"]["text"].as_str() {
-                    self.push_assistant(text);
+                    let starts_new = !matches!(self.items.last(), Some(ChatItem::Assistant(_)));
+                    if !((kind == "agent_message" || starts_new)
+                        && self.matches_last_turn_item(false, text))
+                    {
+                        self.push_assistant(text);
+                    }
                 }
             }
             "user_message_chunk" | "user_message" => {
-                if let Some(text) = u["content"]["text"].as_str() {
+                if let Some(text) = u["content"]["text"].as_str()
+                    && !self.consume_user_echo(text)
+                    && !(kind == "user_message" && self.matches_last_turn_item(true, text))
+                {
                     self.push_user(text);
                 }
             }
             "agent_thought_chunk" | "agent_thought" => {
-                if let Some(text) = u["content"]["text"].as_str() {
+                if let Some(text) = u["content"]["text"].as_str().or_else(|| u["text"].as_str()) {
                     self.push_thought(text);
                 }
             }
@@ -745,10 +821,11 @@ impl Chat {
     }
 
     /// Who the user is talking to, for labels.
-    pub fn agent_name(&self) -> &'static str {
-        match self.backend {
+    pub fn agent_name(&self) -> &str {
+        match &self.backend {
             Backend::Analysis(profile) => profile.label(),
             Backend::Aicore => "aicore",
+            Backend::Acp { name, .. } => name.as_str(),
             Backend::Cloud => "Devin Cloud",
             Backend::Local | Backend::Remote(_) => "Devin",
         }
@@ -946,5 +1023,61 @@ mod tests {
         chat.handle(json!({"id":2,"result":{}}), dir).unwrap();
         assert!(chat.connected);
         assert!(chat.reconnecting.is_none());
+    }
+
+    #[test]
+    fn ignores_echoed_prompt_and_duplicate_turn_messages() {
+        let mut chat = Chat::new(Backend::Cloud, Some("devin-1".into()), "Bot".into());
+        let dir = Path::new("C:/code");
+        chat.handle(json!({"id":2,"result":{}}), dir).unwrap();
+        let prompt_id = chat.prompt("hi".into(), &[])["id"].as_u64().unwrap();
+
+        // Chunked echo matching the optimistic prompt is swallowed instead of producing "hihi".
+        for update in [
+            json!({"sessionUpdate":"user_message_chunk","content":{"text":"h"}}),
+            json!({"sessionUpdate":"user_message_chunk","content":{"text":"i"}}),
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"text":"thinking"}}),
+            json!({"sessionUpdate":"user_message","content":{"text":"hi"}}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Hey. How's it going?"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"t1","title":"internal"}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Hey. How's it going?"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"t2","title":"internal2"}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":"Hey."}}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"text":" How's it going?"}}),
+        ] {
+            chat.handle(json!({"method":"session/update","params":{"update":update}}), dir)
+                .unwrap();
+        }
+        chat.handle(json!({"id":prompt_id,"result":{"stopReason":"end_turn"}}), dir)
+            .unwrap();
+        let users: Vec<&str> = chat
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::User(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        let assistants: Vec<&str> = chat
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::Assistant(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users, vec!["hi"]);
+        assert_eq!(assistants, vec!["Hey. How's it going?"]);
+
+        chat.prompt("hi".into(), &[]);
+        let users_after: Vec<&str> = chat
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                ChatItem::User(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users_after, vec!["hi", "hi"]);
     }
 }

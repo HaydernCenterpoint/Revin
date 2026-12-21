@@ -1,6 +1,5 @@
 //! Window chrome and expanded sidebar shared by the Agents views.
 use super::*;
-use account::SettingsTab;
 use snapicon::Icon;
 
 impl App {
@@ -9,7 +8,7 @@ impl App {
             && match self.view {
                 View::Sessions => self.chatting,
                 View::Board => self.needs_sidebar_overlay(),
-                View::Split => self.chat.is_cloud() || self.needs_sidebar_overlay(),
+                View::Split => true,
                 View::Editor => false,
                 _ => true,
             }
@@ -46,6 +45,10 @@ impl App {
             View::Settings => (Icon::Settings, self.settings_tab.title().into()),
             View::Tools => (Icon::Sliders, "Customize".into()),
             View::Board => (Icon::Search, "Sessions".into()),
+            View::Security => (Icon::ShieldCheck, "Security".into()),
+            View::Review => (Icon::GitPr, "Review".into()),
+            View::Wiki => (Icon::BookOpen, "Wikis".into()),
+            View::Apps => (Icon::Globe, "Apps".into()),
             _ => (
                 if self.chat.is_cloud() {
                     Icon::Cloud
@@ -506,136 +509,6 @@ impl App {
             theme::fg(),
         );
         self.account_menu(&account);
-    }
-
-    pub(super) fn agents_status(&mut self, ui: &mut Ui, r: Rect) {
-        let p = ui.painter().clone();
-        p.rect_filled(r, 0, theme::chrome());
-        p.hline(r.x_range(), r.top(), Stroke::new(1., theme::border()));
-        let branch = &self.git.info.branch;
-        let folder = self
-            .folder
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let workspace = rect(
-            r.min + vec2(8., 0.),
-            (r.width() - 360.).clamp(44., 300.),
-            24.,
-        );
-        let folder_btn = hit(ui, workspace, "status_workspace").on_hover_text("Open folder");
-        art::branch_icon(&p, workspace.left_center() + vec2(12., 0.), theme::fg2());
-        let label = if branch.is_empty() {
-            folder.to_string()
-        } else {
-            format!("{branch}    {folder}")
-        };
-        centered_label(
-            ui,
-            workspace.left_center() + vec2(25., 0.),
-            &label,
-            FontId::proportional(12.),
-            theme::fg2(),
-            workspace.width() - 28.,
-        );
-        if folder_btn.clicked() {
-            self.pick_folder();
-        }
-        if self.view == View::Editor {
-            if let Some(details) = self.editor.file_status() {
-                let font = FontId::proportional(12.);
-                let width =
-                    text_width(ui, &details, font.clone()).min(r.right() - workspace.right() - 44.);
-                centered_label(
-                    ui,
-                    r.right_center() - vec2(width + 34., 0.),
-                    &details,
-                    font,
-                    theme::fg(),
-                    width,
-                );
-            }
-            let bell = hit(
-                ui,
-                rect(r.right_top() - vec2(28., 0.), 24., 24.),
-                "editor_inbox",
-            )
-            .on_hover_text("Inbox");
-            art::icon_resp(ui, bell.rect.center(), Icon::Bell, 14., theme::fg2(), &bell);
-            if bell.clicked() {
-                self.desktop.inbox = true;
-            }
-            return;
-        }
-        let status = if self.cloud.snap.connected {
-            "Devin Cloud"
-        } else if self.hub.ready {
-            "Devin ACP"
-        } else if self.prefs.aicore_only {
-            "aicore"
-        } else if self.hub.loading || self.cloud.loading {
-            "Connecting…"
-        } else {
-            "Offline"
-        };
-        let info = rect(r.right_top() - vec2(318., 0.), 120., 24.);
-        if self.view == View::Split
-            && let Some(details) = self.editor.file_status()
-        {
-            let space = info.left() - workspace.right() - 20.;
-            let font = FontId::proportional(12.);
-            if text_width(ui, &details, font.clone()) <= space {
-                p.text(
-                    pos2(info.left() - 10., r.center().y),
-                    Align2::RIGHT_CENTER,
-                    details,
-                    font,
-                    theme::fg2(),
-                );
-            }
-        }
-        let account = hit(ui, info, "status_account")
-            .on_hover_text(format!("{status} {}", self.hub.agent_version));
-        p.text(
-            info.right_center() - vec2(8., 0.),
-            Align2::RIGHT_CENTER,
-            status,
-            FontId::proportional(12.),
-            theme::fg2(),
-        );
-        if account.clicked() {
-            self.open_tools(tools_view::ToolsTab::Account);
-        }
-        let settings = rect(r.right_top() - vec2(196., 0.), 136., 24.);
-        if hit(ui, settings, "status_settings").clicked() {
-            self.open_settings(SettingsTab::Desktop);
-        }
-        p.text(
-            settings.center(),
-            Align2::CENTER_CENTER,
-            "Devin Rust – Settings",
-            FontId::proportional(12.),
-            theme::fg2(),
-        );
-        for (index, (icon, label)) in [(Icon::Bell, "Inbox"), (Icon::PanelLeft, "Toggle sidebar")]
-            .into_iter()
-            .enumerate()
-        {
-            let c = pos2(r.right() - 44. + index as f32 * 26., r.center().y);
-            let button =
-                hit(ui, Rect::from_center_size(c, vec2(24., 24.)), label).on_hover_text(label);
-            art::icon_resp(ui, c, icon, 14., theme::fg2(), &button);
-            if index == 0 && self.desktop.alerts.iter().any(|a| !a.read) {
-                p.circle_filled(c + vec2(6., -6.), 3., theme::primary());
-            }
-            if button.clicked() {
-                if index == 0 {
-                    self.desktop.inbox = true;
-                } else {
-                    self.toggle_sidebar();
-                }
-            }
-        }
     }
 
     pub(super) fn sessions_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {

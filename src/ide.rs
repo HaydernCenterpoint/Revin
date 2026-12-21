@@ -14,7 +14,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(windows)]
@@ -801,6 +801,8 @@ pub struct IdeState {
     bridge: Option<IdeBridge>,
     host: PlatformHost,
     last_folder: PathBuf,
+    last_launch: Option<Instant>,
+    auto_restart_paused: bool,
 }
 
 impl Default for IdeState {
@@ -819,11 +821,20 @@ impl Default for IdeState {
             bridge: None,
             host: PlatformHost::default(),
             last_folder: PathBuf::new(),
+            last_launch: None,
+            auto_restart_paused: false,
         }
     }
 }
 
 impl IdeState {
+    fn should_pause_restart(&self, now: Instant) -> bool {
+        self.auto_restart_paused
+            || self
+                .last_launch
+                .is_some_and(|launched| now.saturating_duration_since(launched) < Duration::from_secs(15))
+    }
+
     pub fn start_install(&mut self, ctx: Context) {
         if self.installing {
             return;
@@ -841,6 +852,15 @@ impl IdeState {
 
     fn ensure_started(&mut self, ctx: &Context, folder: &Path) {
         if self.host.is_running() {
+            return;
+        }
+        if self.auto_restart_paused {
+            return;
+        }
+        if self.should_pause_restart(Instant::now()) {
+            self.auto_restart_paused = true;
+            self.error =
+                "Devin IDE exited unexpectedly. Relaunch or switch to the built-in editor.".into();
             return;
         }
         let Some(bin) = self.rscode_bin.clone() else {
@@ -879,6 +899,8 @@ impl IdeState {
             Ok(()) => {
                 self.error.clear();
                 self.last_folder = folder.to_path_buf();
+                self.last_launch = Some(Instant::now());
+                self.auto_restart_paused = false;
             }
             Err(e) => self.error = e,
         }
@@ -886,6 +908,9 @@ impl IdeState {
 
     pub fn restart(&mut self, ctx: &Context, folder: &Path) {
         self.host.stop();
+        self.error.clear();
+        self.last_launch = None;
+        self.auto_restart_paused = false;
         self.rscode_bin = find_rscode_binary();
         self.ensure_started(ctx, folder);
     }
@@ -1399,7 +1424,7 @@ impl App {
         }
     }
 
-    pub fn ide_screen(&mut self, ui: &mut Ui, frame: &eframe::Frame, area: Rect) {
+    pub fn ide_screen(&mut self, ui: &mut Ui, frame: &gpui_kit::Window, area: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(area, 0, theme::bg());
 
@@ -1974,5 +1999,15 @@ mod tests {
         assert!(text.contains("\"nameLong\": \"Devin\" "));
         assert!(text.contains("0\\x06RSCode0"));
         assert!(!patch_ide_branding_bytes(&mut fake));
+    }
+
+    #[test]
+    fn pauses_auto_restart_after_quick_crash() {
+        let mut state = IdeState::default();
+        let t0 = Instant::now();
+        assert!(!state.should_pause_restart(t0));
+        state.last_launch = Some(t0);
+        assert!(state.should_pause_restart(t0 + Duration::from_secs(5)));
+        assert!(!state.should_pause_restart(t0 + Duration::from_secs(20)));
     }
 }

@@ -69,11 +69,11 @@ impl Setting {
         (!desired.is_empty() && desired != self.current).then(|| desired.to_owned())
     }
 
-    pub(super) fn speed_change(&self, desired: &str) -> Option<String> {
-        if desired == self.current {
+    pub fn speed_change(&self, desired: &str) -> Option<String> {
+        if desired.is_empty() || desired == self.current || self.choices.is_empty() {
             return None;
         }
-        if self.choices.is_empty() || self.offers(desired) {
+        if self.offers(desired) {
             return self.change(desired);
         }
         match desired {
@@ -151,5 +151,20 @@ mod tests {
         assert_eq!(config.speed.current, "fast");
         config.update(&json!([{"id":"model","options":[{"value":"second"}]}]));
         assert!(config.model.groups.is_empty());
+    }
+
+    #[test]
+    fn speed_change_skips_unadvertised_values() {
+        let mut config = SessionConfig::default();
+        assert_eq!(config.speed.speed_change("standard"), None);
+        config.update(&json!([{"id":"speed","currentValue":"fast"}]));
+        assert_eq!(config.speed.speed_change("standard"), None);
+        config.update(&json!([
+            {"id":"speed","currentValue":"fast","options":[{"value":"normal"},{"value":"fast"}]}
+        ]));
+        assert_eq!(config.speed.speed_change("standard"), None);
+        assert_eq!(config.speed.speed_change("normal").as_deref(), Some("normal"));
+        assert_eq!(config.speed.speed_change("ultrafast"), None);
+        assert_eq!(config.speed.speed_change("fast"), None);
     }
 }

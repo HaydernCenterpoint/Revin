@@ -4,6 +4,7 @@ mod catalog;
 mod config;
 mod conversation;
 mod hub;
+pub mod registry;
 mod transport;
 
 #[cfg(test)]
@@ -14,6 +15,7 @@ pub use catalog::{ModelCatalog, ModelEntry};
 pub use config::ConfigChoice;
 pub use conversation::{Backend, Chat, ChatItem, SlashCommand, ToolCallState};
 pub use hub::Hub;
+pub use registry::AcpAgent;
 pub use transport::Transport;
 
 #[cfg(test)]

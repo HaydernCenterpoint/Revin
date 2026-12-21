@@ -5,7 +5,10 @@ edition = "2024"
 
 [dependencies]
 aicore = { path = "core" }
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "links", "clipboard"] }
+async-channel = "2.5"
+epaint = { version = "0.38", features = ["default_fonts"] }
+gpui-kit = { version = "1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+raw-window-handle = "0.6"
 markdown = "1.0"
 chrono = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -23,8 +26,7 @@ vt100 = "0.16"
 wry = { version = "0.57", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSAccessibility", "NSWorkspace"] }
@@ -39,4 +41,4 @@ native-tls = "0.2.18"
 tungstenite = { version = "0.30.0", features = ["native-tls"] }
 
 [target."cfg(target_os = \"linux\")".dependencies]
-eframe = { version = "0.38", default-features = false, features = ["x11", "wayland"] }
+gpui-fast-platform = { version = "0.1.23", default-features = false, features = ["x11"] }

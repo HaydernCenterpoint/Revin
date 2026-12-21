@@ -6,7 +6,7 @@ use crate::agent::ConfigChoice;
 use aicore::acp::AgentConfig;
 use aicore::provider::{self, ProviderConfig, ProviderKind};
 use aicore::PermissionMode;
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};

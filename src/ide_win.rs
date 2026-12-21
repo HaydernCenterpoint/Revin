@@ -1,5 +1,5 @@
 //! Windows native child-window host for RSCode (Win32 SetParent + Job Object lifecycle).
-use eframe::egui;
+use crate::ui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     ffi::c_void,
@@ -129,6 +129,7 @@ unsafe extern "system" {
         u_flags: UINT,
     ) -> BOOL;
     fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> BOOL;
+    fn GetForegroundWindow() -> HWND;
     fn SetFocus(hwnd: HWND) -> HWND;
     fn PostMessageW(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> BOOL;
 }
@@ -285,8 +286,8 @@ impl Host {
         Ok(())
     }
 
-    pub fn sync_bounds(&mut self, frame: &eframe::Frame, ctx: &egui::Context, rect: egui::Rect) {
-        let parent = match frame.window_handle() {
+    pub fn sync_bounds(&mut self, frame: &gpui_kit::Window, ctx: &ui::Context, rect: ui::Rect) {
+        let parent = match HasWindowHandle::window_handle(frame) {
             Ok(handle) => match handle.as_raw() {
                 RawWindowHandle::Win32(w) => w.hwnd.get() as HWND,
                 _ => 0,
@@ -318,7 +319,15 @@ impl Host {
             if let Some(child) = &self.child {
                 if let Some(hwnd) = find_top_window(child.id()) {
                     unsafe {
-                        let class: Vec<u16> = "STATIC ".encode_utf16().collect();
+                        let parent_style = GetWindowLongPtrW(parent, GWL_STYLE) as u32;
+                        if parent_style & WS_CLIPCHILDREN == 0 {
+                            SetWindowLongPtrW(
+                                parent,
+                                GWL_STYLE,
+                                (parent_style | WS_CLIPCHILDREN) as LongPtr,
+                            );
+                        }
+                        let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
                         let title: [u16; 1] = [0];
                         let clip = CreateWindowExW(
                             0,
@@ -408,7 +417,10 @@ impl Host {
             unsafe {
                 if IsWindow(hwnd) != 0 {
                     ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
-                    if !visible && self.parent_hwnd != 0 {
+                    if !visible
+                        && self.parent_hwnd != 0
+                        && GetForegroundWindow() == self.parent_hwnd
+                    {
                         SetFocus(self.parent_hwnd);
                     }
                 }

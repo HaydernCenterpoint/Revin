@@ -148,7 +148,7 @@ impl Chat {
             Backend::Local | Backend::Analysis(_) => Some(Selection::Remote(id)),
             Backend::Cloud => Some(Selection::Cloud(id)),
             Backend::Aicore => Some(Selection::Aicore(id)),
-            Backend::Remote(_) => None,
+            Backend::Remote(_) | Backend::Acp { .. } => None,
         }
     }
 
@@ -381,7 +381,7 @@ impl App {
                     Backend::Cloud => refresh_cloud = true,
                     Backend::Aicore => refresh_core = true,
                     Backend::Local | Backend::Analysis(_) => refresh_local = true,
-                    Backend::Remote(_) => {}
+                    Backend::Remote(_) | Backend::Acp { .. } => {}
                 }
                 refresh_files |= changes.finished
                     && matches!(chat.backend, Backend::Local | Backend::Aicore);
@@ -741,7 +741,7 @@ impl App {
         if self.background.is_empty() {
             return;
         }
-        ui.label(RichText::new("Open tabs").color(theme::sub()));
+        let mut shown_header = false;
         let mut activate = None;
         let mut close = None;
         let query = self.search.to_lowercase();
@@ -771,39 +771,104 @@ impl App {
             } else {
                 "Ready"
             };
+            if !shown_header {
+                let (header, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+                ui.painter().text(
+                    header.left_center() + vec2(10., 0.),
+                    Align2::LEFT_CENTER,
+                    "Open tabs",
+                    semi(12.),
+                    theme::sub(),
+                );
+                shown_header = true;
+            }
+            let can_close = !chat.waiting
+                && !tab.has_unsent()
+                && !tab.terminal.active()
+                && tab.terminal.input.is_empty()
+                && (!tab.chatting || tab.selected.is_some())
+                && !self
+                    .background
+                    .iter()
+                    .any(|other| other.chat.parent == Some(chat.tab_id))
+                && self.chat.parent != Some(chat.tab_id);
+            let can_attach = reply.is_some() && !self.chat.waiting;
             ui.push_id(chat.tab_id, |ui| {
-                ui.horizontal(|ui| {
-                    let name = short(tab.title(), 18);
-                    if ui.button(name).on_hover_text(tab.title()).clicked() {
-                        activate = Some(i);
-                    }
-                    if !chat.waiting
-                        && !tab.has_unsent()
-                        && !tab.terminal.active()
-                        && tab.terminal.input.is_empty()
-                        && (!tab.chatting || tab.selected.is_some())
-                        && !self
-                            .background
-                            .iter()
-                            .any(|other| other.chat.parent == Some(chat.tab_id))
-                        && self.chat.parent != Some(chat.tab_id)
-                        && ui.small_button("×").on_hover_text("Close tab").clicked()
-                    {
-                        close = Some(i);
-                    }
+                let (row, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
+                let title = tab.title();
+                let actions = usize::from(can_close) + usize::from(can_attach);
+                let end = row.right() - 26. * actions as f32;
+                let body = Rect::from_min_max(row.min, pos2(end, row.bottom()));
+                let open = hit(ui, body, "open").on_hover_text(format!("{title} · {status}"));
+                open.widget_info(|| {
+                    WidgetInfo::labeled(Role::Button, true, format!("{title}, {status}"))
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.small(status);
-                    if reply.is_some()
-                        && !self.chat.waiting
-                        && ui
-                            .small_button("Attach reply")
-                            .on_hover_text("Add the current session’s latest reply to this draft")
-                            .clicked()
-                    {
-                        share = Some(i);
-                    }
-                });
+                if open.clicked() {
+                    activate = Some(i);
+                }
+                let icon = if tab.chatting {
+                    snapicon::Icon::MessageCircle
+                } else {
+                    snapicon::Icon::FileText
+                };
+                art::icon_resp(
+                    ui,
+                    row.left_center() + vec2(16., 0.),
+                    icon,
+                    14.,
+                    theme::sub(),
+                    &open,
+                );
+                let status_font = FontId::proportional(12.);
+                let status_w = text_width(ui, status, status_font.clone());
+                let show_status = body.width() >= status_w + 86.;
+                let text_w = body.width() - 38. - if show_status { status_w + 8. } else { 0. };
+                centered_label(
+                    ui,
+                    row.left_center() + vec2(32., 0.),
+                    title,
+                    FontId::proportional(13.),
+                    theme::fg(),
+                    text_w,
+                );
+                if show_status {
+                    ui.painter().text(
+                        body.right_center() - vec2(6., 0.),
+                        Align2::RIGHT_CENTER,
+                        status,
+                        status_font,
+                        if !chat.permissions.is_empty() {
+                            theme::primary()
+                        } else {
+                            theme::sub()
+                        },
+                    );
+                }
+                let mut x = end;
+                let mut action = |icon, label: &str, tip: &str| {
+                    let r = rect(pos2(x, row.center().y - 12.), 24., 24.);
+                    x += 26.;
+                    let button = hit(ui, r, label).on_hover_text(tip);
+                    button.widget_info(|| {
+                        WidgetInfo::labeled(Role::Button, true, format!("{label} {title}"))
+                    });
+                    art::icon_resp(ui, r.center(), icon, 12., theme::sub(), &button);
+                    button.clicked()
+                };
+                if can_attach
+                    && action(
+                        snapicon::Icon::Paperclip,
+                        "Attach reply to",
+                        "Attach the current session’s latest reply",
+                    )
+                {
+                    share = Some(i);
+                }
+                if can_close && action(snapicon::Icon::Close, "Close tab", "Close tab") {
+                    close = Some(i);
+                }
             });
         }
         if let (Some(i), Some(body)) = (share, reply) {
@@ -824,192 +889,503 @@ impl App {
                 folder: tab.folder,
             });
         }
-        ui.separator();
+        if shown_header {
+            ui.separator();
+        }
     }
 
     pub fn session_inbox(&mut self, ctx: &Context) {
-        let mut jump = None;
-        let d = &mut self.desktop;
-        let scrim = if theme::is_light() {
-            Color32::from_rgba_unmultiplied(13, 27, 42, 72)
+        let open_t = ctx.animate_bool_with_time_and_easing(
+            Id::unique("notifications_drawer"),
+            self.desktop.inbox,
+            0.22,
+            emath::easing::cubic_out,
+        );
+        if open_t <= 0.001 {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let mut close = false;
+        if self.desktop.inbox && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            close = true;
+        }
+        let scrim_alpha = ((if theme::is_light() { 48. } else { 72. }) * open_t) as u8;
+        let scrim_color = if theme::is_light() {
+            Color32::from_rgba_unmultiplied(13, 27, 42, scrim_alpha)
         } else {
-            Color32::from_black_alpha(150)
+            Color32::from_black_alpha(scrim_alpha)
         };
-        let frame = Frame::new()
-            .fill(theme::surface())
-            .stroke(Stroke::new(1., theme::border()))
-            .corner_radius(14)
-            .inner_margin(Margin::same(0))
-            .shadow(epaint::Shadow {
-                offset: [0, 12],
-                blur: 32,
-                spread: 0,
-                color: Color32::from_black_alpha(if theme::is_light() { 48 } else { 140 }),
-            });
-        let dialog = Modal::new(Id::unique("session_inbox"))
-            .frame(frame)
-            .backdrop_color(scrim)
+        Area::new(Id::unique("notifications_scrim"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2(screen.left(), screen.top() + TOP_BAR))
             .show(ctx, |ui| {
-            let w = 480.;
-            ui.set_width(w);
-            let unread = d.alerts.iter().filter(|a| !a.read).count();
-
-            // Header band with icon, unread badge, and Mark all read action.
-            let (hdr_r, _) = ui.allocate_exact_size(vec2(w, 86.), Sense::hover());
-            ui.painter().rect_filled(
-                hdr_r,
-                CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
-                theme::chrome(),
-            );
-            ui.painter().line_segment(
-                [pos2(hdr_r.left(), hdr_r.bottom()), pos2(hdr_r.right(), hdr_r.bottom())],
-                Stroke::new(1., theme::border_subtle()),
-            );
-            snapicon::paint(
-                ui.painter(),
-                pos2(hdr_r.left() + 24., hdr_r.top() + 24.),
-                snapicon::Icon::Inbox,
-                15.,
-                theme::primary(),
-                0.,
-            );
-            ui.painter().text(
-                pos2(hdr_r.left() + 40., hdr_r.top() + 24.),
-                Align2::LEFT_CENTER,
-                "Inbox",
-                semi(16.5),
-                theme::fg(),
-            );
-            if unread > 0 {
-                let badge = format!("{unread} unread");
-                let bw = text_width(ui, &badge, semi(11.)) + 16.;
-                let br = rect(pos2(hdr_r.left() + 92., hdr_r.top() + 14.), bw, 20.);
-                ui.painter().rect_filled(
-                    br,
-                    99,
-                    theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.24 }),
+                let r = Rect::from_min_max(
+                    pos2(screen.left(), screen.top() + TOP_BAR),
+                    screen.max,
                 );
-                ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, semi(11.), theme::primary());
-            }
-            if unread > 0 {
-                let mr = rect(pos2(hdr_r.right() - 114., hdr_r.top() + 12.), 98., 24.);
-                if ui.place(mr, Button::new("Mark all read").corner_radius(7)).clicked() {
-                    for alert in &mut d.alerts {
-                        alert.read = true;
+                let resp = ui.allocate_rect(r, Sense::click());
+                ui.painter().rect_filled(r, 0, scrim_color);
+                if self.desktop.inbox && resp.clicked() {
+                    close = true;
+                }
+            });
+
+        let w = 360_f32.min((screen.width() - 24.).max(260.));
+        let x = screen.right() - w + (1. - open_t) * 32.;
+        let drawer_h = (screen.height() - TOP_BAR).max(160.);
+        let mut jump_tab = None;
+        let mut jump_bot = None;
+        let mut open_settings = false;
+        let bot_items: Vec<(String, String, String, bool)> = self
+            .cloud
+            .snap
+            .bots
+            .iter()
+            .filter(|b| !b.archived && !b.hidden && (b.is_unread || b.has_unseen_asks))
+            .map(|b| {
+                let msg = if !b.latest_message.trim().is_empty() {
+                    b.latest_message.trim().to_owned()
+                } else {
+                    "Needs your review".to_owned()
+                };
+                (b.id.clone(), b.name.clone(), msg, b.has_unseen_asks)
+            })
+            .collect();
+        let d = &mut self.desktop;
+        Area::new(Id::unique("notifications_drawer_panel"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2(x, screen.top() + TOP_BAR))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(open_t);
+                let panel_r = rect(pos2(x, screen.top() + TOP_BAR), w, drawer_h);
+                let p = ui.painter();
+                p.rect_filled(panel_r, 0, theme::surface());
+                p.line_segment(
+                    [panel_r.left_top(), panel_r.left_bottom()],
+                    Stroke::new(1., theme::border()),
+                );
+                let mut panel_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("notifications_drawer_body")
+                        .max_rect(panel_r),
+                );
+                panel_ui.set_clip_rect(panel_r.intersect(screen));
+                let ui = &mut panel_ui;
+                let unread_alerts = d.alerts.iter().filter(|a| !a.read).count();
+                let total_unread = unread_alerts + bot_items.len();
+                let needs_count = d
+                    .alerts
+                    .iter()
+                    .filter(|a| {
+                        let s = a.status.to_ascii_lowercase();
+                        s.contains("permission") || s.contains("wait") || s.contains("need")
+                    })
+                    .count()
+                    + bot_items.iter().filter(|b| b.3).count();
+                let total_all = d.alerts.len() + bot_items.len();
+
+                let hdr_r = rect(panel_r.min, w, 92.);
+                ui.painter().rect_filled(hdr_r, 0, theme::chrome());
+                ui.painter().line_segment(
+                    [hdr_r.left_bottom(), hdr_r.right_bottom()],
+                    Stroke::new(1., theme::border_subtle()),
+                );
+                snapicon::paint(
+                    ui.painter(),
+                    pos2(hdr_r.left() + 20., hdr_r.top() + 26.),
+                    snapicon::Icon::Bell,
+                    14.5,
+                    theme::primary(),
+                    0.,
+                );
+                ui.painter().text(
+                    pos2(hdr_r.left() + 36., hdr_r.top() + 26.),
+                    Align2::LEFT_CENTER,
+                    "Notifications",
+                    semi(15.),
+                    theme::fg(),
+                );
+                if total_unread > 0 {
+                    let badge = total_unread.to_string();
+                    let title_w = text_width(ui, "Notifications", semi(15.));
+                    let bw = text_width(ui, &badge, semi(11.)) + 14.;
+                    let br = rect(pos2(hdr_r.left() + 44. + title_w, hdr_r.top() + 17.), bw, 18.);
+                    ui.painter().rect_filled(
+                        br,
+                        99,
+                        theme::primary().gamma_multiply(if theme::is_light() { 0.14 } else { 0.24 }),
+                    );
+                    ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, semi(11.), theme::primary());
+                }
+                let close_r = rect(pos2(hdr_r.right() - 34., hdr_r.top() + 13.), 26., 26.);
+                let close_btn = hit(ui, close_r, "notif_close").on_hover_text("Close (Esc)");
+                art::icon_resp(ui, close_r.center(), snapicon::Icon::Close, 13., theme::fg2(), &close_btn);
+                if close_btn.clicked() {
+                    close = true;
+                }
+                let gear_r = rect(pos2(hdr_r.right() - 62., hdr_r.top() + 13.), 26., 26.);
+                let gear_btn = hit(ui, gear_r, "notif_settings").on_hover_text("Notification settings");
+                art::icon_resp(ui, gear_r.center(), snapicon::Icon::Settings, 13., theme::fg2(), &gear_btn);
+                if gear_btn.clicked() {
+                    open_settings = true;
+                }
+                if unread_alerts > 0 {
+                    let mr = rect(pos2(hdr_r.right() - 148., hdr_r.top() + 14.), 80., 24.);
+                    let mark_btn = hit(ui, mr, "notif_mark_all");
+                    ui.painter().text(
+                        mr.center(),
+                        Align2::CENTER_CENTER,
+                        "Mark read",
+                        FontId::proportional(11.5),
+                        if mark_btn.hovered() { theme::fg() } else { theme::fg2() },
+                    );
+                    if mark_btn.clicked() {
+                        for alert in &mut d.alerts {
+                            alert.read = true;
+                        }
                     }
                 }
-            }
-            let labels = vec![
-                format!("All  {}", d.alerts.len()),
-                format!("Unread  {unread}"),
-            ];
-            let active = usize::from(d.unread_only);
-            if let Some(pick) = segmented(ui, pos2(hdr_r.left() + 16., hdr_r.top() + 46.), &labels, active, "inbox_filter") {
-                d.unread_only = pick == 1;
-            }
+                let labels = vec![
+                    format!("All {total_all}"),
+                    format!("Unread {total_unread}"),
+                    format!("Needs you {needs_count}"),
+                ];
+                if let Some(pick) = segmented(
+                    ui,
+                    pos2(hdr_r.left() + 14., hdr_r.top() + 50.),
+                    &labels,
+                    d.inbox_filter.min(2),
+                    "notif_filter",
+                ) {
+                    d.inbox_filter = pick;
+                }
 
-            Frame::new()
-                .inner_margin(Margin::symmetric(12, 12))
-                .show(ui, |ui| {
-                    ui.set_width(w - 24.);
-                    ScrollArea::vertical().max_height(360.).show(ui, |ui| {
-                        let mut count = 0;
-                        for alert in d.alerts.iter_mut().filter(|a| !d.unread_only || !a.read) {
-                            count += 1;
-                            let status_col = match alert.status.to_ascii_lowercase().as_str() {
-                                s if s.contains("error") || s.contains("fail") => theme::red(),
-                                s if s.contains("permission") || s.contains("wait") || s.contains("need") => theme::amber(),
-                                _ => theme::green(),
-                            };
-                            let (row_r, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 54.),
-                                Sense::click(),
-                            );
-                            let bg = if !alert.read {
-                                theme::primary().gamma_multiply(if theme::is_light() { 0.08 } else { 0.14 })
-                            } else {
-                                theme::surface_alt()
-                            };
-                            ui.painter().rect_filled(row_r, 10, bg);
-                            ui.painter().rect_stroke(
-                                row_r,
-                                10,
-                                Stroke::new(1., theme::border_subtle()),
-                                StrokeKind::Inside,
-                            );
-                            if !alert.read {
-                                ui.painter().rect_filled(
-                                    rect(pos2(row_r.left() + 2., row_r.top() + 10.), 3., row_r.height() - 20.),
-                                    2,
-                                    theme::primary(),
-                                );
-                            }
-                            // Status badge pill.
-                            let st_w = text_width(ui, &alert.status, semi(11.)) + 14.;
-                            let st_r = rect(pos2(row_r.left() + 14., row_r.top() + 8.), st_w, 18.);
-                            ui.painter().rect_filled(
-                                st_r,
-                                99,
-                                status_col.gamma_multiply(if theme::is_light() { 0.15 } else { 0.24 }),
-                            );
-                            ui.painter().text(st_r.center(), Align2::CENTER_CENTER, &alert.status, semi(11.), status_col);
-
-                            // Optional Mark read pill on the right.
-                            let right_limit = if !alert.read {
-                                let mr = rect(pos2(row_r.right() - 62., row_r.center().y - 11.), 52., 22.);
-                                if ui.place(mr, Button::new(RichText::new("Read").size(11.5)).corner_radius(6)).clicked() {
-                                    alert.read = true;
-                                }
-                                mr.left() - 8.
-                            } else {
-                                row_r.right() - 12.
-                            };
-                            text_fit_font(
-                                ui,
-                                pos2(row_r.left() + 14., row_r.top() + 30.),
-                                &short(&alert.title, 60),
-                                if !alert.read { semi(13.5) } else { FontId::proportional(13.5) },
-                                theme::fg(),
-                                (right_limit - row_r.left() - 14.).max(80.),
-                            );
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                alert.read = true;
-                                jump = Some(alert.tab_id);
-                            }
-                            ui.add_space(6.);
+                let list_r = Rect::from_min_max(
+                    pos2(panel_r.left() + 10., hdr_r.bottom() + 10.),
+                    pos2(panel_r.right() - 10., panel_r.bottom() - 10.),
+                );
+                let mut list = child(ui, list_r, "notif_list");
+                ScrollArea::vertical().show(&mut list, |ui| {
+                    let mut count = 0usize;
+                    for (bot_id, name, msg, is_ask) in &bot_items {
+                        if d.inbox_filter == 2 && !*is_ask {
+                            continue;
                         }
-                        if count == 0 {
-                            let (er, _) = ui.allocate_exact_size(vec2(ui.available_width(), 148.), Sense::hover());
-                            let c = pos2(er.center().x, er.center().y - 20.);
-                            ui.painter().circle_filled(
-                                c,
-                                22.,
-                                theme::primary().gamma_multiply(if theme::is_light() { 0.12 } else { 0.20 }),
+                        count += 1;
+                        let (row_r, resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 58.),
+                            Sense::click(),
+                        );
+                        let bg = theme::primary().gamma_multiply(if theme::is_light() { 0.06 } else { 0.12 });
+                        ui.painter().rect_filled(row_r, 10, bg);
+                        ui.painter().rect_filled(row_r, 10, motion::hover_fill(ui.ctx(), &resp, 14));
+                        ui.painter().rect_stroke(row_r, 10, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                        let badge = if *is_ask { "Bot ask" } else { "Bot reply" };
+                        let badge_col = if *is_ask { theme::amber() } else { theme::primary() };
+                        let bw = text_width(ui, badge, semi(10.5)) + 12.;
+                        let br = rect(pos2(row_r.left() + 12., row_r.top() + 8.), bw, 17.);
+                        ui.painter().rect_filled(br, 99, badge_col.gamma_multiply(0.18));
+                        ui.painter().text(br.center(), Align2::CENTER_CENTER, badge, semi(10.5), badge_col);
+                        text_fit_font(ui, pos2(br.right() + 8., row_r.top() + 9.), name, semi(12.5), theme::fg(), (row_r.right() - br.right() - 20.).max(40.));
+                        text_fit_font(ui, pos2(row_r.left() + 12., row_r.top() + 31.), msg, FontId::proportional(12.), theme::fg2(), (row_r.width() - 24.).max(40.));
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            jump_bot = Some(bot_id.clone());
+                        }
+                        ui.add_space(6.);
+                    }
+                    for alert in d.alerts.iter_mut() {
+                        let st_lower = alert.status.to_ascii_lowercase();
+                        let is_need = st_lower.contains("permission")
+                            || st_lower.contains("wait")
+                            || st_lower.contains("need");
+                        if (d.inbox_filter == 1 && alert.read)
+                            || (d.inbox_filter == 2 && !is_need)
+                        {
+                            continue;
+                        }
+                        count += 1;
+                        let status_col = if st_lower.contains("error") || st_lower.contains("fail") {
+                            theme::red()
+                        } else if is_need {
+                            theme::amber()
+                        } else {
+                            theme::green()
+                        };
+                        let (row_r, resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 54.),
+                            Sense::click(),
+                        );
+                        let bg = if !alert.read {
+                            theme::primary().gamma_multiply(if theme::is_light() { 0.08 } else { 0.14 })
+                        } else {
+                            theme::surface_alt()
+                        };
+                        ui.painter().rect_filled(row_r, 10, bg);
+                        ui.painter().rect_filled(row_r, 10, motion::hover_fill(ui.ctx(), &resp, 14));
+                        ui.painter().rect_stroke(row_r, 10, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                        if !alert.read {
+                            ui.painter().rect_filled(
+                                rect(pos2(row_r.left() + 2., row_r.top() + 10.), 3., row_r.height() - 20.),
+                                2,
+                                theme::primary(),
                             );
-                            snapicon::paint(ui.painter(), c, snapicon::Icon::Inbox, 18., theme::primary(), 0.);
-                            ui.painter().text(
-                                pos2(er.center().x, c.y + 34.),
-                                Align2::CENTER_CENTER,
-                                if d.unread_only { "No unread notifications" } else { "All caught up" },
-                                semi(14.5),
-                                theme::fg(),
-                            );
-                            ui.painter().text(
-                                pos2(er.center().x, c.y + 54.),
-                                Align2::CENTER_CENTER,
-                                "Session completions and permission requests appear here.",
-                                FontId::proportional(12.5),
-                                theme::sub(),
-                            );
+                        }
+                        let st_w = text_width(ui, &alert.status, semi(10.5)) + 12.;
+                        let st_r = rect(pos2(row_r.left() + 12., row_r.top() + 8.), st_w, 17.);
+                        ui.painter().rect_filled(st_r, 99, status_col.gamma_multiply(if theme::is_light() { 0.15 } else { 0.24 }));
+                        ui.painter().text(st_r.center(), Align2::CENTER_CENTER, &alert.status, semi(10.5), status_col);
+                        let right_limit = if !alert.read {
+                            let mr = rect(pos2(row_r.right() - 56., row_r.center().y - 10.), 46., 20.);
+                            if ui.place(mr, Button::new(RichText::new("Read").size(11.)).corner_radius(6)).clicked() {
+                                alert.read = true;
+                            }
+                            mr.left() - 6.
+                        } else {
+                            row_r.right() - 10.
+                        };
+                        text_fit_font(
+                            ui,
+                            pos2(row_r.left() + 12., row_r.top() + 30.),
+                            &short(&alert.title, 48),
+                            if !alert.read { semi(12.5) } else { FontId::proportional(12.5) },
+                            theme::fg(),
+                            (right_limit - row_r.left() - 12.).max(60.),
+                        );
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            alert.read = true;
+                            jump_tab = Some(alert.tab_id);
+                        }
+                        ui.add_space(6.);
+                    }
+                    if count == 0 {
+                        let (er, _) = ui.allocate_exact_size(vec2(ui.available_width(), 160.), Sense::hover());
+                        let c = pos2(er.center().x, er.center().y - 18.);
+                        ui.painter().circle_filled(
+                            c,
+                            22.,
+                            theme::primary().gamma_multiply(if theme::is_light() { 0.12 } else { 0.20 }),
+                        );
+                        snapicon::paint(ui.painter(), c, snapicon::Icon::Bell, 18., theme::primary(), 0.);
+                        ui.painter().text(
+                            pos2(er.center().x, c.y + 34.),
+                            Align2::CENTER_CENTER,
+                            match d.inbox_filter {
+                                1 => "No unread notifications",
+                                2 => "Nothing waiting on you",
+                                _ => "All caught up",
+                            },
+                            semi(14.),
+                            theme::fg(),
+                        );
+                        ui.painter().text(
+                            pos2(er.center().x, c.y + 54.),
+                            Align2::CENTER_CENTER,
+                            "Completions, approvals, and bot asks appear here.",
+                            FontId::proportional(12.),
+                            theme::sub(),
+                        );
+                    }
+                });
+            });
+        if close {
+            self.desktop.inbox = false;
+        }
+        if open_settings {
+            self.desktop.inbox = false;
+            self.open_settings(account::SettingsTab::Notifications);
+        }
+        if let Some(bot_id) = jump_bot {
+            self.desktop.inbox = false;
+            self.open_cloud_bot_page(&bot_id);
+        }
+        if let Some(id) = jump_tab {
+            self.desktop.inbox = false;
+            self.jump_to_tab(id);
+        }
+    }
+
+    /// Animated right-anchored Session Properties drawer showing metadata, usage, and loaded customizations.
+    pub fn properties_drawer(&mut self, ctx: &Context) {
+        let open_t = ctx.animate_bool_with_time_and_easing(
+            Id::unique("properties_drawer"),
+            self.desktop.properties,
+            0.22,
+            emath::easing::cubic_out,
+        );
+        if open_t <= 0.001 {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let mut close = false;
+        if self.desktop.properties && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            close = true;
+        }
+        let scrim_alpha = ((if theme::is_light() { 40. } else { 64. }) * open_t) as u8;
+        Area::new(Id::unique("properties_scrim"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2(screen.left(), screen.top() + TOP_BAR))
+            .show(ctx, |ui| {
+                let r = Rect::from_min_max(pos2(screen.left(), screen.top() + TOP_BAR), screen.max);
+                let resp = ui.allocate_rect(r, Sense::click());
+                ui.painter().rect_filled(r, 0, Color32::from_black_alpha(scrim_alpha));
+                if self.desktop.properties && resp.clicked() {
+                    close = true;
+                }
+            });
+
+        let w = 360_f32.min((screen.width() - 24.).max(260.));
+        let x = screen.right() - w + (1. - open_t) * 32.;
+        let h = (screen.height() - TOP_BAR).max(160.);
+        let mut do_copy = false;
+        let mut do_pin = false;
+        let mut do_done = false;
+        let mut do_custom = false;
+        let sel = self.selected.clone();
+        let is_pinned = sel.as_ref().is_some_and(|s| self.is_pinned(s));
+        let is_done = sel.as_ref().is_some_and(|s| self.is_done(s));
+        Area::new(Id::unique("properties_drawer_panel"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2(x, screen.top() + TOP_BAR))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(open_t);
+                let panel_r = rect(pos2(x, screen.top() + TOP_BAR), w, h);
+                ui.painter().rect_filled(panel_r, 0, theme::surface());
+                ui.painter().line_segment(
+                    [panel_r.left_top(), panel_r.left_bottom()],
+                    Stroke::new(1., theme::border()),
+                );
+                let mut panel = ui.new_child(UiBuilder::new().id_salt("props_body").max_rect(panel_r));
+                panel.set_clip_rect(panel_r.intersect(screen));
+                let hdr_r = rect(panel_r.min, w, 52.);
+                panel.painter().rect_filled(hdr_r, 0, theme::chrome());
+                panel.painter().line_segment([hdr_r.left_bottom(), hdr_r.right_bottom()], Stroke::new(1., theme::border_subtle()));
+                snapicon::paint(panel.painter(), pos2(hdr_r.left() + 20., hdr_r.center().y), snapicon::Icon::Sliders, 14., theme::primary(), 0.);
+                panel.painter().text(pos2(hdr_r.left() + 36., hdr_r.center().y), Align2::LEFT_CENTER, "Session properties", semi(14.5), theme::fg());
+                let close_r = rect(pos2(hdr_r.right() - 34., hdr_r.center().y - 13.), 26., 26.);
+                let close_btn = hit(&mut panel, close_r, "props_close").on_hover_text("Close (Esc)");
+                art::icon_resp(&panel, close_r.center(), snapicon::Icon::Close, 13., theme::fg2(), &close_btn);
+                if close_btn.clicked() {
+                    close = true;
+                }
+                let body = Rect::from_min_max(pos2(panel_r.left() + 14., hdr_r.bottom() + 12.), pos2(panel_r.right() - 14., panel_r.bottom() - 12.));
+                let mut list = child(&mut panel, body, "props_scroll");
+                let kv = |ui: &mut Ui, label: &str, value: String| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).size(12.).color(theme::sub()));
+                        ui.add_space(10.);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add(Label::new(RichText::new(value).font(semi(12.)).color(theme::fg())).truncate());
+                        });
+                    });
+                };
+                ScrollArea::vertical().show(&mut list, |ui| {
+                    let status = if !self.chat.permissions.is_empty() {
+                        ("Approval required", theme::amber())
+                    } else if self.chat.waiting {
+                        ("Working", theme::primary())
+                    } else if is_done {
+                        ("Finished", theme::green())
+                    } else if self.chat.id.is_some() {
+                        ("Ready", theme::fg2())
+                    } else {
+                        ("Draft", theme::sub())
+                    };
+                    ui.label(RichText::new(status.0).font(semi(11.5)).color(status.1));
+                    ui.add_space(4.);
+                    ui.label(RichText::new(self.chat_title()).font(semi(15.)).color(theme::fg()));
+                    ui.add_space(12.);
+
+                    Frame::new().fill(theme::surface_alt()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(10).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 6.;
+                        kv(ui, "Agent", self.chat.agent_name().to_string());
+                        let mode = self.mode_for(self.chat.is_aicore());
+                        if !mode.is_empty() {
+                            kv(ui, "Mode", mode);
+                        }
+                        let model = self.model_for(self.chat.is_aicore());
+                        if !model.is_empty() {
+                            kv(ui, "Model", model);
+                        }
+                        let folder = if self.chat.is_cloud() { "Devin Cloud".to_string() } else { model_picker::folder_name(&self.folder) };
+                        kv(ui, "Workspace", folder);
+                        if !self.git.info.branch.is_empty() {
+                            kv(ui, "Branch", format!("{} ({} changed)", self.git.info.branch, self.git.info.changed.len()));
+                        }
+                        if let Some(id) = &self.chat.id {
+                            kv(ui, "Session ID", short(id, 22));
+                        }
+                    });
+                    ui.add_space(12.);
+
+                    let u = &self.chat.usage;
+                    if u.size > 0 || u.total_acus > 0. {
+                        ui.label(RichText::new("Usage").font(semi(12.5)).color(theme::fg2()));
+                        ui.add_space(4.);
+                        Frame::new().fill(theme::surface_alt()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(10).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 6.;
+                            if u.size > 0 {
+                                kv(ui, "Context", format!("{} / {}", chat::format_commas(u.used), chat::format_commas(u.size)));
+                            }
+                            kv(ui, "Input", chat::format_commas(u.input_tokens));
+                            kv(ui, "Output", chat::format_commas(u.output_tokens));
+                            kv(ui, "Cached", chat::format_commas(u.cached_tokens));
+                            if u.total_acus > 0. {
+                                kv(ui, "ACUs", format!("{:.3}", u.total_acus));
+                            }
+                        });
+                        ui.add_space(12.);
+                    }
+
+                    ui.label(RichText::new("Loaded customizations").font(semi(12.5)).color(theme::fg2()));
+                    ui.add_space(4.);
+                    Frame::new().fill(theme::surface_alt()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(10).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 6.;
+                        let active_mcp = self.hub.mcp_servers.iter().filter(|m| !m.disabled).count();
+                        kv(ui, "MCP servers", format!("{active_mcp} / {}", self.hub.mcp_servers.len()));
+                        kv(ui, "Plugins", self.hub.plugins.len().to_string());
+                        kv(ui, "Rules", self.hub.rules.len().to_string());
+                        kv(ui, "Skills", self.hub.skills.len().to_string());
+                    });
+                    ui.add_space(12.);
+
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(Button::new("Copy link / ID").corner_radius(7)).clicked() {
+                            do_copy = true;
+                        }
+                        if sel.as_ref().is_some_and(|s| !matches!(s, Selection::Draft(_)))
+                            && ui.add(Button::new(if is_pinned { "Unpin" } else { "Pin" }).corner_radius(7)).clicked()
+                        {
+                            do_pin = true;
+                        }
+                        if sel.is_some()
+                            && ui.add(Button::new(if is_done { "Reopen" } else { "Mark done" }).corner_radius(7)).clicked()
+                        {
+                            do_done = true;
+                        }
+                        if ui.add(Button::new("Customizations").corner_radius(7)).clicked() {
+                            do_custom = true;
                         }
                     });
                 });
-        });
-        if dialog.should_close() || jump.is_some() {
-            d.inbox = false;
+            });
+        if close {
+            self.desktop.properties = false;
         }
-        if let Some(id) = jump {
-            self.jump_to_tab(id);
+        if do_copy {
+            self.copy_session_ref(ctx);
+        }
+        if do_pin && let Some(s) = sel.clone() {
+            self.toggle_pin(s);
+        }
+        if do_done && let Some(s) = sel {
+            self.toggle_done(s);
+        }
+        if do_custom {
+            self.desktop.properties = false;
+            self.open_tools(tools_view::ToolsTab::Plugins);
         }
     }
 

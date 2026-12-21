@@ -93,6 +93,8 @@ pub struct Preferences {
     pub word_wrap: bool,
     pub queue: bool,
     pub animated_bg: bool,
+    #[serde(default)]
+    pub horizon_bg: bool,
     pub icon_color: Option<[u8; 3]>,
     pub compact_settings: bool,
     pub compact_tools: bool,
@@ -122,6 +124,7 @@ impl Default for Preferences {
             word_wrap: false,
             queue: true,
             animated_bg: true,
+            horizon_bg: false,
             icon_color: None,
             compact_settings: false,
             compact_tools: false,
@@ -172,7 +175,10 @@ pub struct Desktop {
     pub bot: bots::LocalBot,
     pub archived: bool,
     pub inbox: bool,
-    pub unread_only: bool,
+    pub inbox_filter: usize,
+    pub properties: bool,
+    pub acp_agents: Vec<agent::AcpAgent>,
+    pub pages: pages::PagesState,
     pub alerts: Vec<sessions::Alert>,
     pub session_error: Option<(String, std::time::Instant)>,
     pub merge_effect: Option<std::time::Instant>,
@@ -267,6 +273,10 @@ fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>
         Action::View(View::Editor) => (snapicon::Icon::Code, "View", None),
         Action::View(View::Split) => (snapicon::Icon::PanelLeft, "View", None),
         Action::View(View::Bots) => (snapicon::Icon::Bot, "View", None),
+        Action::View(View::Security) => (snapicon::Icon::ShieldCheck, "View", None),
+        Action::View(View::Review) => (snapicon::Icon::GitPr, "View", None),
+        Action::View(View::Wiki) => (snapicon::Icon::BookOpen, "View", None),
+        Action::View(View::Apps) => (snapicon::Icon::Globe, "View", None),
         Action::View(_) => (snapicon::Icon::Home, "View", None),
         Action::Folder => (snapicon::Icon::Folder, "Workspace", None),
         Action::Workspaces => (snapicon::Icon::GitBranch, "Remote", None),
@@ -514,6 +524,13 @@ impl App {
             changed |= ui
                 .checkbox(&mut p.animated_bg, "Animated theme background")
                 .changed();
+            if ui
+                .checkbox(&mut p.horizon_bg, "Classic horizon background")
+                .changed()
+            {
+                theme::set_horizon_bg(p.horizon_bg);
+                changed = true;
+            }
         });
         section(ui, "Chat", |ui| {
             changed |= ui
@@ -685,9 +702,12 @@ impl App {
             let shifted_base = format!("{base}Shift+");
             for (key, label, prefix) in [
                 (Key::N, "New session", base),
+                (Key::Quote, "Toggle Cloud / Local", base),
                 (Key::OpenBracket, "Back", base),
                 (Key::CloseBracket, "Forward", base),
                 (Key::L, "Copy link", &shifted_base),
+                (Key::E, "Mark session done", &shifted_base),
+                (Key::Backspace, "Stop Devin", &shifted_base),
                 (Key::K, "Command palette", base),
                 (Key::Questionmark, "Show keyboard shortcuts", "Shift+"),
                 (Key::A, "Search sessions", &shifted_base),
@@ -866,10 +886,11 @@ impl App {
                     expanded = !expanded;
                     ui.data_mut(|d| d.insert_temp(id, expanded));
                 }
+                let dir = chat::chevron_dir(ui, &response, expanded);
                 art::chevron(
                     ui.painter(),
                     row.left_center() + vec2(12., 0.),
-                    if expanded { Vec2::Y } else { Vec2::X },
+                    dir,
                     theme::sub(),
                 );
                 let mut text = child(
@@ -909,8 +930,10 @@ impl App {
                         cloud::open_url(&notifications);
                     }
                 }
-                if expanded {
+                let reveal_t = motion::reveal(ui.ctx(), id.with("body"), expanded);
+                if reveal_t > 0.01 {
                     ui.indent(id, |ui| {
+                        ui.multiply_opacity(reveal_t);
                         if label == "My sessions" {
                             changed |= ui
                                 .checkbox(&mut p.show_errors, "Session errors on this device")
@@ -1271,7 +1294,7 @@ impl App {
             pressed(modifiers, k)
         };
         let shifted = Modifiers::COMMAND | Modifiers::SHIFT;
-        let typing = ctx.egui_wants_keyboard_input();
+        let typing = ctx.wants_keyboard_input();
         if self.view == View::Split
             || (self.view == View::Editor && self.ide.engine == ide::IdeEngine::BuiltIn)
         {
@@ -1288,9 +1311,27 @@ impl App {
             if self.chatting && self.chat.is_cloud() && !self.chat.web_url.is_empty() {
                 ctx.copy_text(self.chat.web_url.clone());
                 self.notice = "Copied session link".into();
+            } else if self.chatting && let Some(id) = self.chat.id.clone() {
+                ctx.copy_text(id.clone());
+                self.notice = format!("Copied session ID {id}");
             } else {
-                self.notice = "Open a Cloud session to copy its link.".into();
+                self.notice = "Open a session to copy its link or ID.".into();
             }
+        } else if pressed(shifted, Key::E) {
+            if self.chatting && let Some(sel) = self.selected.clone() {
+                self.toggle_done(sel);
+            }
+        } else if pressed(Modifiers::COMMAND, Key::Quote) {
+            let next = if self.cloud_mode {
+                model_picker::SendTarget::Local
+            } else {
+                model_picker::SendTarget::Cloud
+            };
+            self.set_send_target(next);
+            self.notice = match next {
+                model_picker::SendTarget::Cloud => "Switched to Devin Cloud".into(),
+                _ => "Switched to Local".into(),
+            };
         } else if !typing
             && (pressed(Modifiers::SHIFT, Key::Questionmark)
                 || pressed(Modifiers::SHIFT, Key::Slash))
@@ -1334,7 +1375,7 @@ impl App {
         } else if key(Key::E) {
             self.toggle_editor();
         } else if key(Key::J) || key(Key::Backtick) {
-            self.terminal.open = !self.terminal.open;
+            self.toggle_terminal();
         } else if key(Key::Comma) {
             self.open_settings(SettingsTab::Desktop);
         }
@@ -1346,6 +1387,7 @@ impl App {
         }
         if self.desktop.editor_settings {
             let dialog = Modal::new(Id::unique("editor_settings")).show(ctx, |ui| {
+                motion::modal(ui, Id::unique("editor_settings_anim"));
                 ui.set_width((ctx.content_rect().width() - 70.).min(420.));
                 ui.heading("Editor settings");
                 let prefs = &mut self.prefs.desktop;
@@ -1364,8 +1406,6 @@ impl App {
             }
         } else if self.desktop.workspaces.open {
             self.workspace_dialog(ctx);
-        } else if self.desktop.inbox {
-            self.session_inbox(ctx);
         } else if self.desktop.analysis.is_some() {
             self.analysis_dialog(ctx);
         } else if self.desktop.palette {
@@ -1380,6 +1420,15 @@ impl App {
                 .area(Modal::default_area(id).anchor(Align2::LEFT_TOP, vec2(rail::RAIL_W, 40.)))
                 .frame(Frame::NONE.fill(theme::bg()))
                 .show(ctx, |ui| {
+                    let t = motion::appear(ui.ctx(), id.with("slide"), motion::OPEN);
+                    ui.ctx().set_transform_layer(
+                        ui.layer_id(),
+                        crate::ui::emath::TSTransform::from_translation(vec2(
+                            -(1. - t) * 28.,
+                            0.,
+                        )),
+                    );
+                    ui.multiply_opacity(t);
                     let size = vec2(SIDEBAR_W, ctx.content_rect().height() - 46.);
                     let (panel, _) = ui.allocate_exact_size(size, Sense::hover());
                     self.side_panel_ui(ui, panel);
@@ -1413,6 +1462,10 @@ impl App {
             ("IDE view (Devin)", Action::View(View::Editor)),
             ("Split editor", Action::View(View::Split)),
             ("Bots", Action::View(View::Bots)),
+            ("Security", Action::View(View::Security)),
+            ("Review pull requests", Action::View(View::Review)),
+            ("Wiki", Action::View(View::Wiki)),
+            ("Apps", Action::View(View::Apps)),
             (
                 "Create or manage local bots",
                 Action::Settings(SettingsTab::Bots),
@@ -1457,6 +1510,8 @@ impl App {
             ("Cloud bots and outcomes", Action::Hosted("/bots")),
             ("Theme: Desktop Light", Action::Theme(theme::ThemeId::DesktopLight)),
             ("Theme: Desktop Dark", Action::Theme(theme::ThemeId::DesktopDark)),
+            ("Theme: Flexoki Light (GPUI Kit)", Action::Theme(theme::ThemeId::FlexokiLight)),
+            ("Theme: Tokyo Night (GPUI Kit)", Action::Theme(theme::ThemeId::TokyoNight)),
             ("Theme: Tide (Cognition)", Action::Theme(theme::ThemeId::Tide)),
             ("Theme: Ember", Action::Theme(theme::ThemeId::Ember)),
             ("Theme: Moss", Action::Theme(theme::ThemeId::Moss)),
@@ -1518,6 +1573,7 @@ impl App {
             )
             .backdrop_color(Color32::from_black_alpha(100))
             .show(ctx, |ui| {
+                motion::popup_enter(ui, id.with("open_anim"), 0.97, 10.);
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.;
                 let (down, up, enter, tab, back) = ui.input_mut(|i| {
@@ -1803,7 +1859,7 @@ impl App {
             Some(Action::Settings(t)) => self.open_settings(t),
             Some(Action::Tools(t)) => self.open_tools(t),
             Some(Action::Sidebar) => self.toggle_sidebar(),
-            Some(Action::Terminal) => self.terminal.open = !self.terminal.open,
+            Some(Action::Terminal) => self.toggle_terminal(),
             Some(Action::Panel(p)) => self.show_panel(p),
             Some(Action::Inbox) => self.desktop.inbox = true,
             Some(Action::Session(i)) => self.open_entry(entries[i].clone()),

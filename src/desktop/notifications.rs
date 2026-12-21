@@ -46,10 +46,11 @@ impl Row<'_> {
                 expanded = !expanded;
                 ui.data_mut(|d| d.insert_temp(id, expanded));
             }
+            let dir = chat::chevron_dir(ui, &response, expanded);
             art::chevron(
                 ui.painter(),
                 label.left_center() + vec2(12., 0.),
-                if expanded { Vec2::Y } else { Vec2::X },
+                dir,
                 theme::sub(),
             );
         }
@@ -96,18 +97,6 @@ impl Row<'_> {
                     if available {
                         let mut on = state == State::On;
                         let response = ui.scope(|ui| {
-                            if on || state == State::Mixed {
-                                let primary = theme::primary();
-                                let widgets = &mut ui.visuals_mut().widgets;
-                                for style in [
-                                    &mut widgets.inactive,
-                                    &mut widgets.hovered,
-                                    &mut widgets.active,
-                                ] {
-                                    style.bg_fill = primary;
-                                    style.fg_stroke.color = Color32::WHITE;
-                                }
-                            }
                             let text = RichText::new(title).size(13.).color(theme::fg2());
                             ui.add(
                                 Checkbox::new(&mut on, text).indeterminate(state == State::Mixed),

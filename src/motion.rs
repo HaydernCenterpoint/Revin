@@ -1,5 +1,5 @@
 //! Shared animation helpers: everything that opens, appears or reacts to hover goes through here.
-use eframe::egui::{emath::TSTransform, emath::easing, *};
+use crate::ui::{emath::TSTransform, emath::easing, *};
 
 /// Length of open, appear and screen transitions in seconds.
 pub const OPEN: f32 = 0.22;
@@ -97,6 +97,61 @@ pub fn menu_stay_open<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui
     )
 }
 
+/// Smooth 0..1 open/close progress using the shared cubic-out curve.
+pub fn reveal(ctx: &Context, id: Id, open: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(id, open, OPEN, easing::cubic_out)
+}
+
+/// Smoothly glides a numeric value (such as a segmented control thumb) with cubic-out easing.
+pub fn slide(ctx: &Context, id: Id, target: f32) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let (start, prev_target, started) = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_insert_with(id, || (target, target, now));
+        if (entry.1 - target).abs() > f32::EPSILON {
+            let elapsed = ((now - entry.2) as f32 / 0.18).clamp(0., 1.);
+            entry.0 = entry.0 + (entry.1 - entry.0) * easing::cubic_out(elapsed);
+            entry.1 = target;
+            entry.2 = now;
+        }
+        *entry
+    });
+    let t = progress(ctx, now - started, 0.18);
+    start + (prev_target - start) * t
+}
+
+/// Gently fades and lifts a card into place on a staggered entrance delay.
+pub fn card_enter(ui: &mut Ui, id: Id, delay: f32, r: Rect, draw: impl FnOnce(&mut Ui, Rect)) {
+    let t = appear_after(ui.ctx(), id, delay, 0.26);
+    let lifted = r.translate(vec2(0., (1. - t) * 10.));
+    let mut scope = ui.new_child(UiBuilder::new().id_salt(id).max_rect(lifted));
+    scope.multiply_opacity(t);
+    draw(&mut scope, lifted);
+}
+
+/// Subtle fade, scale and vertical drop entrance for popups and menus.
+pub fn popup_enter(ui: &mut Ui, id: Id, scale_from: f32, drop_y: f32) -> f32 {
+    let t = appear(ui.ctx(), id, 0.16);
+    let scale = scale_from + (1. - scale_from) * t;
+    let origin = ui.max_rect().center_top().to_vec2();
+    let offset = origin * (1. - scale) + vec2(0., -drop_y * (1. - t));
+    ui.ctx()
+        .set_transform_layer(ui.layer_id(), TSTransform::new(offset, scale));
+    ui.multiply_opacity(t);
+    t
+}
+
+/// Centered fade and gentle scale entrance for modal dialogs.
+pub fn modal(ui: &mut Ui, id: Id) -> f32 {
+    let t = appear(ui.ctx(), id, 0.18);
+    let scale = 0.96 + 0.04 * t;
+    let origin = ui.max_rect().center().to_vec2();
+    let offset = origin * (1. - scale) + vec2(0., -8. * (1. - t));
+    ui.ctx()
+        .set_transform_layer(ui.layer_id(), TSTransform::new(offset, scale));
+    ui.multiply_opacity(t);
+    t
+}
+
 /// Frameless popup for multi-card menus (such as the two-pane model picker) that draw their own
 /// rounded cards and stay open while interacting with controls inside.
 pub fn menu_frameless<R>(anchor: &Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
@@ -104,13 +159,7 @@ pub fn menu_frameless<R>(anchor: &Response, add: impl FnOnce(&mut Ui) -> R) -> O
         .frame(Frame::NONE)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            let t = appear(ui.ctx(), ui.scope_id().with("menu_open"), 0.18);
-            let scale = 0.96 + 0.04 * t;
-            let origin = ui.max_rect().center_top().to_vec2();
-            let offset = origin * (1. - scale) + vec2(0., -6. * (1. - t));
-            ui.ctx()
-                .set_transform_layer(ui.layer_id(), TSTransform::new(offset, scale));
-            ui.multiply_opacity(t);
+            popup_enter(ui, ui.scope_id().with("menu_open"), 0.96, 6.);
             add(ui)
         })
         .map(|shown| shown.inner)
@@ -130,12 +179,7 @@ fn menu_with<R>(
     }
     popup
         .show(|ui| {
-            let t = appear(ui.ctx(), ui.scope_id().with("menu_open"), 0.18);
-            let scale = 0.94 + 0.06 * t;
-            let origin = ui.max_rect().center_top().to_vec2();
-            let offset = origin * (1. - scale) + vec2(0., -8. * (1. - t));
-            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::new(offset, scale));
-            ui.multiply_opacity(t);
+            popup_enter(ui, ui.scope_id().with("menu_open"), 0.96, 4.);
             add(ui)
         })
         .map(|shown| shown.inner)

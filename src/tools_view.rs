@@ -522,7 +522,7 @@ impl App {
         self.tool_content(&mut body, focus_filter);
     }
 
-    fn tool_list(ui: &mut Ui, id: impl AsIdSalt, contents: impl FnOnce(&mut Ui)) {
+    fn tool_list(ui: &mut Ui, id: impl std::hash::Hash, contents: impl FnOnce(&mut Ui)) {
         let bounds = ui.available_rect_before_wrap();
         let pane = Rect::from_x_y_ranges(ui.clip_rect().x_range(), bounds.y_range());
         let mut list = child(ui, pane, "tool_list");

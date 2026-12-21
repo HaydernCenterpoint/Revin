@@ -1,5 +1,5 @@
 use super::{devin_cmd, init_request};
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Write},
@@ -285,6 +285,13 @@ impl Transport {
     }
 
     pub fn remote(ctx: Context, cmd: Command) -> io::Result<Self> {
+        Self::pipe(ctx, cmd, true)
+    }
+
+    pub fn acp(ctx: Context, folder: &Path, bin: &str, args: &[String]) -> io::Result<Self> {
+        let mut cmd = Command::new(bin);
+        crate::platform::background(&mut cmd);
+        cmd.args(args).current_dir(folder);
         Self::pipe(ctx, cmd, true)
     }
 

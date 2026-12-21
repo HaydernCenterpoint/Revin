@@ -75,6 +75,12 @@ impl App {
                     .and_then(|cmd| Transport::remote(ctx, cmd))
                     .map_err(|e| e.to_string())?
             }
+            Backend::Acp { name, cmd, args, .. } => {
+                chat.desired_mode = self.prefs.mode.clone();
+                chat.desired_model = self.prefs.model.clone();
+                Transport::acp(ctx, &self.folder, cmd, args)
+                    .map_err(|e| format!("Could not start {name}: {e}"))?
+            }
         };
         Ok((chat, transport))
     }
@@ -106,10 +112,26 @@ impl App {
     }
 
     pub fn start_session(&mut self, title: String, prompt: Option<String>) {
-        let backend = match self.send_target() {
-            SendTarget::Local => Backend::Local,
-            SendTarget::Cloud => Backend::Cloud,
-            SendTarget::Aicore => Backend::Aicore,
+        let backend = if self.send_target() == SendTarget::Local
+            && !self.prefs.selected_acp_agent.is_empty()
+            && let Some(a) = self
+                .desktop
+                .acp_agents
+                .iter()
+                .find(|a| a.id == self.prefs.selected_acp_agent && a.available)
+                .cloned()
+        {
+            Backend::Acp {
+                name: a.name,
+                cmd: a.cmd,
+                args: a.args,
+            }
+        } else {
+            match self.send_target() {
+                SendTarget::Local => Backend::Local,
+                SendTarget::Cloud => Backend::Cloud,
+                SendTarget::Aicore => Backend::Aicore,
+            }
         };
         match self.prepare_session(backend, None, title) {
             Ok((mut chat, transport)) => {

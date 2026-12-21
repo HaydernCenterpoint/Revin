@@ -43,7 +43,7 @@ impl Browser {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        _frame: &eframe::Frame,
+        _frame: &gpui_kit::Window,
         area: Rect,
         chatting: bool,
     ) -> Option<String> {

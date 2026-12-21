@@ -1,5 +1,5 @@
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde_json::{Value, json};
 pub mod connections;
 pub mod notifications;
@@ -580,8 +580,32 @@ pub fn parse_user_status(v: &Value, billing: &mut CloudBilling) {
         billing.teams_tier = t.to_string();
     }
     billing.available_flex_credits = ps["availableFlexCredits"].as_i64().unwrap_or(0);
-    billing.daily_quota_pct = ps["dailyQuotaRemainingPercent"].as_i64();
-    billing.weekly_quota_pct = ps["weeklyQuotaRemainingPercent"].as_i64();
+    let parse_unix = |v: &Value| {
+        v.as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| v.as_i64())
+            .unwrap_or(0)
+    };
+    let parse_pct = |v: &Value| {
+        v.as_i64()
+            .or_else(|| v.as_f64().map(|n| n.round() as i64))
+            .or_else(|| {
+                v.as_str()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .map(|n| n.round() as i64)
+            })
+    };
+    let hide_daily = pi["hideDailyQuota"].as_bool().unwrap_or(false);
+    let weekly_reset = parse_unix(&ps["weeklyQuotaResetAtUnix"]);
+    let daily_reset = parse_unix(&ps["dailyQuotaResetAtUnix"]);
+    // Proto3 JSON omits integer 0 when remaining quota is exhausted.
+    billing.daily_quota_pct = if hide_daily {
+        None
+    } else {
+        parse_pct(&ps["dailyQuotaRemainingPercent"]).or_else(|| (daily_reset > 0).then_some(0))
+    };
+    billing.weekly_quota_pct = parse_pct(&ps["weeklyQuotaRemainingPercent"])
+        .or_else(|| (weekly_reset > 0 && hide_daily).then_some(0));
     if let Some(micros) = ps["overageBalanceMicros"]
         .as_str()
         .and_then(|s| s.parse::<f64>().ok())
@@ -589,22 +613,21 @@ pub fn parse_user_status(v: &Value, billing: &mut CloudBilling) {
     {
         billing.overage_dollars = micros / 1_000_000.0;
     }
-    let reset_ts = ps["weeklyQuotaResetAtUnix"]
-        .as_str()
-        .and_then(|s| s.parse::<i64>().ok())
-        .or_else(|| {
-            ps["dailyQuotaResetAtUnix"]
-                .as_str()
-                .and_then(|s| s.parse::<i64>().ok())
-        })
-        .unwrap_or(0);
+    let reset_ts = if billing.weekly_quota_pct.is_some() {
+        weekly_reset
+    } else if daily_reset > 0 {
+        daily_reset
+    } else {
+        weekly_reset
+    };
     if reset_ts > 0 {
         billing.reset_label = format_unix_reset(reset_ts);
     }
-    billing.weekly_reset_unix = ps["weeklyQuotaResetAtUnix"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
+    billing.weekly_reset_unix = if billing.weekly_quota_pct.is_some() {
+        weekly_reset
+    } else {
+        0
+    };
     if let Some(cmcs) = us["cascadeModelConfigData"]["clientModelConfigs"].as_array() {
         billing.total_client_models = cmcs.len();
         billing.enabled_models_count = cmcs
@@ -1207,8 +1230,10 @@ pub fn create_cloud_bot(org_id: &str, name: &str, template_id: Option<&str>) -> 
 }
 
 pub fn ensure_bot_session(bot_id: &str, org_id: &str, initial_message: Option<&str>) -> Result<String, String> {
-    let body = initial_message.map(|m| json!({ "initial_message": m }));
-    let v = api_json("POST", &format!("/poke/bots/{bot_id}/session"), org_id, body.as_ref())?;
+    let body = initial_message
+        .map(|m| json!({ "initial_message": m }))
+        .unwrap_or_else(|| json!({}));
+    let v = api_json("POST", &format!("/poke/bots/{bot_id}/session"), org_id, Some(&body))?;
     v["devin_id"].as_str().or_else(|| v["session"]["devin_id"].as_str()).map(str::to_owned).ok_or_else(|| "Bot session response missing devin_id".to_string())
 }
 
@@ -1696,6 +1721,25 @@ mod tests {
         assert_eq!(b.enabled_models_count, 1);
         assert_eq!(b.total_client_models, 2);
         assert!(b.reset_label.starts_with("Resets "));
+    }
+
+    #[test]
+    fn parses_omitted_zero_weekly_quota_when_daily_hidden() {
+        let us = json!({
+            "userStatus": {
+                "planStatus": {
+                    "planInfo": {"planName": "Max", "hideDailyQuota": true},
+                    "dailyQuotaRemainingPercent": 100,
+                    "dailyQuotaResetAtUnix": "1797667200",
+                    "weeklyQuotaResetAtUnix": "1797753600"
+                }
+            }
+        });
+        let mut b = CloudBilling::default();
+        parse_user_status(&us, &mut b);
+        assert_eq!(b.daily_quota_pct, None);
+        assert_eq!(b.weekly_quota_pct, Some(0));
+        assert_eq!(b.weekly_reset_unix, 1797753600);
     }
 
     #[test]

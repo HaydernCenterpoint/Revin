@@ -1,7 +1,7 @@
 //! Native Rust renderer and hover micro-interaction engine for SnapIcon (https://snapicon.dev)
 //! 24x24 vector icons. Geometry lives in `snapicons_data.rs`.
 use crate::snapicons_data::{IconDef, Motion, icon_def};
-use eframe::egui::*;
+use crate::ui::*;
 
 pub use crate::snapicons_data::Icon;
 
@@ -13,6 +13,7 @@ pub fn from_glyph(ch: char) -> Option<Icon> {
         '\u{e711}' | '\u{e8bb}' => Icon::Close,
         '\u{e712}' => Icon::More,
         '\u{e713}' => Icon::Settings,
+        '\u{e718}' => Icon::Pin,
         '\u{e71b}' => Icon::Link,
         '\u{e720}' => Icon::Mic,
         '\u{e721}' => Icon::Search,
@@ -33,6 +34,7 @@ pub fn from_glyph(ch: char) -> Option<Icon> {
         '\u{e7a7}' => Icon::Undo,
         '\u{e7f4}' => Icon::Monitor,
         '\u{e80f}' => Icon::Home,
+        '\u{e946}' => Icon::Sliders,
         '\u{e81c}' => Icon::History,
         '\u{e823}' => Icon::Clock,
         '\u{e895}' => Icon::Repeat,

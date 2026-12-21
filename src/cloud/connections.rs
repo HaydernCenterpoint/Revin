@@ -1,5 +1,5 @@
 use super::{Request, api_json};
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde_json::{Value, json};
 
 const PLAN_PATH: &str = "/users/openai-token-sharing";

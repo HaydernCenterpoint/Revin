@@ -1,6 +1,6 @@
-//! Color themes for Devin Rust. Provides lock-free active palette lookups, egui Visuals setup, and
+//! Color themes for Devin Rust. Provides lock-free active palette lookups, workspace Visuals setup, and
 //! RSCode workbench color synchronization.
-use eframe::egui::*;
+use crate::ui::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -10,6 +10,8 @@ pub enum ThemeId {
     #[default]
     DesktopLight,
     DesktopDark,
+    FlexokiLight,
+    TokyoNight,
     Tide,
     Ember,
     Moss,
@@ -24,9 +26,11 @@ pub enum ThemeId {
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 13] = [
+    pub const ALL: [ThemeId; 15] = [
         ThemeId::DesktopLight,
         ThemeId::DesktopDark,
+        ThemeId::FlexokiLight,
+        ThemeId::TokyoNight,
         ThemeId::Tide,
         ThemeId::Ember,
         ThemeId::Moss,
@@ -55,6 +59,8 @@ impl ThemeId {
             ThemeId::DevinDark => 10,
             ThemeId::DesktopLight => 11,
             ThemeId::DesktopDark => 12,
+            ThemeId::FlexokiLight => 13,
+            ThemeId::TokyoNight => 14,
         }
     }
 
@@ -152,7 +158,7 @@ const fn make(
     }
 }
 
-pub const PALETTES: [Palette; 13] = [
+pub const PALETTES: [Palette; ThemeId::ALL.len()] = [
     make(
         ThemeId::Tide,
         "Tide",
@@ -331,14 +337,57 @@ pub const PALETTES: [Palette; 13] = [
             rgb(232, 232, 232),
         )
     },
+    // Adapted from longbridge/gpui-kit @ 813b630, themes/{flexoki,tokyonight}.json.
+    // Keep the imported colors in the native palette so the IDE and workspace share them.
+    Palette {
+        chrome: rgb(242, 240, 229),
+        surface_alt: rgb(242, 240, 229),
+        ..make(
+            ThemeId::FlexokiLight,
+            "Flexoki Light",
+            "GPUI Kit · kepano",
+            true,
+            false,
+            rgb(255, 252, 240),
+            rgb(255, 252, 240),
+            // The primary also paints small text. Deepen the cyan against paper.
+            mix(rgb(58, 169, 159), rgb(16, 15, 15), 35),
+            rgb(58, 169, 159),
+            rgb(250, 250, 250),
+            rgb(16, 15, 15),
+        )
+    },
+    Palette {
+        chrome: rgb(22, 23, 32),
+        surface_alt: rgb(45, 51, 73),
+        green: rgb(158, 206, 106),
+        red: rgb(247, 118, 142),
+        amber: rgb(224, 175, 104),
+        // The original muted ink is intended for editor gutters, not body copy.
+        sub: mix(rgb(192, 202, 245), rgb(26, 27, 38), 21),
+        ..make(
+            ThemeId::TokyoNight,
+            "Tokyo Night",
+            "GPUI Kit · Folke Lemaitre",
+            false,
+            false,
+            rgb(26, 27, 38),
+            rgb(41, 46, 66),
+            rgb(122, 162, 247),
+            rgb(125, 207, 255),
+            rgb(26, 27, 38),
+            rgb(192, 202, 245),
+        )
+    },
 ];
 
-/// Keep one consistent UI layout across every theme palette.
+/// Use the unified Desktop layout across every theme palette.
 pub fn desktop() -> bool {
-    false
+    true
 }
 
 static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+static HORIZON_BG: AtomicBool = AtomicBool::new(false);
 
 pub fn set_high_contrast(enabled: bool) {
     HIGH_CONTRAST.store(enabled, Ordering::Relaxed);
@@ -346,6 +395,14 @@ pub fn set_high_contrast(enabled: bool) {
 
 pub fn high_contrast() -> bool {
     HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
+pub fn set_horizon_bg(enabled: bool) {
+    HORIZON_BG.store(enabled, Ordering::Relaxed);
+}
+
+pub fn classic_horizon() -> bool {
+    current().classic_horizon || HORIZON_BG.load(Ordering::Relaxed)
 }
 
 static ACTIVE_IDX: AtomicU8 = AtomicU8::new(0);
@@ -373,12 +430,16 @@ pub fn bg() -> Color32 {
 pub fn surface() -> Color32 {
     current().surface
 }
-pub fn window_bar() -> Color32 {
-    if current_id() == ThemeId::DesktopDark {
+pub fn window_bar_for(id: ThemeId) -> Color32 {
+    if id == ThemeId::DesktopDark {
         Color32::from_rgb(49, 50, 50)
     } else {
-        chrome()
+        id.palette().chrome
     }
+}
+
+pub fn window_bar() -> Color32 {
+    window_bar_for(current_id())
 }
 
 pub fn desktop_card() -> Color32 {
@@ -468,15 +529,6 @@ pub fn border_subtle() -> Color32 {
     tint(if is_light() { 18 } else { 13 })
 }
 
-pub fn send_pill_bg() -> Color32 {
-    let p = current();
-    if p.classic_horizon {
-        Color32::from_gray(204)
-    } else {
-        p.primary
-    }
-}
-
 pub fn send_pill_ink() -> Color32 {
     let p = current();
     if p.classic_horizon {
@@ -486,83 +538,14 @@ pub fn send_pill_ink() -> Color32 {
     }
 }
 
-pub fn send_pill_divider() -> Color32 {
-    let p = current();
-    if p.classic_horizon {
-        Color32::from_gray(150)
-    } else {
-        Color32::from_rgba_unmultiplied(p.on_primary.r(), p.on_primary.g(), p.on_primary.b(), 85)
-    }
-}
-
 pub fn hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
 }
 
-/// Applies the active palette to egui Visuals so every widget, popup, slider, and TextEdit matches.
+/// The workspace and GPUI Kit controls use the same active palette.
 pub fn apply_visuals(ctx: &Context, id: ThemeId) {
     set(id);
-    let p = id.palette();
-    let mut visuals = if p.light {
-        Visuals::light()
-    } else {
-        Visuals::dark()
-    };
-    visuals.window_fill = p.surface;
-    visuals.panel_fill = p.chrome;
-    visuals.extreme_bg_color = p.bg;
-    visuals.faint_bg_color = p.surface_alt;
-    visuals.window_stroke = Stroke::new(1., border());
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(10);
-    visuals.hyperlink_color = p.primary;
-    visuals.selection.bg_fill = p.primary.gamma_multiply(if p.light { 0.22 } else { 0.34 });
-    visuals.selection.stroke = Stroke::new(1., p.primary);
-    visuals.override_text_color = Some(fg());
-    if desktop() {
-        // egui resolves placeholder colors from the active style, even for RichText.
-        visuals.weak_text_color = Some(tint(if high_contrast() { 210 } else { 102 }));
-    }
-
-    let inactive = p.surface_alt;
-    let hovered = mix(p.surface_alt, p.fg, if p.light { 8 } else { 10 });
-    let active = mix(p.surface_alt, p.primary, 18);
-    let open = mix(p.surface_alt, p.fg, 6);
-    for (widget, fill) in [
-        (&mut visuals.widgets.inactive, inactive),
-        (&mut visuals.widgets.hovered, hovered),
-        (&mut visuals.widgets.active, active),
-        (&mut visuals.widgets.open, open),
-    ] {
-        widget.bg_fill = fill;
-        widget.weak_bg_fill = fill;
-        widget.bg_stroke = if p.light {
-            Stroke::new(1., border_subtle())
-        } else {
-            Stroke::NONE
-        };
-        widget.corner_radius = CornerRadius::same(7);
-        widget.expansion = 0.;
-    }
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1., p.fg2);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1., p.fg);
-    visuals.widgets.active.fg_stroke = Stroke::new(1., p.fg);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1., p.fg2);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., border_subtle());
-    visuals.widgets.noninteractive.bg_fill = p.surface;
-    ctx.all_styles_mut(|style| {
-        style.visuals = visuals.clone();
-        let scroll = &mut style.spacing.scroll;
-        scroll.floating_width = 5.;
-        scroll.bar_width = 10.;
-        scroll.bar_outer_margin = super::RESIZE_MARGIN;
-        scroll.handle_min_length = 24.;
-        scroll.dormant_handle_opacity = if high_contrast() { 0.7 } else { 0.36 };
-        scroll.active_handle_opacity = if high_contrast() { 0.9 } else { 0.58 };
-        scroll.interact_handle_opacity = if high_contrast() { 1. } else { 0.72 };
-        scroll.active_background_opacity = 0.;
-        scroll.interact_background_opacity = 0.;
-    });
+    ctx.request_repaint();
 }
 
 /// Builds the RSCode User/settings.json color theme + workbench customizations for a given theme.
@@ -645,7 +628,7 @@ mod tests {
             assert!(names.insert(id.palette().name));
         }
         assert_eq!(names.len(), PALETTES.len());
-        assert!(!desktop());
+        assert!(desktop());
         let (base_tide, custom_tide) = rscode_theme_settings(ThemeId::Tide);
         assert_eq!(base_tide, "Default Light Modern");
         assert_eq!(custom_tide["focusBorder"], "#1F5BD8");

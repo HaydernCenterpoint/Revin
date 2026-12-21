@@ -1,5 +1,5 @@
 //! macOS and Linux RSCode process host (launches RSCode alongside Devin Rust with bridge IPC).
-use eframe::egui;
+use crate::ui;
 use std::{
     path::Path,
     process::{Child, Command},
@@ -50,7 +50,7 @@ impl Host {
         Ok(())
     }
 
-    pub fn sync_bounds(&mut self, _frame: &eframe::Frame, _ctx: &egui::Context, _rect: egui::Rect) {}
+    pub fn sync_bounds(&mut self, _frame: &gpui_kit::Window, _ctx: &ui::Context, _rect: ui::Rect) {}
 
     pub fn set_visible(&mut self, _visible: bool) {}
 

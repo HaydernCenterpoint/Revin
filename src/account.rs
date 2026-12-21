@@ -2196,6 +2196,11 @@ impl App {
                     cloud::open_url(DEVIN_WEB);
                 }
             });
+            ui.collapsing("GPUI Kit theme credits and license", |ui| {
+                ui.label("Flexoki Light by kepano and Tokyo Night by Folke Lemaitre, adapted for Devin Rust.");
+                ui.hyperlink_to("GPUI Kit themes", "https://github.com/longbridge/gpui-kit/tree/813b630/themes");
+                ui.label(include_str!("../assets/GPUI-KIT-LICENSE"));
+            });
         });
     }
 }

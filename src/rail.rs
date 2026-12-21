@@ -1,7 +1,7 @@
 //! Left icon rail like the Devin app's: Home, Bots, Search, Review and More on top,
 //! Help, Settings and the account avatar at the bottom. It also draws the Bots and Review panels.
 use super::*;
-use account::{DEVIN_WEB, SettingsTab};
+use account::SettingsTab;
 
 pub const RAIL_W: f32 = 52.;
 
@@ -14,8 +14,7 @@ pub enum SidePanel {
 }
 
 impl App {
-    // Keep the seven navigation actions within the 185 px above the session
-    // list in Board and Split, including while the sidebar is animating.
+    // Keep room for sessions on Board and Split while the rail expands.
     fn compact_navigation(&self) -> bool {
         theme::desktop() && matches!(self.view, View::Board | View::Split) && !self.desktop_shell()
     }
@@ -46,29 +45,23 @@ impl App {
         if expand_t < 0.5 {
             resp = resp.on_hover_text(label);
         }
-        if self.desktop_shell() && active {
-            ui.painter().rect_filled(row, 10, theme::tint(16));
-        } else {
-            selection_fill(ui, row, &resp, active);
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), active, label));
+        selection_fill(ui, row, &resp, active);
+        if active {
+            let marker = Rect::from_center_size(row.left_center() + vec2(2., 0.), vec2(3., 16.));
+            ui.painter().rect_filled(marker, 2, theme::primary());
         }
-        let ink = if self.desktop_shell() && active {
-            theme::fg()
-        } else if active {
-            theme::primary()
-        } else {
-            theme::fg2()
-        };
+        let ink = if active { theme::primary() } else { theme::sub() };
         let icon_c = pos2(r.left() + RAIL_W * 0.5, row_y);
         art::icon_resp(ui, icon_c, icon, 15.5, ink, &resp);
         let label_alpha = ((expand_t - 0.15) / 0.85).clamp(0., 1.);
         if label_alpha > 0.01 && row.width() > 54. {
-            let text_col = if active { theme::primary() } else { theme::fg() };
             ui.painter().text(
                 pos2(r.left() + 46., row_y),
                 Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(13.),
-                text_col.gamma_multiply(label_alpha),
+                if active { semi(13.) } else { FontId::proportional(13.) },
+                theme::fg().gamma_multiply(label_alpha),
             );
         }
         resp
@@ -98,8 +91,8 @@ impl App {
         let min_height = if self.compact_navigation() && r.width() >= 180. {
             510.
         } else if self.desktop_shell() {
-            // Five rows above the divider and four controls in the footer.
-            196. + 158.
+            // Six rows above the divider and four controls in the footer.
+            234. + 158.
         } else {
             374.
         };
@@ -138,13 +131,22 @@ impl App {
         let desktop = self.desktop_shell();
         let x = r.left() + RAIL_W * 0.5;
         let (top, step, bottom) = if self.compact_navigation() {
-            (15., 26., 14.)
+            (20., 30., 18.)
         } else if desktop {
             (22., 38., 22.)
         } else {
             (24., 34., 22.)
         };
         let mut row_y = r.top() + top;
+        {
+            let alerts = self.desktop.alerts.iter().any(|a| !a.read) || (desktop && self.cloud.snap.bots.iter()
+                .any(|b| !b.archived && !b.hidden && (b.is_unread || b.has_unseen_asks)));
+            let active = if self.side_panel == SidePanel::Review && self.sidebar && self.view == View::Sessions {
+                View::Review
+            } else { self.view };
+            let nav = rect(r.min, r.width()-1., top + step * if desktop {4.5} else {5.5});
+            self.native.navigation(ui, nav, active, desktop, alerts);
+        }
         let home_active = self.view == View::Sessions
             && self.side_panel == SidePanel::Sessions
             && (!self.chatting || desktop);
@@ -208,12 +210,39 @@ impl App {
                     row_y,
                     snapicon::Icon::ShieldCheck,
                     "Security",
-                    false,
+                    self.view == View::Security,
                     expand_t,
                 )
                 .clicked()
             {
-                self.browse(&format!("{DEVIN_WEB}/settings/security"));
+                self.goto_view(View::Security);
+            }
+            row_y += step;
+            let bell = pos2(x, row_y);
+            if self
+                .sidebar_item(
+                    ui,
+                    r,
+                    row_y,
+                    snapicon::Icon::Bell,
+                    "Notifications",
+                    self.desktop.inbox,
+                    expand_t,
+                )
+                .clicked()
+            {
+                self.desktop.inbox = !self.desktop.inbox;
+            }
+            if self.desktop.alerts.iter().any(|a| !a.read)
+                || self
+                    .cloud
+                    .snap
+                    .bots
+                    .iter()
+                    .any(|b| !b.archived && !b.hidden && (b.is_unread || b.has_unseen_asks))
+            {
+                ui.painter()
+                    .circle_filled(bell + vec2(7., -7.), 3., theme::primary());
             }
             row_y += step;
         } else {
@@ -333,12 +362,14 @@ impl App {
                 }
             });
         match pick {
-            Some("Review") => self.show_panel(SidePanel::Review),
+            Some("Review") => self.goto_view(View::Review),
             Some("Automations") => self.open_settings(SettingsTab::Automations),
             Some("Command palette") => self.open_command_palette(),
-            Some("Security") => self.browse(&format!("{DEVIN_WEB}/settings/security")),
+            Some("Security") => self.goto_view(View::Security),
+            Some("Wiki") => self.goto_view(View::Wiki),
+            Some("Apps") => self.goto_view(View::Apps),
             Some("Customize") => self.open_tools(tools_view::ToolsTab::Plugins),
-            Some(page) => self.browse(&format!("{DEVIN_WEB}/{}", page.to_lowercase())),
+            Some(_) => {}
             None => {}
         }
 
@@ -386,19 +417,60 @@ impl App {
             footer_top,
             Stroke::new(1., theme::border_subtle()),
         );
-        if self
-            .sidebar_item(
-                ui,
-                r,
-                footer_top + if desktop { 23. } else { 24. },
-                snapicon::Icon::HelpCircle,
-                "Help",
-                false,
-                expand_t,
-            )
-            .clicked()
-        {
-            cloud::open_url("https://docs.devin.ai");
+        let help = self.sidebar_item(
+            ui,
+            r,
+            footer_top + if desktop { 23. } else { 24. },
+            snapicon::Icon::HelpCircle,
+            "Help",
+            false,
+            expand_t,
+        );
+        let mut help_pick = None;
+        motion::menu(&help, 214., |ui| {
+            for (icon, label, hint) in [
+                (Icon::MessageCircle, "Contact support", ""),
+                (Icon::BookOpen, "Documentation", ""),
+                (Icon::Settings, "Keyboard shortcuts", "?"),
+                (Icon::Clock, "Changelog", ""),
+            ] {
+                let (row_r, resp) = hover_row(ui, 30.);
+                art::icon_resp(
+                    ui,
+                    pos2(row_r.left() + 14., row_r.center().y),
+                    icon,
+                    13.,
+                    theme::fg2(),
+                    &resp,
+                );
+                ui.painter().text(
+                    pos2(row_r.left() + 32., row_r.center().y),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.5),
+                    theme::fg(),
+                );
+                if !hint.is_empty() {
+                    ui.painter().text(
+                        pos2(row_r.right() - 10., row_r.center().y),
+                        Align2::RIGHT_CENTER,
+                        hint,
+                        FontId::proportional(12.),
+                        theme::sub(),
+                    );
+                }
+                if resp.clicked() {
+                    help_pick = Some(label);
+                    ui.close();
+                }
+            }
+        });
+        match help_pick {
+            Some("Contact support") => cloud::open_url("https://docs.devin.ai/support"),
+            Some("Documentation") => cloud::open_url("https://docs.devin.ai"),
+            Some("Keyboard shortcuts") => self.open_settings(SettingsTab::Shortcuts),
+            Some("Changelog") => cloud::open_url("https://docs.devin.ai/desktop/changelog"),
+            _ => {}
         }
         if desktop
             && self

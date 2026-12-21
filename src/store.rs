@@ -29,6 +29,8 @@ pub struct Prefs {
     #[serde(default)]
     pub done_ids: HashSet<String>,
     #[serde(default)]
+    pub pinned_ids: HashSet<String>,
+    #[serde(default)]
     pub mode: String,
     #[serde(default)]
     pub model: String,
@@ -53,6 +55,9 @@ pub struct Prefs {
     /// Use the app without a Devin account (aicore only).
     #[serde(default)]
     pub aicore_only: bool,
+    /// Selected third-party ACP registry agent ID; empty uses Local / Cloud / aicore.
+    #[serde(default)]
+    pub selected_acp_agent: String,
     #[serde(default)]
     pub aicore: crate::byom::AicorePrefs,
 }

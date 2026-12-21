@@ -101,10 +101,10 @@ start with an empty local history. This doesn't delete sessions hosted by Devin.
 
 ## Research and implementation plan
 
-- [eframe App](https://docs.rs/eframe/0.38.1/eframe/trait.App.html) provides a native
-  Rust UI loop. Use egui in `src/main.rs` rather than a webview so the window,
-  input handling and drawing are Rust. `src/art.rs` generates a dithered horizon
-  and a smooth texture for glass panels, not a screenshot overlay.
+- [GPUI Kit](https://github.com/longbridge/gpui-kit) owns the desktop window,
+  controls, and event loop. The workspace canvas in `src/native/paint.rs` draws
+  custom charts, icons, terminal output and editor rows with GPUI. The standalone
+  epaint library provides text layout and geometry.
 - [JSON](https://docs.rs/serde_json/latest/serde_json/) with
   [temporary file replacement](https://docs.rs/tempfile/latest/tempfile/struct.NamedTempFile.html#method.persist)
   in `src/store.rs` keeps prompts, folder paths, creation times and completion
@@ -117,7 +117,7 @@ start with an empty local history. This doesn't delete sessions hosted by Devin.
   The agent runs under your CLI configuration and permissions. It can change
   files, execute commands, send project context to Devin and consume credits.
   The app stores the session ID with the initial prompt, not a second transcript.
-- `src/editor.rs` uses [TextEdit](https://docs.rs/egui/0.38.1/egui/widgets/struct.TextEdit.html#method.code_editor)
+- `src/editor.rs` uses the workspace code editor
   and checks for conflicting disk changes before writing. Run `.\build.cmd test`.
   The native dashboard also exposes Cloud sessions, billing, GitHub pull
   requests, bots, automations, browser previews, worktrees and remote workspaces.

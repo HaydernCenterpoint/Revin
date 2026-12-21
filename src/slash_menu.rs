@@ -623,11 +623,11 @@ fn paint_centered_fit(
     color: Color32,
     max_w: f32,
 ) -> Rect {
-    let mut job = eframe::egui::text::LayoutJob::single_section(
+    let mut job = crate::ui::text::LayoutJob::single_section(
         s.lines().next().unwrap_or_default().to_owned(),
         TextFormat::simple(FontId::proportional(size), color),
     );
-    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w.max(10.));
+    job.wrap = crate::ui::text::TextWrapping::truncate_at_width(max_w.max(10.));
     let galley = ui.painter().layout_job(job);
     let pos = pos2(left_x, center_y - galley.size().y * 0.5);
     let painted = Rect::from_min_size(pos, galley.size());

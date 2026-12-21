@@ -260,7 +260,7 @@ fn plain(content: &str, size: f32, light: bool) -> text::LayoutJob {
 // Keep TextEdit's full source, selection and cursor offsets, but share the
 // geometry of offscreen monospace lines instead of caching a mesh per line.
 // Preserve tab stops, CRLF and non-ASCII glyphs. When wrapping is enabled
-// also keep punctuation and spaces so that egui picks the same breakpoints.
+// also keep punctuation and spaces so that workspace picks the same breakpoints.
 fn layout_lines(ui: &Ui, job: Arc<text::LayoutJob>, width: f32) -> Arc<Galley> {
     let ppp = ui.pixels_per_point();
     let top = ui.next_widget_position().y;
@@ -333,36 +333,9 @@ fn layout_lines(ui: &Ui, job: Arc<text::LayoutJob>, width: f32) -> Arc<Galley> {
 
 const LARGE_FILE: usize = 16 * 1024;
 
-/// egui's painter applies opacity by cloning every shared row to tint its
-/// vertices. Fade large files at tessellation time instead.
-pub(super) fn show_editor(
-    ui: &mut Ui,
-    editor: TextEdit<'_>,
-    bytes: usize,
-) -> text_edit::TextEditOutput {
-    let opacity = ui.opacity();
-    if bytes < LARGE_FILE || opacity == 1. || opacity == 0. {
-        return editor.show(ui);
-    }
-    let layer = ui.layer_id();
-    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
-    ui.set_opacity(1.);
-    let output = editor.show(ui);
-    ui.set_opacity(opacity);
-    ui.ctx().graphics_mut(|g| {
-        let list = g.entry(layer);
-        for i in start.0..list.next_idx().0 {
-            list.mutate_shape(layers::ShapeIdx(i), |entry| match &mut entry.shape {
-                Shape::Text(text) => text.opacity_factor *= opacity,
-                shape => epaint::shape_transform::adjust_colors(shape, move |color| {
-                    if *color != Color32::PLACEHOLDER {
-                        *color = color.gamma_multiply(opacity);
-                    }
-                }),
-            });
-        }
-    });
-    output
+/// Opacity is applied at paint time so shared rows stay cached.
+pub(super) fn show_editor(ui: &mut Ui, editor: TextEdit<'_>, _bytes: usize) -> text_edit::TextEditOutput {
+    editor.show(ui)
 }
 
 impl CodeView {
@@ -427,7 +400,7 @@ impl CodeView {
     ) -> std::sync::Arc<Galley> {
         // TextEdit can call us again after accepting input in this same frame.
         let snapshot = self.ready.as_ref().filter(|s| s.job.text == content);
-        if content.len() >= LARGE_FILE && !ui.ctx().has_accesskit_node(accesskit_root_id()) {
+        if content.len() >= LARGE_FILE {
             let job = snapshot.map_or_else(
                 || Arc::new(plain(content, size, theme::is_light())),
                 |s| Arc::clone(&s.job),
@@ -646,12 +619,10 @@ mod tests {
             false,
         );
         for scale in [1., 1.65] {
-            let mut input = RawInput::default();
-            input
-                .viewports
-                .get_mut(&ViewportId::ROOT)
-                .unwrap()
-                .native_pixels_per_point = Some(scale);
+            let input = RawInput {
+                scale,
+                ..Default::default()
+            };
             let mut output = context.run_ui(input, |ui| {
                 for width in [f32::INFINITY, 115.] {
                     let mut job = (*snapshot.job).clone();

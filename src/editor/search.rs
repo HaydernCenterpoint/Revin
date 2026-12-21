@@ -1,4 +1,4 @@
-use eframe::egui::Context;
+use crate::ui::Context;
 use std::{
     fs, io,
     path::{Path, PathBuf},

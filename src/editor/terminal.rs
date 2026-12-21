@@ -1,5 +1,5 @@
 use crate::platform;
-use eframe::egui::Context;
+use crate::ui::Context;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
     io::{self, Read, Write},

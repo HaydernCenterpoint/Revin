@@ -157,6 +157,7 @@ impl App {
             }
         }
         let panel = Modal::new(Id::unique("workspaces")).show(ctx, |ui| {
+            motion::modal(ui, Id::unique("workspaces_anim"));
             ui.set_width((ctx.content_rect().width() - 48.).min(420.));
             ui.heading("Session workspace");
             if state.task.is_some() { ui.spinner(); return; }

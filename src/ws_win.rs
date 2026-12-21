@@ -1,5 +1,5 @@
 //! WebSocket client on WinHTTP (Windows).
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde_json::{Value, json};
 use std::{
     ffi::{c_char, c_void},

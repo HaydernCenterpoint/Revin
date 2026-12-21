@@ -1,5 +1,5 @@
 use super::{devin_binary, devin_cmd};
-use eframe::egui::Context;
+use crate::ui::Context;
 use std::{
     io,
     sync::mpsc::{self, Receiver},

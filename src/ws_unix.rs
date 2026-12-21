@@ -1,5 +1,5 @@
 //! WebSocket client on tungstenite and native TLS (macOS, Linux).
-use eframe::egui::Context;
+use crate::ui::Context;
 use serde_json::{Value, json};
 use std::{
     io,

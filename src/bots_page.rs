@@ -31,6 +31,26 @@ pub fn is_internal_bot_tool(title: &str) -> bool {
         || lower.contains("acu usage reset")
         || lower == "stopped working"
         || lower.contains("devin_board_manage")
+        || lower.contains("mcp")
+        || lower.starts_with("connect")
+        || lower.starts_with("list_mcp")
+        || lower.starts_with("call_mcp")
+}
+
+/// Filters internal connection/MCP/config status notices from bot DM transcripts.
+pub fn is_internal_bot_notice(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.contains("mcp")
+        || lower.starts_with("connecting")
+        || lower.starts_with("connected")
+        || lower.starts_with("reconnecting")
+        || lower.starts_with("syncing")
+        || lower.starts_with("stopped:")
+        || lower.starts_with("unknown configid")
+        || lower.contains("config option 'speed'")
+        || lower.contains("session analysis")
+        || lower.contains("devin_board_manage")
 }
 
 fn paint_typing_dots(ui: &mut Ui, accent: Color32) {
@@ -93,7 +113,7 @@ fn save_cached_bot_messages_to(path: &Path, items: &[ChatItem]) {
                 role: "assistant",
                 text: t,
             }),
-            ChatItem::Notice(t) if !t.trim().is_empty() => Some(CachedBotMessage {
+            ChatItem::Notice(t) if !t.trim().is_empty() && !is_internal_bot_notice(&t) => Some(CachedBotMessage {
                 role: "notice",
                 text: t,
             }),
@@ -181,7 +201,6 @@ pub struct BotsPageState {
     pub settings_open: bool,
     pub dm_expanded: bool,
     pub snoozed_expanded: bool,
-    pub sessions_active_expanded: bool,
     pub sessions_done_expanded: bool,
     pub show_archived: bool,
     pub show_activity: bool,
@@ -194,11 +213,25 @@ pub struct BotsPageState {
     pub templates_modal: bool,
     pub create_modal: bool,
     pub create_local: bool,
+    pub create_step: u8,
+    pub create_search: String,
+    pub create_avatar_tab: u8,
+    pub create_cog: usize,
+    pub create_icon: usize,
+    pub create_color: usize,
+    pub create_upload_path: Option<PathBuf>,
+    pub create_upload_tex: Option<TextureHandle>,
+    pub create_error: String,
+    pub creating_cloud: bool,
     pub create_name: String,
     pub create_template_id: Option<String>,
     pub create_instructions: String,
+    /// Fallback avatar (kind: 0=cog, 1=icon, shape_idx, color_idx) for newly created bots without server avatar URLs.
+    pub custom_avatars: HashMap<String, (u8, usize, usize)>,
     pub settings_name_buf: String,
+    pub settings_name_synced_for: String,
     pub settings_budget_buf: String,
+    pub settings_budget_synced_for: String,
     pub selected_memory_path: String,
     pub(super) narrow_picker: bool,
     pub local_hands_open: bool,
@@ -235,7 +268,6 @@ impl Default for BotsPageState {
             settings_open: false,
             dm_expanded: true,
             snoozed_expanded: false,
-            sessions_active_expanded: true,
             sessions_done_expanded: false,
             show_archived: false,
             show_activity: false,
@@ -248,11 +280,24 @@ impl Default for BotsPageState {
             templates_modal: false,
             create_modal: false,
             create_local: false,
+            create_step: 0,
+            create_search: String::new(),
+            create_avatar_tab: 0,
+            create_cog: 11,
+            create_icon: 0,
+            create_color: 5,
+            create_upload_path: None,
+            create_upload_tex: None,
+            create_error: String::new(),
+            creating_cloud: false,
             create_name: String::new(),
             create_template_id: None,
             create_instructions: String::new(),
+            custom_avatars: HashMap::new(),
             settings_name_buf: String::new(),
+            settings_name_synced_for: String::new(),
             settings_budget_buf: String::new(),
+            settings_budget_synced_for: String::new(),
             selected_memory_path: String::new(),
             narrow_picker: false,
             local_hands_open: false,
@@ -342,6 +387,8 @@ impl BotsPageState {
     }
 
     pub fn create_cloud(&mut self, ctx: &Context, org_id: String, name: String, template_id: Option<String>) {
+        self.creating_cloud = true;
+        self.create_error.clear();
         self.spawn(ctx, move || {
             BotAsyncResult::CreatedBot(cloud::create_cloud_bot(&org_id, &name, template_id.as_deref()))
         });
@@ -408,13 +455,19 @@ impl BotsPageState {
                                 bot.devin_id = detail.devin_id.clone();
                             }
                             if matches!(&self.active, Some(ActiveBot::Cloud(id)) if id == &bot_id) {
-                                self.settings_name_buf = detail.name.clone();
-                                self.settings_budget_buf = detail
-                                    .budget
-                                    .as_ref()
-                                    .and_then(|b| b.effective_acu_limit.or(b.acu_limit))
-                                    .map(|v| format!("{v:.2}"))
-                                    .unwrap_or_default();
+                                if self.settings_name_synced_for != bot_id {
+                                    self.settings_name_buf = detail.name.clone();
+                                    self.settings_name_synced_for = bot_id.clone();
+                                }
+                                if self.settings_budget_synced_for != bot_id {
+                                    self.settings_budget_buf = detail
+                                        .budget
+                                        .as_ref()
+                                        .and_then(|b| b.effective_acu_limit.or(b.acu_limit))
+                                        .map(|v| format!("{v:.2}"))
+                                        .unwrap_or_default();
+                                    self.settings_budget_synced_for = bot_id.clone();
+                                }
                                 if self.selected_memory_path.is_empty()
                                     && let Some(first) = detail.memory_files.first()
                                 {
@@ -438,15 +491,39 @@ impl BotsPageState {
                 }
                 BotAsyncResult::CreatedBot(result) => match result {
                     Ok(bot) => {
+                        self.creating_cloud = false;
+                        self.create_error.clear();
                         self.create_modal = false;
+                        self.create_step = 0;
+                        let avatar_choice = match self.create_avatar_tab {
+                            1 => (1u8, self.create_icon, self.create_color),
+                            _ => (0u8, self.create_cog, self.create_color),
+                        };
+                        if bot.avatar_url.is_empty() {
+                            self.custom_avatars.insert(bot.id.clone(), avatar_choice);
+                            if self.create_avatar_tab == 2
+                                && let Some(tex) = self.create_upload_tex.clone()
+                            {
+                                self.avatars
+                                    .insert(format!("local:{}", bot.id), AvatarState::Ready(tex));
+                            }
+                        }
                         self.create_name.clear();
+                        self.create_instructions.clear();
+                        self.create_search.clear();
+                        self.create_upload_path = None;
+                        self.create_upload_tex = None;
                         self.create_template_id = None;
                         created = Some(bot.id.clone());
                         cloud.snap.bots.retain(|existing| existing.id != bot.id);
                         cloud.snap.bots.push(bot);
                         cloud.refresh(ctx.clone());
                     }
-                    Err(e) => *notice = format!("Could not create bot: {e}"),
+                    Err(e) => {
+                        self.creating_cloud = false;
+                        self.create_error = format!("Could not create bot: {e}");
+                        *notice = self.create_error.clone();
+                    }
                 },
                 BotAsyncResult::EnsuredSession { bot_id, result } => {
                     self.ensuring_session = None;
@@ -464,7 +541,8 @@ impl BotsPageState {
                 }
                 BotAsyncResult::Mutation { bot_id, notice: result, refresh_detail, refresh_snapshot } => {
                     match result {
-                        Ok(msg) => *notice = msg,
+                        Ok(msg) if !msg.is_empty() => *notice = msg,
+                        Ok(_) => {}
                         Err(e) => *notice = e,
                     }
                     if refresh_snapshot {
@@ -520,7 +598,167 @@ pub fn split_inbox_tickets(board: &cloud::BotInboxBoard) -> (Vec<cloud::BotInbox
     (needs, snoozed, done)
 }
 
-fn bot_accent(bot: Option<&cloud::Bot>) -> Color32 {
+fn format_chat_timestamp(iso: &str) -> String {
+    use chrono::{Datelike, Local, Timelike};
+    let Some(dt) = cloud::parse_time(iso) else {
+        return String::new();
+    };
+    let local = dt.with_timezone(&Local);
+    let today = Local::now().date_naive();
+    let date = local.date_naive();
+    let day_label = if date == today {
+        "Today".to_string()
+    } else if Some(date) == today.pred_opt() {
+        "Yesterday".to_string()
+    } else {
+        format!("{} {}", local.format("%b"), local.day())
+    };
+    let (pm, hour12) = local.hour12();
+    format!("{day_label} {hour12}:{:02} {}", local.minute(), if pm { "PM" } else { "AM" })
+}
+
+fn match_needs_you_ticket<'a>(
+    body: &str,
+    needs: &'a [cloud::BotInboxTicket],
+) -> Option<&'a cloud::BotInboxTicket> {
+    let body_lower = body.to_lowercase();
+    let body_words: HashSet<&str> = body_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    needs.iter().find(|ticket| {
+        let title_lower = ticket.title.trim().to_lowercase();
+        if title_lower.chars().count() < 6 {
+            return false;
+        }
+        if body_lower.contains(&title_lower) {
+            return true;
+        }
+        let words: Vec<&str> = title_lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.len() < 3 {
+            return false;
+        }
+        let hits = words.iter().filter(|w| body_words.contains(**w)).count();
+        hits >= 3 && hits * 5 >= words.len() * 3
+    })
+}
+
+fn group_bot_sessions(
+    sessions: &[cloud::CloudSession],
+    linked: &[String],
+) -> (Vec<(String, Vec<cloud::CloudSession>)>, Vec<cloud::CloudSession>) {
+    let mut groups: Vec<(String, Vec<cloud::CloudSession>)> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    let mut done = Vec::new();
+    for session in sessions {
+        if session.done {
+            done.push(session.clone());
+            continue;
+        }
+        let key = if session.space.trim().is_empty() {
+            "Active".to_string()
+        } else {
+            session.space.trim().to_string()
+        };
+        let idx = *positions.entry(key.clone()).or_insert_with(|| {
+            let next = groups.len();
+            groups.push((key, Vec::new()));
+            next
+        });
+        groups[idx].1.push(session.clone());
+    }
+    for (_, rows) in &mut groups {
+        rows.sort_by_key(|s| !linked.contains(&s.id));
+    }
+    (groups, done)
+}
+
+fn bot_mode_summary(modes: &cloud::BotModes) -> String {
+    let orch_raw = modes.orchestrator_devin_mode.as_deref().unwrap_or("normal");
+    let orch = cloud::format_devin_mode(orch_raw);
+    let default = cloud::format_devin_mode(&modes.default_devin_mode);
+    if default.is_empty() || default.eq_ignore_ascii_case(&orch) {
+        orch
+    } else {
+        format!("{orch} / {default}")
+    }
+}
+
+fn paint_grid_icon(p: &Painter, c: Pos2, size: f32, color: Color32) {
+    let gap = size * 0.16;
+    let cell = (size - gap) * 0.5;
+    let start = c - Vec2::splat(size * 0.5);
+    for row in 0..2 {
+        for col in 0..2 {
+            let pos = start + vec2(col as f32 * (cell + gap), row as f32 * (cell + gap));
+            p.rect_stroke(
+                Rect::from_min_size(pos, Vec2::splat(cell)),
+                1.4,
+                Stroke::new(1.2, color),
+                StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+fn paint_star_icon(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
+        let rad = if i % 2 == 0 { r } else { r * 0.44 };
+        pts.push(c + vec2(angle.cos() * rad, angle.sin() * rad));
+    }
+    p.add(Shape::closed_line(pts, Stroke::new(1.2, color)));
+}
+
+fn paint_signal_bars(p: &Painter, c: Pos2, filled: usize, color: Color32, dim: Color32) {
+    let heights = [4.0_f32, 7.2, 10.5];
+    let bottom = c.y + 5.2;
+    for (i, h) in heights.iter().enumerate() {
+        let x = c.x - 4. + i as f32 * 4.;
+        let ink = if i < filled { color } else { dim };
+        p.line_segment([pos2(x, bottom), pos2(x, bottom - h)], Stroke::new(1.6, ink));
+    }
+}
+
+fn orchestrator_row(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    chevron: bool,
+    draw_icon: impl FnOnce(&Painter, Pos2, Color32),
+) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+    let fill = if selected {
+        theme::tint(14)
+    } else {
+        motion::hover_fill(ui.ctx(), &resp, 14)
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(r, 7, fill);
+    }
+    let icon_color = if selected { theme::fg() } else { theme::sub() };
+    draw_icon(ui.painter(), pos2(r.left() + 14., r.center().y), icon_color);
+    text_fit(
+        ui,
+        pos2(r.left() + 29., r.center().y - 7.5),
+        label,
+        12.5,
+        if selected { theme::fg() } else { theme::fg2() },
+        r.width() - 56.,
+    );
+    if selected {
+        snapicon::paint(ui.painter(), pos2(r.right() - 14., r.center().y), Icon::Check, 12., theme::fg2(), 0.);
+    } else if chevron {
+        art::chevron(ui.painter(), pos2(r.right() - 12., r.center().y), vec2(1., 0.), theme::sub());
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub(super) fn bot_accent(bot: Option<&cloud::Bot>) -> Color32 {
     bot.and_then(|b| cloud::extract_bot_accent_rgb(&b.avatar_url))
         .map(|[r, g, b]| Color32::from_rgb(r, g, b))
         .unwrap_or_else(theme::primary)
@@ -556,6 +794,250 @@ pub(super) fn paint_avatar(
             Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
             Color32::WHITE,
         );
+    } else {
+        paint_monogram(ui, center, radius, name, accent);
+    }
+}
+
+const BOT_COLORS: [Color32; 12] = [
+    Color32::from_rgb(0xf2, 0x54, 0x2d), // orange
+    Color32::from_rgb(0xf7, 0xc9, 0x32), // yellow
+    Color32::from_rgb(0x3f, 0xbe, 0x58), // green
+    Color32::from_rgb(0x1e, 0x6b, 0x5a), // dark teal
+    Color32::from_rgb(0x48, 0xca, 0xe4), // cyan
+    Color32::from_rgb(0x0d, 0x6d, 0xff), // blue
+    Color32::from_rgb(0x7f, 0x8a, 0xf5), // periwinkle
+    Color32::from_rgb(0xd8, 0x67, 0xe8), // pink
+    Color32::from_rgb(0xc4, 0x00, 0x75), // magenta
+    Color32::from_rgb(0xb8, 0x5a, 0x34), // brown
+    Color32::from_rgb(0xa3, 0xa8, 0xae), // gray
+    Color32::from_rgb(0x59, 0x5d, 0x62), // charcoal
+];
+
+const BOT_ICON_CHOICES: [Icon; 24] = [
+    Icon::Bot, Icon::Zap, Icon::Code, Icon::Terminal, Icon::ShieldCheck, Icon::Globe,
+    Icon::Wrench, Icon::Monitor, Icon::Cloud, Icon::GitPr, Icon::BookOpen, Icon::MessageCircle,
+    Icon::Clock, Icon::Calendar, Icon::Folder, Icon::FileText, Icon::Users, Icon::User,
+    Icon::Eye, Icon::Search, Icon::Link, Icon::Repeat, Icon::CircleCheck, Icon::Home,
+];
+
+fn cog_caption(cog: usize, tab: u8) -> &'static str {
+    if tab == 2 {
+        return "Looking unique!";
+    }
+    match cog % 6 {
+        0 => "Looking sharp!",
+        1 => "Ready to roll!",
+        2 => "Built for speed!",
+        3 => "Good vibes!",
+        4 => "Clean and crisp!",
+        _ => "Looking sleek!",
+    }
+}
+
+fn template_tagline(tpl: &cloud::BotTemplate) -> String {
+    match tpl.template_id.as_str() {
+        "lead-software-factory" => "Pull requests you merge".into(),
+        "lead-product-engineer" => "Builds features and fixes bugs".into(),
+        "lead-security-bot" => String::new(),
+        "lead-anomaly-watcher" => "Flags unusual product data".into(),
+        "lead-code-reaper" => "Removes dead code".into(),
+        "lead-workflow-importer" => "Takes over an existing agent".into(),
+        "lead-chief-of-staff" => "Updates and follow-ups".into(),
+        _ => tpl
+            .description
+            .split('.')
+            .next()
+            .map(|s| short(s.trim(), 34))
+            .unwrap_or_default(),
+    }
+}
+
+fn paint_template_icon(p: &Painter, center: Pos2, size: f32, slug: &str) {
+    let (bg, icon) = match slug {
+        "software-factory" => (Color32::from_rgb(0x2d, 0x9c, 0xdb), Icon::Monitor),
+        "product-engineer" => (Color32::from_rgb(0x6e, 0x7b, 0xf2), Icon::Code),
+        "security-engineer" => (Color32::from_rgb(0xf2, 0x6b, 0x1d), Icon::ShieldCheck),
+        "anomaly-watcher" => (Color32::from_rgb(0xd9, 0x77, 0x36), Icon::Zap),
+        "code-reaper" => (Color32::from_rgb(0xc4, 0x45, 0x9d), Icon::Trash),
+        "workflow-importer" => (Color32::from_rgb(0x52, 0x82, 0xf5), Icon::Repeat),
+        "chief-of-staff" => (Color32::from_rgb(0x6b, 0x72, 0x80), Icon::Users),
+        "devindash" => (Color32::from_rgb(0xea, 0x43, 0x35), Icon::Zap),
+        _ => (Color32::from_rgb(0x4c, 0x8d, 0xf6), Icon::Bot),
+    };
+    let box_r = Rect::from_center_size(center, Vec2::splat(size));
+    p.rect_filled(box_r, size * 0.24, bg.gamma_multiply(0.24));
+    p.rect_stroke(
+        box_r,
+        size * 0.24,
+        Stroke::new(1., bg.gamma_multiply(0.7)),
+        StrokeKind::Inside,
+    );
+    snapicon::paint(p, center, icon, size * 0.56, bg, 0.);
+}
+
+fn paint_cog_avatar(p: &Painter, center: Pos2, size: f32, shape: usize, color: Color32) {
+    let s = size * 0.5;
+    let dark = Color32::from_rgb(0x0c, 0x11, 0x17);
+    let glow = Color32::from_rgb(0xd8, 0xf3, 0xff);
+    let rim = Color32::WHITE.gamma_multiply(0.22);
+    let shade = Color32::BLACK.gamma_multiply(0.28);
+    let poly = |pts: &[(f32, f32)]| -> Vec<Pos2> {
+        pts.iter().map(|(x, y)| center + vec2(*x * s, *y * s)).collect()
+    };
+    let filled_poly = |pts: &[(f32, f32)]| {
+        p.add(Shape::convex_polygon(poly(pts), color, Stroke::new(1., rim)));
+    };
+    match shape % 24 {
+        0 | 6 | 7 | 8 | 18 => {
+            let h = if shape % 24 == 18 { 0.62 } else { 0.68 };
+            let body = Rect::from_center_size(center, vec2(s * 1.72, s * 2. * h));
+            p.rect_filled(body, s * 0.34, color);
+            p.rect_stroke(body, s * 0.34, Stroke::new(1., rim), StrokeKind::Inside);
+            if shape % 24 == 0 || shape % 24 == 6 {
+                p.rect_filled(Rect::from_center_size(center + vec2(0., -s * h), vec2(s * 0.72, s * 0.24)), s * 0.08, color);
+            } else if shape % 24 == 7 || shape % 24 == 8 {
+                p.circle_filled(center + vec2(-s * 0.86, 0.), s * 0.16, color);
+                p.circle_filled(center + vec2(s * 0.86, 0.), s * 0.16, color);
+            }
+        }
+        11 => {
+            p.circle_filled(center + vec2(0., -s * 0.08), s * 0.84, color);
+            p.rect_filled(Rect::from_center_size(center + vec2(0., s * 0.42), vec2(s * 0.96, s * 0.92)), s * 0.24, color);
+            p.rect_filled(Rect::from_center_size(center + vec2(0., s * 0.12), vec2(s * 1.72, s * 0.56)), s * 0.18, color);
+            p.rect_filled(Rect::from_center_size(center + vec2(0., -s * 0.58), vec2(s * 0.52, s * 0.14)), s * 0.06, glow.gamma_multiply(0.85));
+            p.circle_filled(center + vec2(-s * 0.68, s * 0.12), s * 0.05, shade);
+            p.circle_filled(center + vec2(s * 0.68, s * 0.12), s * 0.05, shade);
+        }
+        12 => {
+            for i in 0..12 {
+                let a = i as f32 * (std::f32::consts::TAU / 12.);
+                p.circle_filled(center + vec2(a.cos(), a.sin()) * (s * 0.72), s * 0.16, color);
+            }
+            p.circle_filled(center, s * 0.68, color);
+        }
+        23 => {
+            for i in 0..6 {
+                let a = i as f32 * (std::f32::consts::TAU / 6.) - std::f32::consts::FRAC_PI_2;
+                p.circle_filled(center + vec2(a.cos(), a.sin()) * (s * 0.48), s * 0.36, color);
+            }
+            p.circle_filled(center, s * 0.48, color);
+        }
+        3 => filled_poly(&[(0., -0.84), (0.86, 0.70), (-0.86, 0.70)]),
+        20 => filled_poly(&[(0., -0.86), (0.88, 0.), (0., 0.86), (-0.88, 0.)]),
+        4 | 17 => filled_poly(&[(-0.46, -0.78), (0.46, -0.78), (0.88, 0.), (0.46, 0.78), (-0.46, 0.78), (-0.88, 0.)]),
+        5 => {
+            p.circle_filled(center + vec2(-s * 0.24, 0.), s * 0.56, color);
+            filled_poly(&[(-0.24, -0.56), (0.86, -0.18), (0.86, 0.18), (-0.24, 0.56)]);
+        }
+        9 | 13 => {
+            p.circle_filled(center + vec2(0., -s * 0.08), s * 0.64, color);
+            p.rect_filled(Rect::from_center_size(center + vec2(0., s * 0.28), vec2(s * 1.54, s * 0.56)), s * 0.26, color);
+        }
+        21 => {
+            p.rect_filled(Rect::from_center_size(center + vec2(s * 0.28, 0.), vec2(s * 1.05, s * 0.34)), s * 0.16, color);
+            p.circle_filled(center + vec2(-s * 0.32, 0.), s * 0.58, color);
+        }
+        19 => {
+            for dx in [-0.58f32, 0.58] {
+                for dy in [-0.46f32, 0.46] {
+                    p.circle_filled(center + vec2(dx * s, dy * s), s * 0.22, color);
+                }
+            }
+            p.rect_filled(Rect::from_center_size(center, vec2(s * 1.24, s * 0.88)), s * 0.24, color);
+        }
+        14 => {
+            let body = Rect::from_center_size(center, vec2(s * 1.18, s * 1.48));
+            p.rect_filled(body, s * 0.42, color);
+            p.rect_stroke(body, s * 0.42, Stroke::new(1., rim), StrokeKind::Inside);
+        }
+        22 => filled_poly(&[(-0.56, -0.68), (0.56, -0.68), (0.86, 0.56), (-0.86, 0.56)]),
+        _ => {
+            let body = Rect::from_center_size(center, vec2(s * 1.56, s * 1.28));
+            p.rect_filled(body, s * 0.32, color);
+            p.rect_stroke(body, s * 0.32, Stroke::new(1., rim), StrokeKind::Inside);
+            if shape % 24 == 1 || shape % 24 == 15 {
+                p.rect_filled(Rect::from_center_size(center + vec2(-s * 0.48, -s * 0.58), vec2(s * 0.34, s * 0.22)), s * 0.08, shade);
+            } else if shape % 24 == 2 || shape % 24 == 10 {
+                p.rect_filled(Rect::from_center_size(center + vec2(s * 0.52, 0.), vec2(s * 0.16, s * 0.68)), s * 0.07, shade);
+            }
+        }
+    }
+    let visor_c = center
+        + if shape % 24 == 11 {
+            vec2(0., s * 0.04)
+        } else if shape % 24 == 21 {
+            vec2(-s * 0.32, 0.)
+        } else if shape % 24 == 5 {
+            vec2(-s * 0.18, 0.)
+        } else {
+            Vec2::ZERO
+        };
+    let visor_sz = match shape % 24 {
+        11 => vec2(s * 0.72, s * 0.78),
+        14 | 23 | 12 | 4 | 21 => vec2(s * 0.64, s * 0.68),
+        3 | 20 => vec2(s * 0.58, s * 0.50),
+        _ => vec2(s * 0.94, s * 0.56),
+    };
+    let visor = Rect::from_center_size(visor_c, visor_sz);
+    p.rect_filled(visor, visor_sz.y.min(visor_sz.x) * 0.36, dark);
+    p.rect_stroke(visor, visor_sz.y.min(visor_sz.x) * 0.36, Stroke::new(1., shade), StrokeKind::Inside);
+    let glow_tint = Color32::from_rgb(0x48, 0xc8, 0xff).gamma_multiply(0.32);
+    if matches!(shape % 24, 11 | 19 | 20 | 21) {
+        let bar = Rect::from_center_size(visor_c, vec2(visor_sz.x * 0.64, visor_sz.y * 0.24));
+        p.rect_filled(bar.expand(1.5), bar.height() * 0.5, glow_tint);
+        p.rect_filled(bar, bar.height() * 0.5, glow);
+    } else if matches!(shape % 24, 3 | 4 | 12 | 14 | 23) {
+        let eye_l = Rect::from_center_size(visor_c + vec2(-visor_sz.x * 0.15, 0.), vec2(visor_sz.x * 0.20, visor_sz.y * 0.50));
+        p.rect_filled(eye_l.expand(1.2), eye_l.width() * 0.5, glow_tint);
+        p.rect_filled(eye_l, eye_l.width() * 0.5, glow);
+        let eye_r = Rect::from_center_size(visor_c + vec2(visor_sz.x * 0.16, 0.), vec2(visor_sz.x * 0.08, visor_sz.y * 0.42));
+        p.rect_filled(eye_r, eye_r.width() * 0.5, glow.gamma_multiply(0.85));
+    } else {
+        let ew = visor_sz.x * 0.20;
+        let eh = visor_sz.y * 0.46;
+        for dx in [-0.18f32, 0.18] {
+            let eye = Rect::from_center_size(visor_c + vec2(visor_sz.x * dx, 0.), vec2(ew, eh));
+            p.rect_filled(eye.expand(1.4), ew * 0.45, glow_tint);
+            p.rect_filled(eye, ew * 0.45, glow);
+        }
+    }
+}
+
+fn paint_custom_bot_cluster(p: &Painter, center: Pos2, scale: f32) {
+    paint_cog_avatar(p, center + vec2(-76., -44.) * scale, 72. * scale, 0, BOT_COLORS[9]);
+    paint_cog_avatar(p, center + vec2(68., -44.) * scale, 76. * scale, 12, BOT_COLORS[6]);
+    paint_cog_avatar(p, center + vec2(-72., 26.) * scale, 82. * scale, 16, BOT_COLORS[2]);
+    paint_cog_avatar(p, center + vec2(82., 22.) * scale, 74. * scale, 5, BOT_COLORS[0]);
+    paint_cog_avatar(p, center + vec2(-2., 6.) * scale, 114. * scale, 11, BOT_COLORS[5]);
+}
+
+fn paint_bot_avatar(
+    ui: &Ui,
+    avatars: &HashMap<String, AvatarState>,
+    custom: &HashMap<String, (u8, usize, usize)>,
+    bot_id: &str,
+    avatar_url: &str,
+    center: Pos2,
+    radius: f32,
+    name: &str,
+    accent: Color32,
+) {
+    let state = avatars
+        .get(avatar_url)
+        .filter(|s| matches!(s, AvatarState::Ready(_)))
+        .or_else(|| avatars.get(&format!("local:{bot_id}")).filter(|s| matches!(s, AvatarState::Ready(_))));
+    if state.is_some() {
+        paint_avatar(ui, state, center, radius, name, accent);
+    } else if let Some(&(kind, shape, color_idx)) = custom.get(bot_id) {
+        let color = BOT_COLORS[color_idx % BOT_COLORS.len()];
+        if kind == 1 {
+            ui.painter().circle_filled(center, radius, color.gamma_multiply(0.22));
+            ui.painter().circle_stroke(center, radius, Stroke::new(1.2, color.gamma_multiply(0.65)));
+            snapicon::paint(ui.painter(), center, BOT_ICON_CHOICES[shape % BOT_ICON_CHOICES.len()], radius * 1.05, color, 0.);
+        } else {
+            paint_cog_avatar(ui.painter(), center, radius * 2.1, shape, color);
+        }
     } else {
         paint_monogram(ui, center, radius, name, accent);
     }
@@ -721,6 +1203,8 @@ impl App {
         self.bots_page.active = Some(ActiveBot::Cloud(bot.id.clone()));
         self.bots_page.load_cached_chat(id);
         self.bots_page.selected_memory_path.clear();
+        self.bots_page.settings_name_synced_for.clear();
+        self.bots_page.settings_budget_synced_for.clear();
         self.bots_page.request_detail(&self.ctx.clone(), &bot);
         if !bot.avatar_url.is_empty() {
             self.bots_page.request_avatar(&self.ctx.clone(), &bot.avatar_url);
@@ -729,11 +1213,12 @@ impl App {
             let chat_id = bot.chat_id.clone();
             let org = bot.org_id.clone();
             self.bots_page.mutate(&self.ctx.clone(), bot.id.clone(), false, true, move || {
-                cloud::mark_bot_chat_read(&chat_id, &org).map(|_| "Marked bot chat as read".to_string())
+                cloud::mark_bot_chat_read(&chat_id, &org).map(|_| String::new())
             });
         }
         if bot.devin_id.is_empty() {
             if self.chat.draft_bot.as_deref() == Some(id) {
+                self.selected = None;
                 return;
             }
             if let Some(index) = self
@@ -741,9 +1226,11 @@ impl App {
                 .iter()
                 .position(|tab| tab.chat.draft_bot.as_deref() == Some(id))
             {
+                self.selected = None;
                 self.activate_tab_in(index, true);
             } else {
                 self.park_chat();
+                self.selected = None;
                 self.chat = agent::Chat::draft(bot.name);
                 self.chat.draft_bot = Some(bot.id);
             }
@@ -773,6 +1260,8 @@ impl App {
         self.open_bot_in_view(bot, true);
         if self.selected == Some(Selection::Aicore(id.clone())) {
             self.bots_page.load_cached_chat(&id);
+            self.bots_page.settings_name_synced_for.clear();
+            self.bots_page.settings_budget_synced_for.clear();
             self.bots_page.active = Some(ActiveBot::Local(id));
         }
     }
@@ -852,6 +1341,18 @@ impl App {
 }
 
 impl App {
+    fn open_create_bot_wizard(&mut self) {
+        self.bots_page.create_modal = true;
+        self.bots_page.create_step = 0;
+        self.bots_page.create_error.clear();
+        self.bots_page.creating_cloud = false;
+        if self.bots_page.templates.is_empty()
+            && let Some(org_id) = self.active_cloud_org()
+        {
+            self.bots_page.request_templates(&self.ctx.clone(), org_id);
+        }
+    }
+
     pub fn bots_screen(&mut self, ui: &mut Ui, area: Rect) {
         if self.bots_page.active.is_none()
             && self
@@ -865,22 +1366,29 @@ impl App {
         }
         ui.painter().rect_filled(area, 0, theme::bg());
         let mut left = area;
-        let drawer_w = if self.bots_page.settings_open {
-            320.
-        } else {
-            0.
-        };
-        if self.bots_page.settings_open && area.width() - drawer_w < 300. {
+        let drawer_t = motion::reveal(
+            ui.ctx(),
+            Id::unique("bots_settings_drawer"),
+            self.bots_page.settings_open,
+        );
+        let drawer_w = 320. * drawer_t;
+        if self.bots_page.settings_open && area.width() - 320. < 300. {
             self.bot_settings_drawer(ui, area);
             self.bot_modals(ui, area);
             return;
         }
-        let side_w = if self.bots_page.sidebar_open && area.width() - drawer_w >= 520. {
-            if theme::desktop() {
-                (area.width() - drawer_w - 320.).min(300.)
-            } else {
-                236.
-            }
+        let side_t = motion::reveal(
+            ui.ctx(),
+            Id::unique("bots_sidebar_open"),
+            self.bots_page.sidebar_open,
+        );
+        let target_side_w = if theme::desktop() {
+            (area.width() - drawer_w - 320.).clamp(0., 300.)
+        } else {
+            236.
+        };
+        let side_w = if area.width() - drawer_w >= 520. {
+            target_side_w * side_t
         } else {
             0.
         };
@@ -890,15 +1398,25 @@ impl App {
             self.bot_modals(ui, area);
             return;
         }
-        if side_w > 0. {
+        if side_w > 1. {
             left.max.x = area.left() + side_w;
-            self.bots_sidebar(ui, left, false);
+            let full_left = Rect::from_min_max(
+                pos2(area.left() + side_w - target_side_w, area.top()),
+                pos2(left.max.x, area.max.y),
+            );
+            let mut side_ui = ui.new_child(UiBuilder::new().id_salt("bots_side_anim").max_rect(full_left));
+            side_ui.set_clip_rect(left);
+            side_ui.multiply_opacity(side_t);
+            self.bots_sidebar(&mut side_ui, full_left, false);
         }
         let mut center = Rect::from_min_max(pos2(area.left() + side_w, area.top()), area.max);
-        if self.bots_page.settings_open {
-            center.max.x -= 320.;
-            let drawer = Rect::from_min_max(pos2(center.right(), area.top()), area.max);
-            self.bot_settings_drawer(ui, drawer);
+        if drawer_w > 1. {
+            center.max.x -= drawer_w;
+            let drawer = Rect::from_min_max(pos2(center.right(), area.top()), pos2(center.right() + 320., area.max.y));
+            let mut dr_ui = ui.new_child(UiBuilder::new().id_salt("bots_drawer_anim").max_rect(drawer));
+            dr_ui.set_clip_rect(Rect::from_min_max(pos2(center.right(), area.top()), area.max));
+            dr_ui.multiply_opacity(drawer_t);
+            self.bot_settings_drawer(&mut dr_ui, drawer);
         }
         if self.bots_page.active.is_none() {
             self.bots_page.sidebar_open = true;
@@ -969,16 +1487,7 @@ impl App {
     }
 
     fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect, narrow: bool) {
-        let desktop = theme::desktop();
-        ui.painter().rect_filled(
-            r,
-            0,
-            if desktop {
-                theme::bg()
-            } else {
-                theme::chrome()
-            },
-        );
+        ui.painter().rect_filled(r, 0, theme::bg());
         ui.painter().line_segment(
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
@@ -986,7 +1495,7 @@ impl App {
         let mut side = child(ui, r, "bots_sidebar");
         let ui = &mut side;
         let header = rect(
-            r.min + vec2(12., if desktop { 3. } else { 8. }),
+            r.min + vec2(12., 3.),
             r.width() - 24.,
             36.,
         );
@@ -1000,52 +1509,63 @@ impl App {
                 pos2(header.left() + 3., header.center().y),
                 Align2::LEFT_CENTER,
                 "Bots",
-                semi(if desktop { 14. } else { 15. }),
+                semi(14.),
                 theme::fg(),
             );
         }
-        let mut x = header.right() - if desktop { 10. } else { 15. };
+        let mut x = header.right() - 10.;
         let more_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
         let more = icon_button(ui, more_r, Icon::More, "More", "bots_more");
         x -= 29.;
-        let sliders_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
-        if icon_button(ui, sliders_r, Icon::Sliders, "Bot settings", "bots_side_settings").clicked() {
-            self.bots_page.settings_open = !self.bots_page.settings_open;
-        }
-        x -= 29.;
         let gallery_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
-        if icon_button(ui, gallery_r, Icon::Sparkles, "All bots & templates", "bots_templates").clicked() {
-            self.bots_page.templates_modal = true;
-            let org = self.cloud.snap.billing.org_id.clone();
-            if self.bots_page.templates.is_empty() {
-                self.bots_page.request_templates(&self.ctx.clone(), org);
-            }
+        let gallery = hit(ui, gallery_r, "bots_templates").on_hover_text("All bots & templates");
+        if gallery.hovered() {
+            ui.painter().rect_filled(gallery_r, 6, theme::tint(14));
+        }
+        paint_grid_icon(
+            ui.painter(),
+            gallery_r.center(),
+            11.5,
+            if gallery.hovered() { theme::fg() } else { theme::fg2() },
+        );
+        if gallery.clicked() {
+            self.open_create_bot_wizard();
         }
         x -= 29.;
         let new_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
         if icon_button(ui, new_r, Icon::Plus, "New bot", "bots_new").clicked() {
-            self.bots_page.create_modal = true;
+            self.open_create_bot_wizard();
         }
         let mut refresh = false;
+        let mut toggle_settings = false;
         let mut manage_local = false;
-        motion::menu(&more, 190., |ui| {
+        motion::menu_stay_open(&more, 190., |ui| {
             if ui.button("Refresh bots").clicked() {
                 refresh = true;
+                ui.close();
             }
-            if ui.checkbox(&mut self.bots_page.show_archived, "Show archived bots").changed() {}
+            if ui.button("Bot settings").clicked() {
+                toggle_settings = true;
+                ui.close();
+            }
+            ui.checkbox(&mut self.bots_page.show_archived, "Show archived bots");
             if ui.button("Manage local bots").clicked() {
                 manage_local = true;
+                ui.close();
             }
         });
         if refresh {
             self.cloud.refresh(self.ctx.clone());
+        }
+        if toggle_settings {
+            self.bots_page.settings_open = !self.bots_page.settings_open;
         }
         if manage_local {
             self.open_settings(account::SettingsTab::Bots);
         }
 
         let body_r = Rect::from_min_max(
-            pos2(r.left(), r.top() + if desktop { 43. } else { 48. }),
+            pos2(r.left(), r.top() + 43.),
             pos2(r.right(), r.bottom() - 8.),
         );
         let mut body_ui = child(ui, body_r, "bots_sidebar_body");
@@ -1087,13 +1607,18 @@ impl App {
             let mut select_local: Option<LocalBot> = None;
 
             let (dm_r, dm_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-            let heading = if desktop { "Your bots" } else { "Direct messages" };
-            ui.painter().text(pos2(dm_r.left() + 8., dm_r.center().y), Align2::LEFT_CENTER, heading, FontId::proportional(12.), theme::sub());
-            art::chevron(ui.painter(), pos2(dm_r.left() + if desktop { 75. } else { 118. }, dm_r.center().y), if self.bots_page.dm_expanded { vec2(0., 1.) } else { vec2(1., 0.) }, theme::sub());
+            let dm_dir = chat::chevron_dir(ui, &dm_resp, self.bots_page.dm_expanded);
+            if dm_resp.hovered() || !self.bots_page.dm_expanded {
+                art::chevron(ui.painter(), pos2(dm_r.left() + 10., dm_r.center().y), dm_dir, theme::sub());
+            }
+            ui.painter().text(pos2(dm_r.left() + (if dm_resp.hovered() || !self.bots_page.dm_expanded { 22. } else { 8. }), dm_r.center().y), Align2::LEFT_CENTER, "Your bots", semi(12.), theme::sub());
             if dm_resp.clicked() {
                 self.bots_page.dm_expanded = !self.bots_page.dm_expanded;
             }
-            if self.bots_page.dm_expanded {
+            let dm_t = motion::reveal(ui.ctx(), Id::unique("bots_dm_list"), self.bots_page.dm_expanded);
+            if dm_t > 0.01 {
+                ui.scope(|ui| {
+                    ui.multiply_opacity(dm_t);
                 let bots = self.cloud.snap.bots.clone();
                 let show_archived = self.bots_page.show_archived;
                 for bot in bots.iter().filter(|b| b.archived == show_archived && !b.hidden) {
@@ -1101,41 +1626,48 @@ impl App {
                         self.bots_page.request_avatar(&self.ctx.clone(), &bot.avatar_url);
                     }
                     let active = matches!(&self.bots_page.active, Some(ActiveBot::Cloud(id)) if id == &bot.id);
-                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::click());
-                    if desktop {
-                        selection_fill(ui, row, &resp, active);
-                    } else {
-                        let fill = if active { theme::surface_alt() } else { theme::surface() };
-                        ui.painter().rect_filled(row, 9, fill);
-                        ui.painter().rect_stroke(row, 9, Stroke::new(1., if active { theme::border() } else { theme::border_subtle() }), StrokeKind::Inside);
-                        ui.painter().rect_filled(row, 9, motion::hover_fill(ui.ctx(), &resp, 8));
-                    }
+                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::click());
+                    selection_fill(ui, row, &resp, active);
                     let accent = bot_accent(Some(bot));
-                    let avatar_state = self.bots_page.avatars.get(&bot.avatar_url);
-                    let radius = if desktop { 18. } else { 15. };
-                    paint_avatar(ui, avatar_state, row.left_center() + vec2(radius + 10., 0.), radius, &bot.name, accent);
-                    let name_w = row.width() - 92.;
-                    let offset = if desktop { 54. } else { 46. };
-                    text_fit_font(ui, pos2(row.left() + offset, row.top() + 9.), &bot.name, semi(13.), theme::fg(), name_w);
-                    let preview = if bot.latest_message.is_empty() {
-                        if bot.description.is_empty() { "Direct message".to_string() } else { bot.description.clone() }
-                    } else {
-                        strip_markdown_preview(&bot.latest_message)
-                    };
-                    if !desktop || !bot.latest_message.is_empty() {
-                        text_fit(ui, pos2(row.left() + offset, row.top() + 28.), &preview, 11.5, theme::sub(), row.width() - offset - 12.);
+                    paint_bot_avatar(
+                        ui,
+                        &self.bots_page.avatars,
+                        &self.bots_page.custom_avatars,
+                        &bot.id,
+                        &bot.avatar_url,
+                        row.left_center() + vec2(26., 0.),
+                        16.,
+                        &bot.name,
+                        accent,
+                    );
+                    let preview = strip_markdown_preview(&bot.latest_message);
+                    let name_y = if preview.is_empty() { row.center().y - 8. } else { row.top() + 8. };
+                    text_fit_font(
+                        ui,
+                        pos2(row.left() + 50., name_y),
+                        &bot.name,
+                        semi(13.),
+                        theme::fg(),
+                        row.width() - 72.,
+                    );
+                    if !preview.is_empty() {
+                        text_fit(
+                            ui,
+                            pos2(row.left() + 50., row.top() + 26.),
+                            &preview,
+                            11.5,
+                            theme::sub(),
+                            row.width() - 68.,
+                        );
                     }
                     if bot.is_unread {
-                        ui.painter().circle_filled(pos2(row.right() - 13., row.top() + 13.), 4., accent);
-                    } else if bot.open_inbox_count > 0 {
-                        let br = Rect::from_center_size(pos2(row.right() - 17., row.top() + 13.), vec2(20., 15.));
-                        ui.painter().rect_filled(br, 7, theme::amber().gamma_multiply(0.25));
-                        ui.painter().text(br.center(), Align2::CENTER_CENTER, bot.open_inbox_count.to_string(), FontId::proportional(10.), theme::amber());
+                        ui.painter().circle_filled(pos2(row.right() - 14., row.center().y), 3.5, accent);
                     }
-                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    let resp = if preview.is_empty() { resp } else { resp.on_hover_text(preview) };
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && self.bots_page.dm_expanded {
                         select_cloud = Some(bot.id.clone());
                     }
-                    if !desktop { ui.add_space(5.); }
+                    ui.add_space(2.);
                 }
                 if !self.prefs.bots.is_empty() {
                     ui.add_space(4.);
@@ -1146,95 +1678,188 @@ impl App {
                         ui.painter().rect_filled(row, 9, if active { theme::surface_alt() } else { theme::surface() });
                         ui.painter().rect_stroke(row, 9, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
                         ui.painter().rect_filled(row, 9, motion::hover_fill(ui.ctx(), &resp, 8));
-                        paint_monogram(ui, pos2(row.left() + 21., row.center().y), 13., &bot.name, theme::primary());
+                        paint_bot_avatar(ui, &self.bots_page.avatars, &self.bots_page.custom_avatars, &bot.id, "", pos2(row.left() + 21., row.center().y), 13., &bot.name, theme::primary());
                         text_fit_font(ui, pos2(row.left() + 40., row.top() + 5.), &bot.name, semi(12.5), theme::fg(), row.width() - 90.);
                         let lr = Rect::from_center_size(pos2(row.right() - 24., row.top() + 13.), vec2(30., 14.));
                         ui.painter().rect_filled(lr, 7, theme::primary().gamma_multiply(0.16));
                         ui.painter().text(lr.center(), Align2::CENTER_CENTER, "Local", FontId::proportional(9.5), theme::primary());
                         text_fit(ui, pos2(row.left() + 40., row.top() + 23.), &bot.instructions, 11., theme::sub(), row.width() - 52.);
-                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && self.bots_page.dm_expanded {
                             select_local = Some(bot.clone());
                         }
                         ui.add_space(5.);
                     }
                 }
+                });
             }
 
-            ui.add_space(6.);
-            ui.separator();
-            ui.add_space(4.);
-            ui.label(RichText::new("Needs you").font(semi(12.)).color(theme::sub()));
+            ui.add_space(14.);
             let mut ticket_action: Option<(String, String, String, &'static str, &'static str)> = None;
+            let active_detail = self
+                .active_cloud_bot()
+                .and_then(|bot| self.bots_page.details.get(&bot.id).cloned());
+            let (needs, snoozed, board_id_opt) = active_detail
+                .as_ref()
+                .and_then(|d| d.inbox.as_ref())
+                .map(|board| {
+                    let (n, s, _) = split_inbox_tickets(board);
+                    (n, s, Some(board.board_id.clone()))
+                })
+                .unwrap_or_default();
+            let needs_total = needs.len() + self.chat.permissions.len();
+            let display_total = if board_id_opt.is_some() {
+                needs_total
+            } else {
+                self.active_cloud_bot()
+                    .map(|b| b.open_inbox_count as usize)
+                    .unwrap_or(0)
+                    + self.chat.permissions.len()
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(8.);
+                ui.label(RichText::new("Needs you").font(semi(12.)).color(theme::fg2()));
+                if display_total > 0 {
+                    ui.label(RichText::new(display_total.to_string()).size(11.5).color(theme::sub()));
+                }
+            });
+            ui.add_space(4.);
             if let Some(bot) = self.active_cloud_bot() {
-                if let Some(detail) = self.bots_page.details.get(&bot.id).cloned()
-                    && let Some(board) = detail.inbox.clone()
-                {
-                    let (needs, snoozed, _) = split_inbox_tickets(&board);
+                if let Some(board_id) = board_id_opt {
                     if needs.is_empty() && self.chat.permissions.is_empty() {
-                        ui.label(RichText::new("Nothing waiting on you").size(12.).color(theme::sub()));
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.);
+                            ui.label(RichText::new("Nothing waiting on you").size(12.).color(theme::sub()));
+                        });
                     }
                     if !self.chat.permissions.is_empty() {
-                        Frame::new().fill(theme::amber().gamma_multiply(0.16)).corner_radius(8).inner_margin(Margin::symmetric(10, 7)).show(ui, |ui| {
-                            ui.label(RichText::new(format!("{} permission request", self.chat.permissions.len())).size(12.).color(theme::fg()));
+                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+                        snapicon::paint(ui.painter(), pos2(row.left() + 14., row.center().y), Icon::ShieldCheck, 12., theme::amber(), 0.);
+                        text_fit(ui, pos2(row.left() + 28., row.center().y - 7.5), &format!("{} permission request", self.chat.permissions.len()), 12., theme::fg(), row.width() - 36.);
+                    }
+                    if !needs.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.);
+                            ui.label(RichText::new("Decisions").size(11.5).color(theme::sub()));
+                            ui.label(RichText::new(needs.len().to_string()).size(11.5).color(theme::sub()));
                         });
+                        ui.add_space(2.);
                     }
                     for ticket in &needs {
-                        Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(8).inner_margin(Margin::symmetric(9, 7)).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.painter().circle_filled(ui.cursor().min + vec2(4., 8.), 3.5, theme::amber());
-                                ui.add_space(10.);
-                                ui.label(RichText::new(&ticket.title).size(12.).color(theme::fg()));
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.small_button("Done").clicked() {
-                                    ticket_action = Some((bot.id.clone(), board.board_id.clone(), ticket.ticket_id.clone(), "inbox-resolve", "Resolved inbox item"));
-                                }
-                                if ui.small_button("Snooze").clicked() {
-                                    ticket_action = Some((bot.id.clone(), board.board_id.clone(), ticket.ticket_id.clone(), "inbox-snooze-until", "Snoozed inbox item"));
-                                }
-                                if ticket.linked_devin_id.is_some() && ui.small_button("Open").clicked() {
-                                    open_session = ticket.linked_devin_id.clone();
-                                }
-                            });
+                        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+                        let hovered = ui.rect_contains_pointer(row);
+                        if hovered {
+                            ui.painter().rect_filled(row, 7, theme::tint(14));
+                        }
+                        snapicon::paint(
+                            ui.painter(),
+                            pos2(row.left() + 14., row.center().y),
+                            Icon::ShieldCheck,
+                            12.,
+                            theme::fg2(),
+                            0.,
+                        );
+                        let right_reserve = if hovered { 88. } else { 10. };
+                        text_fit(
+                            ui,
+                            pos2(row.left() + 28., row.center().y - 7.5),
+                            &ticket.title,
+                            12.,
+                            theme::fg(),
+                            (row.width() - 28. - right_reserve).max(40.),
+                        );
+                        let mut clicked_action = false;
+                        if hovered {
+                            let snooze_r = rect(pos2(row.right() - 48., row.center().y - 10.), 44., 20.);
+                            let done_r = rect(pos2(snooze_r.left() - 38., row.center().y - 10.), 35., 20.);
+                            let done_id = format!("inbox_done_{}", ticket.ticket_id);
+                            let snooze_id = format!("inbox_snooze_{}", ticket.ticket_id);
+                            let done_resp = hit(ui, done_r, &done_id).on_hover_text("Mark done");
+                            let snooze_resp = hit(ui, snooze_r, &snooze_id).on_hover_text("Snooze");
+                            if done_resp.hovered() {
+                                ui.painter().rect_filled(done_r, 5, theme::tint(22));
+                            }
+                            if snooze_resp.hovered() {
+                                ui.painter().rect_filled(snooze_r, 5, theme::tint(22));
+                            }
+                            ui.painter().text(done_r.center(), Align2::CENTER_CENTER, "Done", FontId::proportional(10.5), theme::fg2());
+                            ui.painter().text(snooze_r.center(), Align2::CENTER_CENTER, "Snooze", FontId::proportional(10.5), theme::sub());
+                            if done_resp.clicked() {
+                                ticket_action = Some((bot.id.clone(), board_id.clone(), ticket.ticket_id.clone(), "inbox-resolve", "Resolved inbox item"));
+                                clicked_action = true;
+                            } else if snooze_resp.clicked() {
+                                ticket_action = Some((bot.id.clone(), board_id.clone(), ticket.ticket_id.clone(), "inbox-snooze-until", "Snoozed inbox item"));
+                                clicked_action = true;
+                            }
+                        }
+                        let resp = resp.on_hover_text(&ticket.title).on_hover_cursor(CursorIcon::PointingHand);
+                        if !clicked_action && resp.clicked() && ticket.linked_devin_id.is_some() {
+                            open_session = ticket.linked_devin_id.clone();
+                        }
+                        resp.context_menu(|ui| {
+                            if ticket.linked_devin_id.is_some() && ui.button("Open session").clicked() {
+                                open_session = ticket.linked_devin_id.clone();
+                                ui.close();
+                            }
+                            if ui.button("Mark done").clicked() {
+                                ticket_action = Some((bot.id.clone(), board_id.clone(), ticket.ticket_id.clone(), "inbox-resolve", "Resolved inbox item"));
+                                ui.close();
+                            }
+                            if ui.button("Snooze").clicked() {
+                                ticket_action = Some((bot.id.clone(), board_id.clone(), ticket.ticket_id.clone(), "inbox-snooze-until", "Snoozed inbox item"));
+                                ui.close();
+                            }
                         });
-                        ui.add_space(4.);
+                        ui.add_space(2.);
                     }
                     if !snoozed.is_empty() {
                         let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
                         ui.painter().rect_filled(row, 7, motion::hover_fill(ui.ctx(), &resp, 9));
-                        art::chevron(ui.painter(), pos2(row.left() + 8., row.center().y), if self.bots_page.snoozed_expanded { vec2(0., 1.) } else { vec2(1., 0.) }, theme::sub());
+                        let snoozed_dir = chat::chevron_dir(ui, &resp, self.bots_page.snoozed_expanded);
+                        art::chevron(ui.painter(), pos2(row.left() + 8., row.center().y), snoozed_dir, theme::sub());
                         ui.painter().text(pos2(row.left() + 20., row.center().y), Align2::LEFT_CENTER, format!("Snoozed {}", snoozed.len()), FontId::proportional(12.), theme::fg2());
                         if resp.clicked() {
                             self.bots_page.snoozed_expanded = !self.bots_page.snoozed_expanded;
                         }
-                        if self.bots_page.snoozed_expanded {
+                        let snoozed_t = motion::reveal(ui.ctx(), Id::unique("bots_snoozed_list"), self.bots_page.snoozed_expanded);
+                        if snoozed_t > 0.01 {
+                            ui.scope(|ui| {
+                                ui.multiply_opacity(snoozed_t);
                             for ticket in &snoozed {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(&ticket.title).size(11.5).color(theme::sub()));
                                     if ui.small_button("Unsnooze").clicked() {
-                                        ticket_action = Some((bot.id.clone(), board.board_id.clone(), ticket.ticket_id.clone(), "inbox-restore", "Restored inbox item"));
+                                        ticket_action = Some((bot.id.clone(), board_id.clone(), ticket.ticket_id.clone(), "inbox-restore", "Restored inbox item"));
                                     }
                                     if ui.small_button("Done").clicked() {
-                                        ticket_action = Some((bot.id.clone(), board.board_id.clone(), ticket.ticket_id.clone(), "inbox-resolve", "Resolved inbox item"));
+                                        ticket_action = Some((bot.id.clone(), board_id.clone(), ticket.ticket_id.clone(), "inbox-resolve", "Resolved inbox item"));
                                     }
                                     if ticket.linked_devin_id.is_some() && ui.small_button("Open").clicked() {
                                         open_session = ticket.linked_devin_id.clone();
                                     }
                                 });
                             }
+                            });
                         }
                     }
                 } else if bot.open_inbox_count == 0 {
-                    ui.label(RichText::new("Nothing waiting on you").size(12.).color(theme::sub()));
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.);
+                        ui.label(RichText::new("Nothing waiting on you").size(12.).color(theme::sub()));
+                    });
                 }
             } else {
-                ui.label(RichText::new("Nothing waiting on you").size(12.).color(theme::sub()));
+                ui.horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.label(RichText::new("Nothing waiting on you").size(12.).color(theme::sub()));
+                });
             }
 
-            ui.add_space(8.);
-            ui.separator();
+            ui.add_space(16.);
+            ui.horizontal(|ui| {
+                ui.add_space(8.);
+                ui.label(RichText::new("Sessions").font(semi(12.)).color(theme::fg2()));
+            });
             ui.add_space(4.);
-            ui.label(RichText::new("Sessions").font(semi(12.)).color(theme::sub()));
             let mut linked = Vec::<String>::new();
             if let Some(bot) = self.active_cloud_bot()
                 && let Some(detail) = self.bots_page.details.get(&bot.id)
@@ -1242,46 +1867,87 @@ impl App {
             {
                 linked.extend(board.tickets.iter().filter_map(|t| t.linked_devin_id.clone()));
             }
-            let mut active_sessions = Vec::new();
-            let mut done_sessions = Vec::new();
-            for s in &self.cloud.snap.sessions {
-                if s.done {
-                    done_sessions.push(s.clone());
-                } else {
-                    active_sessions.push(s.clone());
-                }
-            }
-            active_sessions.sort_by_key(|s| !linked.contains(&s.id));
+            let (active_groups, done_sessions) = group_bot_sessions(&self.cloud.snap.sessions, &linked);
             let session_row = |ui: &mut Ui, title: &str, id: &str, open_session: &mut Option<String>| {
-                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
+                let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
                 ui.painter().rect_filled(row, 7, motion::hover_fill(ui.ctx(), &resp, 8));
-                ui.painter().circle_filled(pos2(row.left() + 8., row.center().y), 2.5, theme::primary());
-                text_fit(ui, pos2(row.left() + 17., row.center().y - 7.), title, 11.5, theme::fg2(), row.width() - 24.);
+                ui.painter().circle_filled(pos2(row.left() + 22., row.center().y), 2.2, theme::primary());
+                text_fit(ui, pos2(row.left() + 31., row.center().y - 7.), title, 11.5, theme::fg2(), row.width() - 36.);
                 if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     *open_session = Some(id.to_string());
                 }
             };
-            let (ar, aresp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
-            art::chevron(ui.painter(), pos2(ar.left() + 8., ar.center().y), if self.bots_page.sessions_active_expanded { vec2(0., 1.) } else { vec2(1., 0.) }, theme::sub());
-            ui.painter().text(pos2(ar.left() + 18., ar.center().y), Align2::LEFT_CENTER, format!("Active {}", active_sessions.len()), FontId::proportional(12.), theme::fg2());
-            if aresp.clicked() {
-                self.bots_page.sessions_active_expanded = !self.bots_page.sessions_active_expanded;
+            if active_groups.is_empty() && done_sessions.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.label(RichText::new("Nothing in progress right now").size(12.).color(theme::sub()));
+                });
             }
-            if self.bots_page.sessions_active_expanded {
-                for s in active_sessions.iter().take(12) {
-                    session_row(ui, &s.title, &s.id, &mut open_session);
+            for (group_name, rows) in &active_groups {
+                let gid = Id::unique(("bot_session_group", group_name.as_str()));
+                let mut expanded = ui.data(|d| d.get_temp::<bool>(gid).unwrap_or(false));
+                let (gr, gresp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+                ui.painter().rect_filled(gr, 7, motion::hover_fill(ui.ctx(), &gresp, 8));
+                snapicon::paint(ui.painter(), pos2(gr.left() + 13., gr.center().y), Icon::Cloud, 12.5, theme::sub(), 0.);
+                let label_rect = ui.painter().text(
+                    pos2(gr.left() + 27., gr.center().y),
+                    Align2::LEFT_CENTER,
+                    group_name,
+                    FontId::proportional(12.),
+                    theme::fg2(),
+                );
+                ui.painter().text(
+                    pos2(label_rect.right() + 6., gr.center().y),
+                    Align2::LEFT_CENTER,
+                    rows.len().to_string(),
+                    FontId::proportional(11.5),
+                    theme::sub(),
+                );
+                let gclicked = gresp.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                if gclicked {
+                    expanded = !expanded;
+                    ui.data_mut(|d| d.insert_temp(gid, expanded));
+                }
+                let gt = motion::reveal(ui.ctx(), gid.with("anim"), expanded);
+                if gt > 0.01 {
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(gt);
+                        for s in rows.iter().take(12) {
+                            session_row(ui, &s.title, &s.id, &mut open_session);
+                        }
+                    });
                 }
             }
-            let (dr, dresp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::click());
-            art::chevron(ui.painter(), pos2(dr.left() + 8., dr.center().y), if self.bots_page.sessions_done_expanded { vec2(0., 1.) } else { vec2(1., 0.) }, theme::sub());
-            ui.painter().text(pos2(dr.left() + 18., dr.center().y), Align2::LEFT_CENTER, format!("Done {}", done_sessions.len()), FontId::proportional(12.), theme::fg2());
+            if !done_sessions.is_empty() {
+            let (dr, dresp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+            ui.painter().rect_filled(dr, 7, motion::hover_fill(ui.ctx(), &dresp, 8));
+            paint_star_icon(ui.painter(), pos2(dr.left() + 13., dr.center().y), 5.6, theme::sub());
+            let done_rect = ui.painter().text(
+                pos2(dr.left() + 27., dr.center().y),
+                Align2::LEFT_CENTER,
+                "Done",
+                FontId::proportional(12.),
+                theme::fg2(),
+            );
+            ui.painter().text(
+                pos2(done_rect.right() + 6., dr.center().y),
+                Align2::LEFT_CENTER,
+                done_sessions.len().to_string(),
+                FontId::proportional(11.5),
+                theme::sub(),
+            );
             if dresp.clicked() {
                 self.bots_page.sessions_done_expanded = !self.bots_page.sessions_done_expanded;
             }
-            if self.bots_page.sessions_done_expanded {
-                for s in done_sessions.iter().take(12) {
-                    session_row(ui, &s.title, &s.id, &mut open_session);
-                }
+            let dt = motion::reveal(ui.ctx(), Id::unique("bots_done_sessions"), self.bots_page.sessions_done_expanded);
+            if dt > 0.01 {
+                ui.scope(|ui| {
+                    ui.multiply_opacity(dt);
+                    for s in done_sessions.iter().take(12) {
+                        session_row(ui, &s.title, &s.id, &mut open_session);
+                    }
+                });
+            }
             }
 
             if let Some(id) = select_cloud {
@@ -1340,11 +2006,10 @@ impl App {
         }
 
         let top = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 40.));
-        let desktop = theme::desktop();
-        let column_width = if desktop { 712. } else { 700. };
+        let column_width = 712.;
         let composer_w = (area.width() - 20.).min(column_width);
-        let layout = Composer::session(composer_w, desktop);
-        let bottom_inset = if desktop { 9. } else { 8. };
+        let layout = Composer::session(composer_w, true);
+        let bottom_inset = 9.;
         let composer_h = layout
             .height(
                 ui,
@@ -1367,16 +2032,39 @@ impl App {
             let bar = rect(pos2(area.center().x - composer_w * 0.5, transcript_bottom), composer_w, 30.);
             self.queue_bar(&mut child(ui, bar, "bot_queue"));
         }
+        let active_cloud = self.active_cloud_bot();
+        let (open_needs, loaded_inbox) = active_cloud
+            .as_ref()
+            .and_then(|bot| self.bots_page.details.get(&bot.id))
+            .and_then(|detail| detail.inbox.as_ref())
+            .map(|board| (split_inbox_tickets(board).0, true))
+            .unwrap_or_default();
+        let needs_count = if loaded_inbox {
+            open_needs.len()
+        } else {
+            active_cloud
+                .as_ref()
+                .map(|b| b.open_inbox_count as usize)
+                .unwrap_or(0)
+        } + self.chat.permissions.len();
+        let chat_timestamp = active_cloud
+            .as_ref()
+            .map(|b| format_chat_timestamp(&b.latest_message_at))
+            .unwrap_or_default();
         let compact_header = top.width() < 480.;
-        let large_avatar = desktop && !compact_header && area.height() >= 500.;
-        let header_bottom = area.top() + if large_avatar { 126. } else { 90. };
+        let large_avatar = !compact_header && area.height() >= 460.;
+        let header_bottom = area.top()
+            + if large_avatar {
+                if needs_count > 0 { 132. } else { 114. }
+            } else {
+                if needs_count > 0 { 104. } else { 90. }
+            };
         let transcript_r = Rect::from_min_max(
             pos2(area.left(), header_bottom),
             pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
         );
         let col_w = composer_w;
         let mut transcript_ui = child(ui, transcript_r, "bot_transcript_col");
-        let avatar_state = self.bots_page.avatars.get(&avatar_url).cloned();
         let show_activity = self.bots_page.show_activity;
         let hide_thoughts = self.prefs.desktop.hide_thoughts;
         let active_tool_status = self.chat.items.iter().rev().find_map(|item| match item {
@@ -1406,6 +2094,7 @@ impl App {
             Some(ActiveBot::Cloud(id)) | Some(ActiveBot::Local(id)) => id.as_str(),
             None => "",
         };
+        let active_id_owned = active_id.to_owned();
         let use_cache = !self.chat.connected
             && self.bots_page.cached_bot_id == active_id
             && !self.bots_page.cached_messages.is_empty();
@@ -1435,15 +2124,37 @@ impl App {
             self.bots_page.anim_start.retain(|&idx, _| idx < self.bots_page.anim_seen);
         }
         let anim_start = &self.bots_page.anim_start;
+        let avatars = &self.bots_page.avatars;
+        let custom_avatars = &self.bots_page.custom_avatars;
         let live_reasoning_open = &mut self.bots_page.live_reasoning_open;
         let bubbles = &mut self.bots_page.bubbles;
         bubbles.resize_with(display_items.len(), BubbleLayout::default);
         let layout_key = Id::unique((
             col_w.to_bits(),
             ui.ctx().pixels_per_point().to_bits(),
-            desktop,
+            true,
             &bot_name,
         ));
+        let speakers: Vec<Option<u8>> = display_items
+            .iter()
+            .map(|item| match item {
+                ChatItem::User(body)
+                    if !body.trim().is_empty() && (show_activity || !is_internal_bot_prompt(body)) =>
+                {
+                    Some(1)
+                }
+                ChatItem::Assistant(body) if !body.trim().is_empty() => Some(2),
+                _ => None,
+            })
+            .collect();
+        let ts_anchor_idx = if chat_timestamp.is_empty() {
+            None
+        } else {
+            speakers
+                .iter()
+                .rposition(|&s| s == Some(1))
+                .or_else(|| speakers.iter().position(|s| s.is_some()))
+        };
         let scroll = ScrollArea::vertical()
             .id_salt(("bot_messages", self.chat.tab_id, active_id))
             .stick_to_bottom(self.bots_page.scroll_to_bottom);
@@ -1455,21 +2166,15 @@ impl App {
                 ui.add_space(8.);
 
                 if display_items.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(46.);
-                        let msg = if !self.chat.connected && self.chatting {
-                            format!("Connecting to {bot_name}...")
-                        } else {
-                            format!("Start a conversation with {bot_name}")
-                        };
-                        ui.label(RichText::new(msg).size(13.).color(theme::sub()));
-                    });
+                    let logo_c = pos2(transcript_r.center().x, transcript_r.center().y - 12.);
+                    art::devin_logo_sized(ui.painter(), logo_c, 44., theme::tint(30));
                 }
 
                 let mut last_speaker: Option<u8> = None;
                 let clip = ui.clip_rect().expand(100.);
                 let mut budget = 24;
                 for (idx, (item, bubble)) in display_items.iter_mut().zip(bubbles).enumerate() {
+                    let next_speaker = speakers[idx + 1..].iter().copied().flatten().next();
                     let enter_t = anim_start
                         .get(&idx)
                         .map(|&started| motion::progress(ui.ctx(), now - started, 0.24))
@@ -1486,6 +2191,13 @@ impl App {
                             || (speaker == 1 && !show_activity && is_internal_bot_prompt(body))
                         {
                             continue;
+                        }
+                        if ts_anchor_idx == Some(idx) {
+                            ui.add_space(6.);
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new(&chat_timestamp).size(11.5).color(theme::sub()));
+                            });
+                            ui.add_space(10.);
                         }
                         // Replay can replace cached Markdown with different text of the same length.
                         let key = layout_key.with((speaker, last_speaker, body));
@@ -1549,6 +2261,14 @@ impl App {
                                 ui.add_space((1. - enter_t) * 8.);
                             }
                             let show_name = last_speaker != Some(2);
+                            let show_avatar = next_speaker != Some(2);
+                            let matched_ticket = match_needs_you_ticket(body, &open_needs);
+                            let radius = CornerRadius {
+                                nw: if last_speaker == Some(2) { 6 } else { 15 },
+                                ne: 15,
+                                sw: if next_speaker == Some(2) { 6 } else { 15 },
+                                se: 15,
+                            };
                             let row_left = ui.cursor().left();
                             let max_w = (col_w - 48.).min(col_w * 0.72).max(160.);
                             let content_w = bubble.width(ui, body, max_w);
@@ -1567,12 +2287,21 @@ impl App {
                                         let resp = Frame::new()
                                             .fill(theme::surface())
                                             .stroke(Stroke::new(1., theme::border_subtle()))
-                                            .corner_radius(16)
+                                            .corner_radius(radius)
                                             .inner_margin(Margin::symmetric(14, 10))
                                             .show(ui, |ui| {
                                                 ui.vertical(|ui| {
                                                     ui.set_width(content_w);
                                                     ui.set_max_width(content_w);
+                                                    if matched_ticket.is_some() {
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.;
+                                                            let (dot_r, _) = ui.allocate_exact_size(vec2(8., 14.), Sense::hover());
+                                                            ui.painter().circle_filled(dot_r.center(), 3., theme::amber());
+                                                            ui.label(RichText::new("Needs you").font(semi(11.5)).color(theme::fg2()));
+                                                        });
+                                                        ui.add_space(4.);
+                                                    }
                                                     chat_markdown::show(ui, body, theme::fg());
                                                 });
                                             });
@@ -1580,17 +2309,20 @@ impl App {
                                     });
                                 });
                             });
-                            if bubble_rect != Rect::NOTHING {
-                                paint_avatar(
+                            if show_avatar && bubble_rect != Rect::NOTHING {
+                                paint_bot_avatar(
                                     ui,
-                                    avatar_state.as_ref(),
+                                    avatars,
+                                    custom_avatars,
+                                    &active_id_owned,
+                                    &avatar_url,
                                     pos2(row_left + 13., bubble_rect.bottom() - 13.),
                                     12.,
                                     &bot_name,
                                     accent,
                                 );
                             }
-                            ui.add_space(10.);
+                            ui.add_space(if next_speaker == Some(2) { 4. } else { 10. });
                             last_speaker = Some(2);
                         }
                         ChatItem::Thought { text, expanded } => {
@@ -1677,7 +2409,7 @@ impl App {
                             }
                         }
                         ChatItem::Notice(body) => {
-                            if body.trim().is_empty() {
+                            if body.trim().is_empty() || (!show_activity && is_internal_bot_notice(body)) {
                                 continue;
                             }
                             ui.add_space(3.);
@@ -1765,9 +2497,12 @@ impl App {
                             13.5 + pulse * 2.2,
                             Stroke::new(1.4, accent.gamma_multiply(0.22 + 0.25 * (1. - pulse))),
                         );
-                        paint_avatar(
+                        paint_bot_avatar(
                             ui,
-                            avatar_state.as_ref(),
+                            avatars,
+                            custom_avatars,
+                            &active_id_owned,
+                            &avatar_url,
                             av_c,
                             12.,
                             &bot_name,
@@ -1791,54 +2526,82 @@ impl App {
         } else {
             area.center().x
         };
-        let radius = if large_avatar { 30. } else { 19. };
-        let av_center = pos2(header_cx, area.top() + radius + 9.);
-        paint_avatar(
+        let radius = if large_avatar { 27. } else { 19. };
+        let av_center = pos2(header_cx, area.top() + radius + 8.);
+        paint_bot_avatar(
             ui,
-            avatar_state.as_ref(),
+            &self.bots_page.avatars,
+            &self.bots_page.custom_avatars,
+            &active_id_owned,
+            &avatar_url,
             av_center,
             radius,
             &bot_name,
             accent,
         );
         let font = if large_avatar {
-            FontId::proportional(14.)
+            semi(13.5)
         } else {
             semi(11.5)
         };
-        let name_w = (text_width(ui, &bot_name, font.clone()) + 28.).clamp(40., 180.);
-        let height = if large_avatar { 32. } else { 20. };
+        let needs_label = format!("{needs_count} needs you");
+        let sub_font = FontId::proportional(11.);
+        let sub_w = if needs_count > 0 {
+            text_width(ui, &needs_label, sub_font.clone())
+        } else {
+            0.
+        };
+        let name_w = (text_width(ui, &bot_name, font.clone()).max(sub_w) + 28.).clamp(52., 190.);
+        let height = if needs_count > 0 {
+            if large_avatar { 44. } else { 36. }
+        } else if large_avatar {
+            30.
+        } else {
+            20.
+        };
+        let pill_r = if needs_count > 0 { 12. } else { height * 0.5 };
         let name_pill = Rect::from_center_size(
             pos2(header_cx, av_center.y + radius + height * 0.5 + 6.),
             vec2(name_w, height),
         );
         ui.painter()
-            .rect_filled(name_pill, height * 0.5, theme::desktop_card());
+            .rect_filled(name_pill, pill_r, theme::desktop_card());
         ui.painter().rect_stroke(
             name_pill,
-            height * 0.5,
+            pill_r,
             Stroke::new(1., theme::border_subtle()),
             StrokeKind::Inside,
         );
-        paint_label(
-            ui,
-            name_pill.center(),
-            &bot_name,
-            font,
-            theme::fg(),
-            name_w - 12.,
-            Align2::CENTER_CENTER,
-        );
-        if use_cache && self.chatting {
-            ui.painter().text(
-                pos2(header_cx, name_pill.bottom() + 9.),
+        if needs_count > 0 {
+            paint_label(
+                ui,
+                pos2(header_cx, name_pill.top() + height * 0.34),
+                &bot_name,
+                font,
+                theme::fg(),
+                name_w - 14.,
                 Align2::CENTER_CENTER,
-                "Syncing latest...",
-                FontId::proportional(10.5),
-                theme::sub(),
+            );
+            paint_label(
+                ui,
+                pos2(header_cx, name_pill.top() + height * 0.72),
+                &needs_label,
+                sub_font,
+                theme::amber(),
+                name_w - 14.,
+                Align2::CENTER_CENTER,
+            );
+        } else {
+            paint_label(
+                ui,
+                name_pill.center(),
+                &bot_name,
+                font,
+                theme::fg(),
+                name_w - 12.,
+                Align2::CENTER_CENTER,
             );
         }
-
         let folder_name = self.folder.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| self.folder.display().to_string());
         let lh_label = "Local Hands";
         let lh_w = if compact_header {
@@ -1874,8 +2637,12 @@ impl App {
             self.bots_page.local_hands_open = !self.bots_page.local_hands_open;
         }
         if self.bots_page.local_hands_open {
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.bots_page.local_hands_open = false;
+            }
             let pop = Rect::from_min_size(pos2(lh.left(), lh.bottom() + 6.), vec2(330., 108.));
-            Area::new(Id::unique("local_hands_pop")).order(Order::Foreground).fixed_pos(pop.min).show(ui.ctx(), |ui| {
+            let area_resp = Area::new(Id::unique("local_hands_pop")).order(Order::Foreground).fixed_pos(pop.min).show(ui.ctx(), |ui| {
+                motion::popup_enter(ui, Id::unique("local_hands_anim"), 0.96, 6.);
                 Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border())).corner_radius(10).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                     ui.set_width(pop.width() - 24.);
                     ui.label(RichText::new("Local Hands").font(semi(13.)).color(theme::fg()));
@@ -1885,15 +2652,26 @@ impl App {
                         && let Some(path) = rfd::FileDialog::new().pick_folder()
                     {
                         self.set_folder(path);
+                        self.bots_page.local_hands_open = false;
                     }
                 });
             });
+            if ui.input(|i| i.pointer.primary_clicked())
+                && !lhr.hovered()
+                && !area_resp.response.contains_pointer()
+            {
+                self.bots_page.local_hands_open = false;
+            }
         }
 
-        if desktop {
-            let toolbar = rect(top.right_top() + vec2(-138., 2.), 130., 36.);
-            ui.painter().rect_filled(toolbar, 10, theme::desktop_card());
-        }
+        let toolbar = rect(top.right_top() + vec2(-138., 2.), 130., 36.);
+        ui.painter().rect_filled(toolbar, 10, theme::desktop_card());
+        ui.painter().rect_stroke(
+            toolbar,
+            10,
+            Stroke::new(1., theme::border_subtle()),
+            StrokeKind::Inside,
+        );
         let mut x = top.right() - 24.;
         let side_r = Rect::from_center_size(pos2(x, top.center().y), vec2(28., 28.));
         if icon_button(ui, side_r, Icon::PanelLeft, "Toggle bots sidebar", "bot_toggle_sidebar").clicked() {
@@ -1909,15 +2687,19 @@ impl App {
         x -= 32.;
         let members_r = Rect::from_center_size(pos2(x, top.center().y), vec2(28., 28.));
         let members_tip = self.active_cloud_bot().map(|b| format!("{} members", b.member_user_ids.len())).unwrap_or_else(|| "Members".to_string());
-        let members = icon_button(ui, members_r, Icon::Users, &members_tip, "bot_members");
+        let members = icon_button(ui, members_r, Icon::User, &members_tip, "bot_members");
         motion::menu(&members, 220., |ui| {
             if let Some(bot) = self.active_cloud_bot() {
                 ui.label(&members_tip);
-                ScrollArea::vertical().max_height(210.).show(ui, |ui| {
-                    for id in &bot.member_user_ids {
-                        ui.label(id);
-                    }
-                });
+                if bot.member_user_ids.is_empty() {
+                    ui.label(RichText::new("No members listed").size(11.5).color(theme::sub()));
+                } else {
+                    ScrollArea::vertical().max_height(210.).show(ui, |ui| {
+                        for id in &bot.member_user_ids {
+                            ui.label(id);
+                        }
+                    });
+                }
             } else {
                 ui.label("Local bot on this device");
             }
@@ -1964,6 +2746,7 @@ impl App {
             let comp_top = transcript_bottom;
             let pr = rect(pos2(area.center().x - col_w * 0.5 + 12., comp_top - 68.), col_w - 24., 58.);
             let mut permission_ui = child(ui, pr, "bot_permission_card");
+            permission_ui.multiply_opacity(motion::appear(ui.ctx(), Id::unique("bot_perm_anim"), motion::OPEN));
             Frame::new().fill(theme::surface_alt()).stroke(Stroke::new(1., theme::amber().gamma_multiply(0.45))).corner_radius(12).inner_margin(Margin::symmetric(12, 8)).show(&mut permission_ui, |ui| {
                 ui.set_width(pr.width() - 24.);
                 let req = self.chat.permissions.first().cloned().unwrap_or_default();
@@ -1991,6 +2774,7 @@ impl App {
         if self.call.is_some() || self.want_call {
             let cr = rect(pos2(area.center().x - composer_w * 0.5, y), composer_w, 34.);
             let mut call_ui = child(ui, cr, "bot_voice_banner");
+            call_ui.multiply_opacity(motion::appear(ui.ctx(), Id::unique("bot_call_anim"), motion::OPEN));
             Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border())).corner_radius(12).inner_margin(Margin::symmetric(10, 4)).show(&mut call_ui, |ui| {
                 ui.set_width(cr.width() - 20.);
                 ui.horizontal(|ui| {
@@ -2026,7 +2810,7 @@ impl App {
             StrokeKind::Inside,
         );
         let padding = layout.inset + 4.;
-        let mut text_top = comp.top() + padding + if desktop { 1. } else { 0. };
+        let mut text_top = comp.top() + padding + 1.;
         if !self.attachments.is_empty() {
             let row = rect(
                 pos2(comp.left() + padding, text_top),
@@ -2041,38 +2825,28 @@ impl App {
             pos2(comp.left() + padding, text_top),
             pos2(comp.right() - padding, layout.toolbar_top(comp)),
         );
-        let mut input_ui = child(ui, input_rect, "bot_prompt_input");
+        let input_ui = child(ui, input_rect, "bot_prompt_input");
         let prompt_id = Id::unique(("bot_prompt_text", self.chat.tab_id));
         let focused = input_ui.ctx().memory(|m| m.has_focus(prompt_id));
-        let enter_send = focused && input_ui.input_mut(|i| {
-            i.consume_key(Modifiers::COMMAND, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Enter)
-        });
-        let hint = if desktop {
-            let shift = self.prefs.desktop.shifted_shortcuts.contains(Key::N.name());
-            let shortcut = match (cfg!(target_os = "macos"), shift) {
-                (true, false) => "⌘ N",
-                (true, true) => "⇧ ⌘ N",
-                (false, false) => "Ctrl+N",
-                (false, true) => "Ctrl+Shift+N",
-            };
-            format!("Tip: Start a new session ({shortcut})")
-        } else {
-            format!("Ask {bot_name} to build features, fix bugs, or work on your code")
+        let focused = focused || self.native.focused(self.chat.tab_id);
+        let enter_send = focused
+            && !self.chat.waiting
+            && !Popup::is_any_open(ui.ctx())
+            && input_ui.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND, Key::Enter)
+                    || i.consume_key(Modifiers::NONE, Key::Enter)
+            });
+        let hint = format!(
+            "Tip: Search sessions and commands ( {} K )",
+            platform::SHORTCUT.trim_end_matches('+')
+        );
+        let enter_send = {
+            let enter = self.native_prompt(ui, input_rect, &hint, !self.chat.waiting, true);
+            enter_send || (enter && !self.chat.waiting && !Popup::is_any_open(ui.ctx()))
         };
-        ScrollArea::vertical().show(&mut input_ui, |ui| {
-            ui.add(
-                TextEdit::multiline(&mut self.draft)
-                    .id(prompt_id)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2)
-                    .frame(Frame::NONE)
-                    .font(FontId::proportional(14.))
-                    .text_color(theme::fg())
-                    .hint_text(RichText::new(hint).color(theme::sub())),
-            );
-        });
+        composer_focus(ui, comp, layout.radius, prompt_id, focused);
         let controls_y = layout.toolbar_top(comp) + 14.;
-        let attach_x = comp.left() + if desktop { 27. } else { 24. };
+        let attach_x = comp.left() + 27.;
         let attach_r = Rect::from_center_size(pos2(attach_x, controls_y), vec2(26., 26.));
         let attach = hit(ui, attach_r, "bot_attach").on_hover_text("Add files");
         art::icon_resp(ui, attach_r.center(), Icon::Plus, 14., theme::fg2(), &attach);
@@ -2111,7 +2885,7 @@ impl App {
             theme::red().gamma_multiply(0.88)
         } else if can_send {
             theme::fg()
-        } else if desktop && !theme::is_light() {
+        } else if !theme::is_light() {
             Color32::from_gray(146)
         } else {
             theme::tint(34)
@@ -2129,7 +2903,9 @@ impl App {
         } else {
             art::arrow_up(ui.painter(), send_r.center(), send_ink);
         }
-        if send_resp.clicked() {
+        let send_clicked = send_resp.clicked();
+        let send_clicked = self.native.send_button(ui, &send_resp, self.chat.tab_id, sending, can_send || sending) || send_clicked;
+        if send_clicked {
             if sending {
                 self.stop();
             } else if can_send {
@@ -2179,8 +2955,10 @@ impl App {
             .and_then(|d| d.modes.clone())
             .unwrap_or_default();
         let current_mode = &modes.default_devin_mode;
-        let mode_label = cloud::format_devin_mode(current_mode);
-        let mode_font = FontId::proportional(if desktop { 13. } else { 12. });
+        let orch_mode = modes.orchestrator_devin_mode.as_deref().unwrap_or("normal");
+        let mode_label = bot_mode_summary(&modes);
+        let session_model_label = cloud::format_devin_mode(current_mode);
+        let mode_font = FontId::proportional(13.);
         let mw = (text_width(ui, &mode_label, mode_font.clone()) + 18.)
             .min((x - slash_r.right() - 6.).max(0.));
         let mode_r = Rect::from_center_size(pos2(x - mw * 0.5, controls_y), vec2(mw, 26.));
@@ -2188,28 +2966,145 @@ impl App {
         if mode_resp.hovered() {
             ui.painter().rect_filled(mode_r, 8, theme::tint(14));
         }
-        centered_label(
-            ui,
-            pos2(mode_r.left() + 8., mode_r.center().y),
-            &mode_label,
-            mode_font,
-            theme::fg2(),
-            mw - 14.,
-        );
+        if mw > 16. {
+            centered_label(
+                ui,
+                pos2(mode_r.left() + 8., mode_r.center().y),
+                &mode_label,
+                mode_font,
+                theme::fg2(),
+                mw - 14.,
+            );
+        }
         let mut next_mode: Option<String> = None;
-        motion::menu(&mode_resp, 180., |ui| {
-            for mode in ["normal", "fast", "max", "lite", "gpt-6-3-astra"] {
-                if modes.unavailable_modes.iter().any(|value| value == mode) {
-                    continue;
+        let mut next_orch: Option<String> = None;
+        let mut open_harness = false;
+        let preview_open_id = Id::unique("bot_orch_previews_open");
+        let sessions_open_id = Id::unique("bot_orch_sessions_open");
+        Popup::menu(&mode_resp)
+            .width(238.)
+            .align(RectAlign::BOTTOM_END)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                motion::popup_enter(ui, ui.scope_id().with("bot_mode_anim"), 0.95, 6.);
+                ui.set_min_width(220.);
+                let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+                ui.painter().text(pos2(hr.left() + 8., hr.center().y), Align2::LEFT_CENTER, "Orchestrator", semi(12.), theme::sub());
+                art::chevron(ui.painter(), pos2(hr.right() - 12., hr.center().y), vec2(0., 1.), theme::sub());
+                ui.add_space(2.);
+                let dim = theme::tint(60);
+                for (id, label, icon_kind) in [
+                    ("fusion", "Fusion", 0u8),
+                    ("ultra", "Ultra", 1u8),
+                    ("normal", "Normal", 2u8),
+                ] {
+                    if modes.unavailable_modes.iter().any(|v| v == id) {
+                        continue;
+                    }
+                    let selected = orch_mode.eq_ignore_ascii_case(id);
+                    let resp = orchestrator_row(ui, label, selected, false, |p, c, color| match icon_kind {
+                        0 => snapicon::paint(p, c, Icon::Link, 12., color, 0.),
+                        1 => paint_signal_bars(p, c, 3, color, dim),
+                        _ => paint_signal_bars(p, c, 2, color, dim),
+                    });
+                    if resp.clicked() {
+                        next_orch = Some(id.to_string());
+                        ui.close();
+                    }
                 }
-                let label = cloud::format_devin_mode(mode);
-                let selected = current_mode == mode || (current_mode.is_empty() && mode == "normal");
-                let text = if selected { format!("✓ {}", label) } else { label };
-                if ui.button(text).clicked() {
-                    next_mode = Some(mode.to_string());
+                let mut previews_open = ui.data(|d| d.get_temp::<bool>(preview_open_id).unwrap_or(false));
+                let prev_resp = orchestrator_row(ui, "Previews", false, !previews_open, |p, c, color| {
+                    snapicon::paint(p, c, Icon::More, 12.5, color, 0.);
+                });
+                let prev_clicked = prev_resp.clicked();
+                if prev_clicked {
+                    previews_open = !previews_open;
+                    ui.data_mut(|d| d.insert_temp(preview_open_id, previews_open));
                 }
-            }
-        });
+                let prev_t = motion::reveal(ui.ctx(), preview_open_id.with("anim"), previews_open);
+                if prev_t > 0.01 {
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(prev_t);
+                    for mode in ["fast", "max", "lite"] {
+                        if modes.unavailable_modes.iter().any(|v| v == mode) {
+                            continue;
+                        }
+                        let selected = orch_mode.eq_ignore_ascii_case(mode);
+                        let label = format!("    {}", cloud::format_devin_mode(mode));
+                        let row_resp = ui.selectable_label(selected, label);
+                        if row_resp.clicked() {
+                            next_orch = Some(mode.to_string());
+                            ui.close();
+                        }
+                    }
+                    });
+                }
+                ui.add_space(4.);
+                ui.separator();
+                ui.add_space(4.);
+                let connect_resp = ui
+                    .add(
+                        Label::new(
+                            RichText::new("Connect your own model to use your API plan.")
+                                .size(11.5)
+                                .color(theme::sub()),
+                        )
+                        .wrap()
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if connect_resp.clicked() {
+                    open_harness = true;
+                    ui.close();
+                }
+                ui.add_space(4.);
+                ui.separator();
+                ui.add_space(2.);
+                let mut sessions_open = ui.data(|d| d.get_temp::<bool>(sessions_open_id).unwrap_or(false));
+                let (sr, sresp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+                ui.painter().rect_filled(sr, 7, motion::hover_fill(ui.ctx(), &sresp, 14));
+                ui.painter().text(pos2(sr.left() + 8., sr.center().y), Align2::LEFT_CENTER, "Sessions", FontId::proportional(12.), theme::sub());
+                let right_text = format!("{session_model_label} ");
+                let rt_rect = ui.painter().text(pos2(sr.right() - 18., sr.center().y), Align2::RIGHT_CENTER, &right_text, semi(12.), theme::fg());
+                let _ = rt_rect;
+                let sdir = chat::chevron_dir(ui, &sresp, sessions_open);
+                art::chevron(ui.painter(), pos2(sr.right() - 10., sr.center().y), sdir, theme::sub());
+                let sclicked = sresp.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                if sclicked {
+                    sessions_open = !sessions_open;
+                    ui.data_mut(|d| d.insert_temp(sessions_open_id, sessions_open));
+                }
+                let sess_t = motion::reveal(ui.ctx(), sessions_open_id.with("anim"), sessions_open);
+                if sess_t > 0.01 {
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(sess_t);
+                    for mode in ["gpt-6-3-astra", "normal", "fast", "max", "lite"] {
+                        if modes.unavailable_modes.iter().any(|value| value == mode) {
+                            continue;
+                        }
+                        let label = cloud::format_devin_mode(mode);
+                        let selected = current_mode == mode || (current_mode.is_empty() && mode == "normal");
+                        let text = if selected { format!("✓ {label}") } else { format!("   {label}") };
+                        if ui.selectable_label(selected, text).clicked() {
+                            next_mode = Some(mode.to_string());
+                            ui.close();
+                        }
+                    }
+                    });
+                }
+            });
+        if open_harness {
+            self.open_settings(account::SettingsTab::Harness);
+        }
+        if let Some(orch) = next_orch
+            && let Some(bot) = self.active_cloud_bot()
+        {
+            let id = bot.id.clone();
+            let org = bot.org_id.clone();
+            self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
+                cloud::set_bot_orchestrator_mode(&id, &org, Some(&orch)).map(|_| "Orchestrator mode updated".into())
+            });
+        }
         if let Some(mode) = next_mode
             && let Some(bot) = self.active_cloud_bot()
         {
@@ -2242,18 +3137,23 @@ impl App {
             if let Some(bot) = self.active_cloud_bot() {
                 let detail = self.bots_page.details.get(&bot.id).cloned();
                 ui.label(RichText::new("Name").size(11.5).color(theme::sub()));
-                if self.bots_page.settings_name_buf.is_empty() {
+                if self.bots_page.settings_name_synced_for != bot.id {
                     self.bots_page.settings_name_buf = bot.name.clone();
+                    self.bots_page.settings_name_synced_for = bot.id.clone();
                 }
                 ui.add(TextEdit::singleline(&mut self.bots_page.settings_name_buf).desired_width(f32::INFINITY));
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Save name").clicked() {
-                        let id = bot.id.clone();
-                        let org = bot.org_id.clone();
-                        let name = self.bots_page.settings_name_buf.clone();
-                        self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, true, move || {
-                            cloud::patch_bot(&id, &org, serde_json::json!({ "name": name })).map(|_| "Bot name saved".into())
-                        });
+                        let name = self.bots_page.settings_name_buf.trim().to_string();
+                        if name.is_empty() {
+                            self.notice = "Bot name cannot be empty.".into();
+                        } else {
+                            let id = bot.id.clone();
+                            let org = bot.org_id.clone();
+                            self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, true, move || {
+                                cloud::patch_bot(&id, &org, serde_json::json!({ "name": name })).map(|_| "Bot name saved".into())
+                            });
+                        }
                     }
                     let archive_label = if bot.archived { "Unarchive" } else { "Archive" };
                     if ui.button(archive_label).clicked() {
@@ -2314,22 +3214,34 @@ impl App {
                         }
                         ui.label(RichText::new(format!("{} → {}", budget.window_start, budget.window_end)).size(10.5).color(theme::sub()));
                     }
-                    if self.bots_page.settings_budget_buf.is_empty()
+                    if self.bots_page.settings_budget_synced_for != bot.id
                         && let Some(limit) = detail.budget.as_ref().and_then(|b| b.acu_limit)
                     {
                         self.bots_page.settings_budget_buf = format!("{limit:.2}");
+                        self.bots_page.settings_budget_synced_for = bot.id.clone();
                     }
                     ui.horizontal(|ui| {
                         ui.add(TextEdit::singleline(&mut self.bots_page.settings_budget_buf).desired_width(86.).hint_text("ACU limit"));
                         if ui.button("Save").clicked() {
-                            let parsed = self.bots_page.settings_budget_buf.trim().parse::<f64>().ok();
-                            let id = bot.id.clone();
-                            let org = bot.org_id.clone();
-                            self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
-                                cloud::set_bot_budget_limit(&id, &org, parsed).map(|_| "Budget limit updated".into())
-                            });
+                            let raw = self.bots_page.settings_budget_buf.trim();
+                            let parsed = if raw.is_empty() {
+                                Ok(None)
+                            } else {
+                                raw.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.).map(Some).ok_or(())
+                            };
+                            match parsed {
+                                Ok(limit) => {
+                                    let id = bot.id.clone();
+                                    let org = bot.org_id.clone();
+                                    self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
+                                        cloud::set_bot_budget_limit(&id, &org, limit).map(|_| "Budget limit updated".into())
+                                    });
+                                }
+                                Err(()) => self.notice = "Enter a valid non-negative ACU limit.".into(),
+                            }
                         }
                         if ui.button("Clear").clicked() {
+                            self.bots_page.settings_budget_buf.clear();
                             let id = bot.id.clone();
                             let org = bot.org_id.clone();
                             self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
@@ -2401,8 +3313,9 @@ impl App {
             } else if let Some(local) = self.active_local_bot() {
                 ui.label(RichText::new("Local bot").font(semi(12.5)).color(theme::fg()));
                 ui.label(RichText::new("Name").size(11.5).color(theme::sub()));
-                if self.bots_page.settings_name_buf.is_empty() {
+                if self.bots_page.settings_name_synced_for != local.id {
                     self.bots_page.settings_name_buf = local.name.clone();
+                    self.bots_page.settings_name_synced_for = local.id.clone();
                 }
                 ui.add(TextEdit::singleline(&mut self.bots_page.settings_name_buf).desired_width(f32::INFINITY));
                 ui.add_space(8.);
@@ -2466,78 +3379,463 @@ impl App {
 
 impl App {
     fn bot_modals(&mut self, ui: &mut Ui, _area: Rect) {
+        if self.bots_page.templates_modal {
+            self.bots_page.templates_modal = false;
+            self.open_create_bot_wizard();
+        }
         if self.bots_page.create_modal {
             self.create_bot_modal(ui);
-        }
-        if self.bots_page.templates_modal {
-            self.templates_modal(ui);
         }
     }
 
     fn create_bot_modal(&mut self, ui: &mut Ui) {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             self.bots_page.create_modal = false;
+            self.bots_page.create_error.clear();
+            self.bots_page.creating_cloud = false;
             return;
         }
+        if self.bots_page.templates.is_empty()
+            && !self.bots_page.loading_templates
+            && let Some(org_id) = self.active_cloud_org()
+        {
+            self.bots_page.request_templates(&self.ctx.clone(), org_id);
+        }
+        let screen = ui.ctx().content_rect();
+        let total_w = (screen.width() - 48.).clamp(540., 760.);
+        let total_h = (screen.height() - 64.).clamp(410., 496.);
+        let left_w = (total_w * 0.44).clamp(220., 336.);
         let mut close = false;
         let mut create = false;
-        Modal::new(Id::unique("create_bot_modal")).show(ui.ctx(), |ui| {
-            ui.set_width(460.);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Create bot").font(semi(16.)).color(theme::fg()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("×").clicked() { close = true; }
-                });
-            });
-            ui.label(RichText::new("Give Devin a persistent teammate with its own inbox, memory, and sessions.").size(12.).color(theme::sub()));
-            ui.add_space(12.);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.bots_page.create_local, false, "Cloud bot");
-                ui.selectable_value(&mut self.bots_page.create_local, true, "Local bot");
-            });
-            ui.add_space(10.);
-            ui.label(RichText::new("Name").size(11.5).color(theme::sub()));
-            ui.add(TextEdit::singleline(&mut self.bots_page.create_name).desired_width(f32::INFINITY).hint_text("Vera, Ada, Release engineer..."));
-            ui.add_space(8.);
-            if !self.bots_page.create_local {
-                if let Some(template_id) = self.bots_page.create_template_id.clone() {
-                    let name = self.bots_page.templates.iter().find(|t| t.template_id == template_id).map(|t| t.name.clone()).unwrap_or_else(|| template_id.clone());
-                    Frame::new().fill(theme::primary().gamma_multiply(0.14)).corner_radius(9).inner_margin(Margin::symmetric(9, 6)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("Template: {name}")).size(12.).color(theme::primary()));
-                            if ui.small_button("×").clicked() {
-                                self.bots_page.create_template_id = None;
-                            }
+        let mut retry_templates = false;
+        let modal_frame = Frame::new()
+            .fill(if theme::is_light() { theme::bg() } else { Color32::from_rgb(0x1f, 0x1f, 0x21) })
+            .stroke(Stroke::new(1., theme::border()))
+            .corner_radius(18)
+            .inner_margin(Margin::same(10));
+        let modal_resp = Modal::new(Id::unique("create_bot_modal"))
+            .frame(modal_frame)
+            .backdrop_color(Color32::from_black_alpha(150))
+            .show(ui.ctx(), |ui| {
+                motion::modal(ui, Id::unique("create_bot_modal_anim"));
+                let (full_r, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+                let left_r = rect(full_r.min, left_w, total_h);
+                let right_r = Rect::from_min_max(pos2(left_r.right() + 20., full_r.top()), full_r.max);
+
+                let card_fill = if theme::is_light() {
+                    theme::surface()
+                } else {
+                    Color32::from_rgb(0x28, 0x28, 0x2b)
+                };
+                ui.painter().rect_filled(left_r, 13, card_fill);
+                ui.painter().rect_stroke(left_r, 13, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+                for corner in [
+                    pos2(left_r.left() + 18., left_r.top() + 18.),
+                    pos2(left_r.right() - 18., left_r.top() + 18.),
+                    pos2(left_r.left() + 18., left_r.bottom() - 18.),
+                    pos2(left_r.right() - 18., left_r.bottom() - 18.),
+                ] {
+                    ui.painter().circle_filled(corner, 6., theme::tint(14));
+                }
+
+                let step = self.bots_page.create_step;
+                let step_t = motion::appear(ui.ctx(), Id::unique(("create_bot_step_anim", step)), 0.2);
+                let active_color = BOT_COLORS[self.bots_page.create_color % BOT_COLORS.len()];
+                let selected_tpl = self
+                    .bots_page
+                    .create_template_id
+                    .as_deref()
+                    .and_then(|id| self.bots_page.templates.iter().find(|t| t.template_id == id))
+                    .cloned();
+
+                let mut left_ui = child(ui, left_r.shrink(22.), "create_bot_left");
+                left_ui.multiply_opacity(step_t);
+                if step == 0 {
+                    if let Some(tpl) = &selected_tpl {
+                        let cx = left_r.center().x;
+                        let icon_c = pos2(cx, left_r.center().y - 54.);
+                        paint_template_icon(left_ui.painter(), icon_c, 74., &tpl.icon);
+                        let mut text_ui = child(&mut left_ui, rect(pos2(left_r.left() + 26., icon_c.y + 52.), left_w - 52., 130.), "tpl_preview_copy");
+                        text_ui.vertical_centered(|ui| {
+                            ui.label(RichText::new(&tpl.name).font(semi(18.)).color(theme::fg()));
+                            ui.add_space(6.);
+                            ui.add(Label::new(RichText::new(&tpl.description).size(12.5).color(theme::sub())).wrap());
                         });
+                    } else {
+                        let cx = left_r.center().x;
+                        let cy = left_r.center().y - 34.;
+                        paint_custom_bot_cluster(left_ui.painter(), pos2(cx, cy), (left_w / 320.).clamp(0.76, 1.0));
+                        let mut text_ui = child(&mut left_ui, rect(pos2(left_r.left() + 28., cy + 78.), left_w - 56., 90.), "custom_preview_copy");
+                        text_ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("Your custom Bot").font(semi(18.)).color(theme::fg()));
+                            ui.add_space(6.);
+                            ui.add(Label::new(RichText::new("Create your own Bot and tell it the outcome you want").size(12.5).color(theme::sub())).wrap());
+                        });
+                    }
+                } else {
+                    let preview_key = Id::unique((
+                        "bot_preview_pop",
+                        self.bots_page.create_avatar_tab,
+                        self.bots_page.create_cog,
+                        self.bots_page.create_icon,
+                        self.bots_page.create_color,
+                    ));
+                    let pop = motion::appear(ui.ctx(), preview_key, 0.16);
+                    let av_c = pos2(left_r.center().x, left_r.center().y - 44.);
+                    let av_sz = 114. * (0.9 + 0.1 * pop);
+                    match self.bots_page.create_avatar_tab {
+                        1 => {
+                            left_ui.painter().circle_filled(av_c, av_sz * 0.45, active_color.gamma_multiply(0.22));
+                            left_ui.painter().circle_stroke(av_c, av_sz * 0.45, Stroke::new(1.5, active_color.gamma_multiply(0.7)));
+                            snapicon::paint(left_ui.painter(), av_c, BOT_ICON_CHOICES[self.bots_page.create_icon % BOT_ICON_CHOICES.len()], av_sz * 0.48, active_color, 0.);
+                        }
+                        2 if self.bots_page.create_upload_tex.is_some() => {
+                            if let Some(tex) = &self.bots_page.create_upload_tex {
+                                let img_r = Rect::from_center_size(av_c, Vec2::splat(av_sz * 0.92));
+                                left_ui.painter().image(tex.id(), img_r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+                            }
+                        }
+                        _ => paint_cog_avatar(left_ui.painter(), av_c, av_sz, self.bots_page.create_cog, active_color),
+                    }
+                    let name_r = rect(pos2(left_r.left() + 34., av_c.y + 68.), left_w - 68., 34.);
+                    left_ui.painter().rect_filled(name_r, 8, theme::tint(18));
+                    let mut name_ui = child(&mut left_ui, name_r.shrink2(vec2(10., 4.)), "create_bot_name_wrap");
+                    name_ui.add(
+                        TextEdit::singleline(&mut self.bots_page.create_name)
+                            .align(Align2::CENTER_CENTER)
+                            .desired_width(f32::INFINITY)
+                            .frame(Frame::NONE)
+                            .font(semi(16.5))
+                            .text_color(theme::fg())
+                            .hint_text("Bot name"),
+                    );
+                    left_ui.painter().text(
+                        pos2(left_r.center().x, name_r.bottom() + 18.),
+                        Align2::CENTER_CENTER,
+                        cog_caption(self.bots_page.create_cog, self.bots_page.create_avatar_tab),
+                        FontId::proportional(12.5),
+                        theme::sub(),
+                    );
+                    let mode_r = rect(pos2(left_r.center().x - 68., left_r.bottom() - 42.), 136., 24.);
+                    let mut mode_ui = child(&mut left_ui, mode_r, "create_bot_target");
+                    mode_ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        ui.selectable_value(&mut self.bots_page.create_local, false, RichText::new("Cloud").size(11.5));
+                        ui.selectable_value(&mut self.bots_page.create_local, true, RichText::new("Local").size(11.5));
                     });
                 }
-                if ui.button("Browse templates").clicked() {
-                    self.bots_page.templates_modal = true;
-                    if let Some(org_id) = self.active_cloud_org() {
-                        self.bots_page.request_templates(&self.ctx.clone(), org_id);
-                    }
+
+                let mut right_ui = child(ui, right_r, "create_bot_right");
+                right_ui.multiply_opacity(step_t);
+                let close_r = Rect::from_center_size(pos2(right_r.right() - 14., right_r.top() + 14.), vec2(26., 26.));
+                if icon_button(&mut right_ui, close_r, Icon::Close, "Close", "create_bot_close").clicked() {
+                    close = true;
                 }
-            }
-            ui.label(RichText::new("Instructions").size(11.5).color(theme::sub()));
-            ui.add(TextEdit::multiline(&mut self.bots_page.create_instructions).desired_width(f32::INFINITY).desired_rows(5).hint_text("What should this bot own?"));
-            ui.add_space(12.);
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() { close = true; }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let enabled = !self.bots_page.create_name.trim().is_empty();
-                    if ui.add_enabled(enabled, Button::new(RichText::new("Create bot").color(theme::on_primary())).fill(theme::primary())).clicked() {
-                        create = true;
-                        close = true;
+                right_ui.add_space(28.);
+                let pill_btn = |ui: &mut Ui, label: &str, primary: bool, enabled: bool| -> Response {
+                    let font = semi(13.);
+                    let w = (text_width(ui, label, font.clone()) + 30.).max(72.);
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 34.), if enabled { Sense::click() } else { Sense::hover() });
+                    let hover = motion::hover(ui.ctx(), &resp);
+                    let fill = if primary {
+                        if enabled {
+                            Color32::from_rgb(0xf2, 0xf2, 0xf4).gamma_multiply(0.92 + 0.08 * hover)
+                        } else {
+                            theme::tint(24)
+                        }
+                    } else {
+                        theme::tint(14 + (hover * 14.) as u8)
+                    };
+                    let ink = if primary {
+                        if enabled { Color32::from_rgb(0x14, 0x14, 0x16) } else { theme::sub() }
+                    } else {
+                        theme::fg()
+                    };
+                    ui.painter().rect_filled(r, 17, fill);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, font, ink);
+                    if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
+                };
+
+                if step == 0 {
+                    right_ui.label(RichText::new("What's your goal?").font(semi(20.)).color(theme::fg()));
+                    right_ui.add_space(4.);
+                    right_ui.add(
+                        Label::new(
+                            RichText::new("Give a Bot an outcome to own. It plans the work, starts sessions and keeps going until it's done")
+                                .size(12.5)
+                                .color(theme::sub()),
+                        )
+                        .wrap(),
+                    );
+                    right_ui.add_space(14.);
+                    let list_h = (right_r.height() - 190.).max(180.);
+                    Frame::new()
+                        .fill(if theme::is_light() { theme::surface() } else { Color32::from_rgb(0x23, 0x23, 0x26) })
+                        .stroke(Stroke::new(1., theme::border_subtle()))
+                        .corner_radius(11)
+                        .inner_margin(Margin::same(0))
+                        .show(&mut right_ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let search_r = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover()).0;
+                            snapicon::paint(ui.painter(), pos2(search_r.left() + 18., search_r.center().y), Icon::Search, 14., theme::sub(), 0.);
+                            let mut su = child(ui, Rect::from_min_max(pos2(search_r.left() + 36., search_r.top() + 8.), pos2(search_r.right() - 12., search_r.bottom() - 8.)), "create_tpl_search");
+                            su.add(
+                                TextEdit::singleline(&mut self.bots_page.create_search)
+                                    .desired_width(f32::INFINITY)
+                                    .frame(Frame::NONE)
+                                    .font(FontId::proportional(13.))
+                                    .text_color(theme::fg())
+                                    .hint_text("Search templates"),
+                            );
+                            ui.painter().hline(search_r.x_range(), search_r.bottom(), Stroke::new(1., theme::border_subtle()));
+                            let query = self.bots_page.create_search.trim().to_ascii_lowercase();
+                            ScrollArea::vertical().id_salt("create_bot_tpl_scroll").max_height(list_h).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.;
+                                let show_scratch = query.is_empty()
+                                    || "start from scratch a blank bot".contains(&query);
+                                if show_scratch {
+                                    let selected = self.bots_page.create_template_id.is_none();
+                                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
+                                    selection_fill(ui, row, &resp, selected);
+                                    snapicon::paint(ui.painter(), pos2(row.left() + 20., row.center().y), Icon::Plus, 14., theme::fg2(), 0.);
+                                    let nr = ui.painter().text(pos2(row.left() + 38., row.center().y), Align2::LEFT_CENTER, "Start from scratch", semi(13.), theme::fg());
+                                    centered_label(ui, pos2(nr.right() + 8., row.center().y), "A blank Bot", FontId::proportional(12.5), theme::sub(), (row.right() - nr.right() - 18.).max(20.));
+                                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        self.bots_page.create_template_id = None;
+                                    }
+                                    if resp.double_clicked() {
+                                        self.bots_page.create_step = 1;
+                                    }
+                                }
+                                let filtered: Vec<cloud::BotTemplate> = self
+                                    .bots_page
+                                    .templates
+                                    .iter()
+                                    .filter(|t| {
+                                        query.is_empty()
+                                            || t.name.to_ascii_lowercase().contains(&query)
+                                            || t.description.to_ascii_lowercase().contains(&query)
+                                    })
+                                    .cloned()
+                                    .collect();
+                                if self.bots_page.loading_templates && filtered.is_empty() {
+                                    ui.add_space(12.);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(14.);
+                                        ui.add(Spinner::new().size(13.));
+                                        ui.label(RichText::new("Loading templates…").size(12.5).color(theme::sub()));
+                                    });
+                                    ui.add_space(12.);
+                                } else if filtered.is_empty() && !show_scratch {
+                                    ui.add_space(14.);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(14.);
+                                        ui.label(RichText::new("No matching templates").size(12.5).color(theme::sub()));
+                                        if self.bots_page.templates.is_empty() && ui.small_button("Retry").clicked() {
+                                            retry_templates = true;
+                                        }
+                                    });
+                                    ui.add_space(14.);
+                                }
+                                for tpl in filtered {
+                                    let selected = self.bots_page.create_template_id.as_deref() == Some(tpl.template_id.as_str());
+                                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
+                                    selection_fill(ui, row, &resp, selected);
+                                    paint_template_icon(ui.painter(), pos2(row.left() + 20., row.center().y), 20., &tpl.icon);
+                                    let nr = ui.painter().text(pos2(row.left() + 38., row.center().y), Align2::LEFT_CENTER, &tpl.name, semi(13.), theme::fg());
+                                    let tag = template_tagline(&tpl);
+                                    if !tag.is_empty() {
+                                        let avail = (row.right() - nr.right() - 18.).max(0.);
+                                        if avail > 30. {
+                                            centered_label(ui, pos2(nr.right() + 8., row.center().y), &tag, FontId::proportional(12.5), theme::sub(), avail);
+                                        }
+                                    }
+                                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        self.bots_page.create_template_id = Some(tpl.template_id.clone());
+                                    }
+                                    if resp.double_clicked() {
+                                        self.bots_page.create_template_id = Some(tpl.template_id);
+                                        self.bots_page.create_step = 1;
+                                    }
+                                }
+                            });
+                        });
+                    let foot = rect(pos2(right_r.left(), right_r.bottom() - 42.), right_r.width() - 6., 34.);
+                    let mut fu = child(&mut right_ui, foot, "create_step0_foot");
+                    fu.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if pill_btn(ui, "Continue", true, true).clicked() {
+                            if self.bots_page.create_name.trim().is_empty()
+                                && let Some(tpl) = &selected_tpl
+                            {
+                                self.bots_page.create_name = tpl.name.clone();
+                            }
+                            self.bots_page.create_error.clear();
+                            self.bots_page.create_step = 1;
+                        }
+                    });
+                } else {
+                    right_ui.label(RichText::new("Customize your Bot").font(semi(20.)).color(theme::fg()));
+                    right_ui.add_space(4.);
+                    right_ui.label(RichText::new("You can set this Bot's behavior after creating it").size(12.5).color(theme::sub()));
+                    right_ui.add_space(14.);
+                    Frame::new()
+                        .fill(if theme::is_light() { theme::surface() } else { Color32::from_rgb(0x23, 0x23, 0x26) })
+                        .stroke(Stroke::new(1., theme::border_subtle()))
+                        .corner_radius(12)
+                        .inner_margin(Margin::same(10))
+                        .show(&mut right_ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.;
+                                for (idx, tab_label) in [(0u8, "Cogs"), (1, "Icons"), (2, "Upload")] {
+                                    let active = self.bots_page.create_avatar_tab == idx;
+                                    let w = text_width(ui, tab_label, FontId::proportional(12.5)) + 18.;
+                                    let (tr, tresp) = ui.allocate_exact_size(vec2(w, 26.), Sense::click());
+                                    if active {
+                                        ui.painter().rect_filled(tr, 7, theme::tint(24));
+                                    } else {
+                                        ui.painter().rect_filled(tr, 7, motion::hover_fill(ui.ctx(), &tresp, 14));
+                                    }
+                                    ui.painter().text(tr.center(), Align2::CENTER_CENTER, tab_label, FontId::proportional(12.5), if active { theme::fg() } else { theme::sub() });
+                                    if tresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                        self.bots_page.create_avatar_tab = idx;
+                                    }
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let (rr, _) = ui.allocate_exact_size(vec2(26., 26.), Sense::hover());
+                                    if icon_button(ui, rr, Icon::Refresh, "Randomize", "bot_avatar_rand").clicked() {
+                                        let seed = (ui.input(|i| i.time) * 1000.) as usize;
+                                        self.bots_page.create_cog = (self.bots_page.create_cog + 7 + (seed % 5)) % 24;
+                                        self.bots_page.create_icon = (self.bots_page.create_icon + 5 + (seed % 7)) % 24;
+                                        self.bots_page.create_color = (self.bots_page.create_color + 3 + (seed % 4)) % BOT_COLORS.len();
+                                    }
+                                });
+                            });
+                            ui.add_space(10.);
+                            let grid_w = ui.available_width();
+                            match self.bots_page.create_avatar_tab {
+                                2 => {
+                                    let (drop_r, _) = ui.allocate_exact_size(vec2(grid_w, 206.), Sense::hover());
+                                    let mut du = child(ui, drop_r, "bot_avatar_upload");
+                                    du.vertical_centered(|ui| {
+                                        ui.add_space(46.);
+                                        if let Some(tex) = &self.bots_page.create_upload_tex {
+                                            ui.image((tex.id(), vec2(64., 64.)));
+                                            ui.add_space(8.);
+                                        } else {
+                                            ui.label(RichText::new("Upload a PNG or JPEG avatar").size(13.).color(theme::sub()));
+                                            ui.add_space(10.);
+                                        }
+                                        if ui.button("Choose image…").clicked()
+                                            && let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file()
+                                            && let Ok(bytes) = std::fs::read(&path)
+                                            && let Ok(img) = image::load_from_memory(&bytes)
+                                        {
+                                            let rgba = img.to_rgba8();
+                                            let (w, h) = rgba.dimensions();
+                                            let color = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                                            let tex = ui.ctx().load_texture("create_bot_upload", color, TextureOptions::LINEAR);
+                                            self.bots_page.create_upload_path = Some(path);
+                                            self.bots_page.create_upload_tex = Some(tex);
+                                        }
+                                    });
+                                }
+                                tab => {
+                                    let cols = 6;
+                                    let rows = 4;
+                                    let cell_w = (grid_w / cols as f32).floor();
+                                    let cell_h = 52.;
+                                    let (grid_r, _) = ui.allocate_exact_size(vec2(grid_w, rows as f32 * cell_h), Sense::hover());
+                                    for i in 0..24 {
+                                        let col = i % cols;
+                                        let row = i / cols;
+                                        let cell = rect(pos2(grid_r.left() + col as f32 * cell_w, grid_r.top() + row as f32 * cell_h), cell_w, cell_h).shrink(2.);
+                                        let selected = if tab == 1 { self.bots_page.create_icon == i } else { self.bots_page.create_cog == i };
+                                        let resp = ui.interact(cell, ui.scope_id().with(("bot_grid", tab, i)), Sense::click());
+                                        let hover = motion::hover(ui.ctx(), &resp);
+                                        if selected {
+                                            ui.painter().rect_filled(cell, 10, theme::tint(24));
+                                        } else if hover > 0.01 {
+                                            ui.painter().rect_filled(cell, 10, theme::tint((hover * 14.) as u8));
+                                        }
+                                        if tab == 1 {
+                                            snapicon::paint(ui.painter(), cell.center(), BOT_ICON_CHOICES[i], 22., if selected { active_color } else { theme::fg2() }, 0.);
+                                        } else {
+                                            paint_cog_avatar(ui.painter(), cell.center(), (cell.height() * 0.84) * (1. + hover * 0.06), i, active_color);
+                                        }
+                                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                            if tab == 1 {
+                                                self.bots_page.create_icon = i;
+                                            } else {
+                                                self.bots_page.create_cog = i;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    right_ui.add_space(12.);
+                    let (sw_r, _) = right_ui.allocate_exact_size(vec2(right_r.width() - 6., 28.), Sense::hover());
+                    let sw_step = sw_r.width() / BOT_COLORS.len() as f32;
+                    for (i, &c) in BOT_COLORS.iter().enumerate() {
+                        let sc = pos2(sw_r.left() + sw_step * (i as f32 + 0.5), sw_r.center().y);
+                        let hit_r = Rect::from_center_size(sc, Vec2::splat(26.));
+                        let resp = right_ui.interact(hit_r, right_ui.scope_id().with(("bot_swatch", i)), Sense::click());
+                        let hover = motion::hover(right_ui.ctx(), &resp);
+                        let selected = self.bots_page.create_color == i;
+                        right_ui.painter().circle_filled(sc, 9.5 + hover * 1.2, c);
+                        if selected {
+                            right_ui.painter().circle_stroke(sc, 12.2, Stroke::new(1.8, Color32::WHITE.gamma_multiply(0.9)));
+                        }
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            self.bots_page.create_color = i;
+                        }
                     }
-                });
+                    if self.bots_page.create_local {
+                        right_ui.add_space(8.);
+                        right_ui.add(
+                            TextEdit::singleline(&mut self.bots_page.create_instructions)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Local bot instructions"),
+                        );
+                    }
+                    if !self.bots_page.create_error.is_empty() {
+                        right_ui.add_space(4.);
+                        right_ui.label(RichText::new(&self.bots_page.create_error).size(11.5).color(theme::red()));
+                    }
+                    let foot = rect(pos2(right_r.left(), right_r.bottom() - 42.), right_r.width() - 6., 34.);
+                    let mut fu = child(&mut right_ui, foot, "create_step1_foot");
+                    fu.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let busy = self.bots_page.creating_cloud;
+                        let can_create = !busy && !self.bots_page.create_name.trim().is_empty();
+                        let label = if busy { "Creating…" } else { "Create" };
+                        if pill_btn(ui, label, true, can_create).clicked() {
+                            create = true;
+                        }
+                        ui.add_space(8.);
+                        if pill_btn(ui, "Back", false, !busy).clicked() {
+                            self.bots_page.create_error.clear();
+                            self.bots_page.create_step = 0;
+                        }
+                    });
+                }
             });
-        });
+        if modal_resp.should_close() && !self.bots_page.creating_cloud {
+            close = true;
+        }
+        if retry_templates
+            && let Some(org_id) = self.active_cloud_org()
+        {
+            self.bots_page.request_templates(&self.ctx.clone(), org_id);
+        }
         if create {
             let name = self.bots_page.create_name.trim().to_string();
             let instructions = self.bots_page.create_instructions.trim().to_string();
-            self.bots_page.create_name.clear();
-            self.bots_page.create_instructions.clear();
-            if self.bots_page.create_local {
+            if name.is_empty() {
+                self.bots_page.create_error = "Enter a bot name.".into();
+            } else if self.bots_page.create_local {
                 let bot = bots::LocalBot {
                     id: String::new(),
                     name,
@@ -2547,87 +3845,32 @@ impl App {
                     archived: false,
                     goals: Vec::new(),
                 };
+                let avatar_choice = match self.bots_page.create_avatar_tab {
+                    1 => (1u8, self.bots_page.create_icon, self.bots_page.create_color),
+                    _ => (0u8, self.bots_page.create_cog, self.bots_page.create_color),
+                };
                 self.save_bot_in_view(bot, true);
+                if let Some(saved) = self.prefs.bots.last() {
+                    self.bots_page.custom_avatars.insert(saved.id.clone(), avatar_choice);
+                }
+                self.bots_page.create_name.clear();
+                self.bots_page.create_instructions.clear();
+                self.bots_page.create_search.clear();
+                self.bots_page.create_template_id = None;
+                self.bots_page.create_step = 0;
+                self.bots_page.create_error.clear();
+                close = true;
             } else if let Some(org_id) = self.active_cloud_org() {
                 let template_id = self.bots_page.create_template_id.clone();
-                self.bots_page.create_template_id = None;
                 self.bots_page.create_cloud(&self.ctx.clone(), org_id, name, template_id);
             } else {
-                self.notice = "No cloud organization is available for bot creation.".into();
+                self.bots_page.create_error = "No cloud organization is available for bot creation.".into();
             }
         }
         if close {
             self.bots_page.create_modal = false;
-        }
-    }
-
-    fn templates_modal(&mut self, ui: &mut Ui) {
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.bots_page.templates_modal = false;
-            return;
-        }
-        if self.bots_page.templates.is_empty() && !self.bots_page.loading_templates
-            && let Some(org_id) = self.active_cloud_org()
-        {
-            self.bots_page.request_templates(&self.ctx.clone(), org_id);
-        }
-        let mut close = false;
-        let mut selected: Option<String> = None;
-        Modal::new(Id::unique("bot_templates_modal")).show(ui.ctx(), |ui| {
-            ui.set_width(620.);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Bot templates").font(semi(16.)).color(theme::fg()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("×").clicked() { close = true; }
-                });
-            });
-            ui.label(RichText::new("Start from a proven role, then customize instructions and memory.").size(12.).color(theme::sub()));
-            ui.add_space(10.);
-            if self.bots_page.loading_templates && self.bots_page.templates.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("Loading templates...").color(theme::sub()));
-                });
-            } else if self.bots_page.templates.is_empty() {
-                ui.label(RichText::new("No templates available.").color(theme::sub()));
-            } else {
-                ScrollArea::vertical().max_height(430.).show(ui, |ui| {
-                    for template in self.bots_page.templates.clone() {
-                        Frame::new().fill(theme::surface()).stroke(Stroke::new(1., theme::border_subtle())).corner_radius(10).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                paint_monogram(ui, ui.cursor().min + vec2(16., 16.), 16., &template.name, theme::primary());
-                                ui.add_space(38.);
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&template.name).font(semi(13.)).color(theme::fg()));
-                                        if !template.tier.is_empty() {
-                                            Frame::new().fill(theme::primary().gamma_multiply(0.14)).corner_radius(7).inner_margin(Margin::symmetric(7, 2)).show(ui, |ui| {
-                                                ui.label(RichText::new(&template.tier).size(10.).color(theme::primary()));
-                                            });
-                                        }
-                                    });
-                                    ui.label(RichText::new(&template.description).size(12.).color(theme::sub()));
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Use template").clicked() {
-                                        selected = Some(template.template_id.clone());
-                                        close = true;
-                                    }
-                                });
-                            });
-                        });
-                        ui.add_space(7.);
-                    }
-                });
-            }
-        });
-        if let Some(id) = selected {
-            self.bots_page.create_template_id = Some(id);
-            self.bots_page.create_modal = true;
-        }
-        if close {
-            self.bots_page.templates_modal = false;
+            self.bots_page.create_error.clear();
+            self.bots_page.creating_cloud = false;
         }
     }
 }
@@ -2733,7 +3976,85 @@ mod tests {
         assert!(is_internal_bot_tool("ACU usage reset"));
         assert!(is_internal_bot_tool("Stopped working"));
         assert!(is_internal_bot_tool("MCP call devin_board_manage (devin_mcp)"));
+        assert!(is_internal_bot_tool("Connecting to MCP server"));
         assert!(!is_internal_bot_tool("Reading src/main.rs"));
         assert!(!is_internal_bot_tool("Running cargo test"));
+    }
+
+    #[test]
+    fn filters_internal_bot_notices_and_builds_taglines() {
+        assert!(is_internal_bot_notice("Connected to MCP server devin"));
+        assert!(is_internal_bot_notice("Reconnecting to Devin Cloud..."));
+        assert!(is_internal_bot_notice("Invalid value 'standard' for config option 'speed'"));
+        assert!(!is_internal_bot_notice("Error: request timed out"));
+        let tpl = cloud::BotTemplate {
+            template_id: "lead-code-reaper".into(),
+            name: "Code Reaper".into(),
+            description: "Finds dead code.".into(),
+            tier: "builtin".into(),
+            icon: "code-reaper".into(),
+            avatar_url: String::new(),
+        };
+        assert_eq!(template_tagline(&tpl), "Removes dead code");
+    }
+
+    #[test]
+    fn bot_mode_summary_joins_orchestrator_and_default_model() {
+        let mut modes = cloud::BotModes {
+            default_devin_mode: "gpt-6-3-astra".into(),
+            orchestrator_devin_mode: Some("normal".into()),
+            ..Default::default()
+        };
+        assert_eq!(bot_mode_summary(&modes), "Normal / GPT-6.3 Astra");
+        modes.default_devin_mode = "normal".into();
+        assert_eq!(bot_mode_summary(&modes), "Normal");
+    }
+
+    #[test]
+    fn match_needs_you_ticket_detects_matching_message() {
+        let ticket = cloud::BotInboxTicket {
+            ticket_id: "t1".into(),
+            title: "Tạo 4 khóa X API cho tôi".into(),
+            ..Default::default()
+        };
+        let list = [ticket];
+        assert!(match_needs_you_ticket("Bạn tạo 4 khóa X API ở https://developer.x.com nhé.", &list).is_some());
+        assert!(match_needs_you_ticket("Hey again. Everything okay?", &list).is_none());
+    }
+
+    #[test]
+    fn group_bot_sessions_groups_by_space_and_done() {
+        let mk = |id: &str, space: &str, done: bool| cloud::CloudSession {
+            pinned: false,
+            id: id.into(),
+            title: id.into(),
+            updated_at: String::new(),
+            done,
+            acus: 0.,
+            status: String::new(),
+            pull_request: None,
+            space: space.into(),
+            unread: false,
+        };
+        let sessions = vec![
+            mk("s1", "Oracle", false),
+            mk("s2", "", false),
+            mk("s3", "Oracle", true),
+        ];
+        let (groups, done) = group_bot_sessions(&sessions, &[]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, "Oracle");
+        assert_eq!(groups[0].1.len(), 1);
+        assert_eq!(groups[1].0, "Active");
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].id, "s3");
+    }
+
+    #[test]
+    fn format_chat_timestamp_handles_invalid_and_valid_iso() {
+        assert_eq!(format_chat_timestamp(""), "");
+        assert_eq!(format_chat_timestamp("not-a-date"), "");
+        let formatted = format_chat_timestamp("2026-12-19T00:35:00Z");
+        assert!(formatted.contains(':') && (formatted.ends_with("AM") || formatted.ends_with("PM")));
     }
 }

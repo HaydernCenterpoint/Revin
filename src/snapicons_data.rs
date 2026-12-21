@@ -1,5 +1,5 @@
 // Auto-generated from SnapIcon (https://snapicon.dev) by scripts/generate_snapicons.py.
-// 24x24 outline contours and dots rendered natively by egui::Painter.
+// 24x24 outline contours and dots rendered natively by ui::Painter.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {

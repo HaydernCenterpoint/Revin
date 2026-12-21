@@ -78,6 +78,10 @@ fn identify(id: &str, name: &str, family: &str) -> Option<Brand> {
     None
 }
 
+pub(crate) fn logo_bytes(id: &str, name: &str) -> Option<&'static [u8]> {
+    identify(id, name, "").map(|brand| brand.model.bytes)
+}
+
 /// Top flagship families surfaced under "Recommended" in order.
 const RECOMMENDED: &[&str] = &[
     "SWE-2.1",
@@ -551,7 +555,7 @@ pub fn toolbar_y(composer: Rect) -> f32 {
 
 pub fn mode_rect(composer: Rect, left_offset: f32, width: f32) -> Rect {
     let extra = extra_height(composer.width());
-    let icons_only = theme::desktop() && extra == 0. && composer.width() < 540.;
+    let icons_only = theme::desktop() && extra == 0. && composer.width() < 600.;
     let left = composer.left()
         + if extra > 0. {
             12.
@@ -813,14 +817,14 @@ fn folder_menu_row(
     let right_pad = if active { 30. } else { 10. };
     let name_left = r.left() + 34.;
     let max_name = ((r.width() - right_pad - 34.) * 0.55).max(80.);
-    let mut name_job = eframe::egui::text::LayoutJob::single_section(
+    let mut name_job = crate::ui::text::LayoutJob::single_section(
         name,
         TextFormat::simple(
             if active { semi(13.5) } else { FontId::proportional(13.5) },
             theme::fg(),
         ),
     );
-    name_job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_name);
+    name_job.wrap = crate::ui::text::TextWrapping::truncate_at_width(max_name);
     let name_g = ui.painter().layout_job(name_job);
     let path_left = name_left + name_g.size().x + 8.;
     ui.painter().galley(
@@ -830,11 +834,11 @@ fn folder_menu_row(
     );
     let path_w = r.right() - right_pad - path_left;
     if path_w >= 40. {
-        let mut path_job = eframe::egui::text::LayoutJob::single_section(
+        let mut path_job = crate::ui::text::LayoutJob::single_section(
             short,
             TextFormat::simple(FontId::proportional(12.), theme::sub()),
         );
-        path_job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(path_w);
+        path_job.wrap = crate::ui::text::TextWrapping::truncate_at_width(path_w);
         let path_g = ui.painter().layout_job(path_job);
         ui.painter().galley(
             pos2(path_left, r.center().y - path_g.size().y * 0.5),
@@ -974,7 +978,7 @@ pub fn send_split_button(
     ui: &mut Ui,
     r: Rect,
     salt: &str,
-    stop: bool,
+    _stop: bool,
     primary_tip: &str,
 ) -> (Response, Response) {
     let p = ui.painter().clone();
@@ -989,45 +993,7 @@ pub fn send_split_button(
         .on_hover_text("More send options")
         .on_hover_cursor(CursorIcon::PointingHand);
 
-    let radius = if theme::desktop() { 14 } else { 8 };
-    p.rect_filled(r, radius, theme::send_pill_bg());
-    let shade = |resp: &Response| {
-        Color32::from_black_alpha((motion::hover(ui.ctx(), resp) * 28.) as u8)
-    };
-    p.rect_filled(
-        main_r,
-        CornerRadius {
-            nw: radius,
-            sw: radius,
-            ne: 0,
-            se: 0,
-        },
-        shade(&main_resp),
-    );
-    p.rect_filled(
-        more_r,
-        CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: radius,
-            se: radius,
-        },
-        shade(&more_resp),
-    );
     let ink = theme::send_pill_ink();
-    if stop {
-        art::stop_icon(&p, main_r.center() + vec2(1., 0.), ink);
-    } else {
-        art::arrow_up(&p, main_r.center() + vec2(1., 0.), ink);
-    }
-    p.line_segment(
-        [
-            pos2(main_r.right(), r.top() + 6.),
-            pos2(main_r.right(), r.bottom() - 6.),
-        ],
-        Stroke::new(1., theme::send_pill_divider()),
-    );
-    art::chevron(&p, more_r.center() + vec2(-1., 0.), Vec2::DOWN, ink);
     for response in [&main_resp, &more_resp] {
         if response.has_focus() {
             p.rect_stroke(
@@ -1136,11 +1102,11 @@ fn send_menu_row(
     };
     let label_w = (r.width() - 34. - right_used).max(60.);
     let font = if checked { semi(13.5) } else { FontId::proportional(13.5) };
-    let mut job = eframe::egui::text::LayoutJob::single_section(
+    let mut job = crate::ui::text::LayoutJob::single_section(
         label.to_owned(),
         TextFormat::simple(font, text_col),
     );
-    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(label_w);
+    job.wrap = crate::ui::text::TextWrapping::truncate_at_width(label_w);
     let galley = ui.painter().layout_job(job);
     ui.painter()
         .galley(pos2(r.left() + 34., r.center().y - galley.size().y * 0.5), galley, text_col);
@@ -1363,7 +1329,7 @@ pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Re
         voice_left - 6.
     };
     // Reserve the folder button and the home backend indicator before clipping the model.
-    let gap = if theme::desktop() && extra_height(composer.width()) == 0. {
+    let gap = if theme::desktop() && extra_height(composer.width()) == 0. && composer.width() >= 420. {
         58.
     } else {
         26.
@@ -1466,11 +1432,11 @@ pub fn compact_row(ui: &mut Ui, selected: bool, id: &str, name: &str) -> Respons
         FontId::proportional(13.5)
     };
     let max_w = (r.width() - 62.).max(40.);
-    let mut job = eframe::egui::text::LayoutJob::single_section(
+    let mut job = crate::ui::text::LayoutJob::single_section(
         name.to_owned(),
         TextFormat::simple(font, if selected { theme::fg() } else { theme::fg2() }),
     );
-    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width(max_w);
+    job.wrap = crate::ui::text::TextWrapping::truncate_at_width(max_w);
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(
         pos2(r.left() + 36., r.center().y - galley.size().y * 0.5),
@@ -1564,7 +1530,7 @@ fn paint_left_model_row(
     let text_left = r.left() + 33.;
     let text_limit = (r.right() - right_slot - new_slot - 8.).max(text_left + 40.);
 
-    let mut job = eframe::egui::text::LayoutJob::default();
+    let mut job = crate::ui::text::LayoutJob::default();
     job.append(
         &group.base_name,
         0.,
@@ -1578,7 +1544,7 @@ fn paint_left_model_row(
             TextFormat::simple(FontId::proportional(12.5), theme::sub()),
         );
     }
-    job.wrap = eframe::egui::text::TextWrapping::truncate_at_width((text_limit - text_left).max(24.));
+    job.wrap = crate::ui::text::TextWrapping::truncate_at_width((text_limit - text_left).max(24.));
     let galley = ui.painter().layout_job(job);
     let text_right = text_left + galley.size().x;
     ui.painter().galley(
@@ -1722,7 +1688,7 @@ fn paint_detail_card(
 
             // Header: Model Name + Effort subtitle + Pin icon on the right.
             let (head_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
-            let mut job = eframe::egui::text::LayoutJob::default();
+            let mut job = crate::ui::text::LayoutJob::default();
             job.append(&group.base_name, 0., TextFormat::simple(semi(14.), theme::fg()));
             if !effective_thought.is_empty() && !group.is_fusion {
                 let mut suffix = format!(" {}", title_case_effort(effective_thought));
@@ -1731,7 +1697,7 @@ fn paint_detail_card(
                 }
                 job.append(&suffix, 0., TextFormat::simple(FontId::proportional(13.5), theme::sub()));
             }
-            job.wrap = eframe::egui::text::TextWrapping::truncate_at_width((head_r.width() - 28.).max(60.));
+            job.wrap = crate::ui::text::TextWrapping::truncate_at_width((head_r.width() - 28.).max(60.));
             let galley = ui.painter().layout_job(job);
             ui.painter().galley(
                 pos2(head_r.left(), head_r.center().y - galley.size().y * 0.5),
@@ -1866,7 +1832,11 @@ fn paint_detail_card(
                                     out.model = Some(model_id.to_string());
                                 }
                                 out.speed = Some(if fast_on {
-                                    "standard".into()
+                                    speeds
+                                        .iter()
+                                        .find(|s| s.value != fast.value)
+                                        .map(|s| s.value.clone())
+                                        .unwrap_or_default()
                                 } else {
                                     fast.value.clone()
                                 });

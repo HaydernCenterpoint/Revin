@@ -1,7 +1,6 @@
 //! The composer's + menu, like the Devin app's: attach files, or add workspace files, folders,
 //! Git changes, MCP servers, skills, earlier conversations and terminal output as context.
 use super::*;
-use containers::menu::SubMenu;
 use std::path::Path;
 use tools_view::ToolsTab;
 

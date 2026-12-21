@@ -1,6 +1,6 @@
 use super::{Backend, Chat, ChatItem, Transport, conversation::ToolCallState};
 use crate::byom::AicorePrefs;
-use eframe::egui::Context;
+use crate::ui::Context;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},

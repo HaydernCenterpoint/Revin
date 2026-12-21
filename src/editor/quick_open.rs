@@ -209,6 +209,7 @@ impl Editor {
             )
             .backdrop_color(Color32::from_black_alpha(48))
             .show(ctx, |ui| {
+                motion::popup_enter(ui, id.with("open_anim"), 0.97, 10.);
                 ui.set_width((ctx.content_rect().width() - 48.).min(580.));
                 picker.show(ui, self.tabs.get(self.active))
             });

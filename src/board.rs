@@ -13,7 +13,7 @@ pub enum Status {
 }
 
 impl Status {
-    const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Running,
         Self::Review,
         Self::Done,
@@ -30,7 +30,7 @@ impl Status {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Running => "Running",
             Self::Review => "Waiting for review",
@@ -42,7 +42,7 @@ impl Status {
 }
 
 impl Entry {
-    fn space(&self) -> &str {
+    pub(super) fn space(&self) -> &str {
         if !self.space.is_empty() {
             return &self.space;
         }
@@ -52,7 +52,7 @@ impl Entry {
             .unwrap_or_default()
     }
 
-    fn agent(&self) -> &'static str {
+    pub(super) fn agent(&self) -> &'static str {
         match self.sel {
             Selection::Remote(_) => "Devin Local",
             Selection::Cloud(_) => "Devin Cloud",
@@ -90,6 +90,11 @@ pub struct Board {
 }
 
 impl Board {
+    pub(super) fn isolate(&mut self, status: Status) {
+        self.filters[0] = Some(status.label().to_owned());
+        self.list = true;
+    }
+
     pub(super) fn clear_filters(&mut self) {
         self.filters = Default::default();
     }
@@ -106,25 +111,12 @@ impl Board {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, area: Rect, search: &mut String, focus: &mut bool) -> f32 {
-        let p = ui.painter().clone();
         let start = area.min + vec2(16., 10.);
-        p.rect_filled(rect(start, 105., 28.), 8, theme::tint(16));
-        for (list, label, offset, width) in [(false, "Board", 2., 57.), (true, "List", 59., 44.)] {
-            let r = rect(start + vec2(offset, 2.), width, 24.);
-            let selected = self.list == list;
-            if selected {
-                p.rect_filled(r, 5, theme::surface());
-            }
-            if hit(ui, r, label).clicked() {
-                self.list = list;
-            }
-            p.text(
-                r.center(),
-                Align2::CENTER_CENTER,
-                label,
-                semi(13.),
-                if selected { theme::fg() } else { theme::fg2() },
-            );
+        let views = [(false, Icon::PanelLeft, "Board", "Group sessions by status"),
+            (true, Icon::FileText, "List", "Show sessions in a list")];
+        let layout = rect(start, 156., 30.);
+        if let Some(list) = icon_tabs(ui, layout, Align::Min, &views, self.list, "session_layout") {
+            self.list = list;
         }
         let display = rect(pos2(area.right() - 104., start.y), 88., 28.);
         let sort = dropdown(ui, display, "Display", false, false);
@@ -132,7 +124,7 @@ impl Board {
             ui.checkbox(&mut self.oldest_first, "Oldest first");
             ui.checkbox(&mut self.hide_space, "Hide space names");
         });
-        let available = display.left() - start.x - 121.;
+        let available = display.left() - layout.right() - 16.;
         let search_box = if available < 146. {
             rect(start + vec2(0., 38.), area.width() - 32., 28.)
         } else {
@@ -164,12 +156,18 @@ impl Board {
             ("Pull request", 107.),
             ("Agent", 74.),
         ];
-        let compact = area.width() < 530.;
+        let compact = area.width() < 540.;
         if !compact {
+            let room = ((area.width() - 540.) / 4.).clamp(0., 80.);
             for (index, (label, width)) in labels.iter().enumerate() {
-                let r = rect(pos2(x, y), *width, 28.);
                 let filter = &mut self.filters[index];
-                let button = dropdown(ui, r, label, true, filter.is_some());
+                let caption = filter.as_deref().map(|value| {
+                    if index == 1 { value.rsplit(['/', '\\']).next().unwrap_or(value) } else { value }
+                }).unwrap_or(label);
+                let width = if filter.is_some() { *width + room } else { *width };
+                let r = rect(pos2(x, y), width, 28.);
+                let button = ui.push_id(("filter", index), |ui| dropdown(ui, r, caption, true, filter.is_some())).inner
+                    .on_hover_text(format!("{label} · {caption}"));
                 motion::menu(&button, 220., |ui| filter_menu(ui, filter, &options[index]));
                 x += width + 8.;
             }
@@ -190,17 +188,13 @@ impl Board {
                 });
             }
         });
-        let clear = rect(pos2(area.right() - 108., y), 92., 28.);
-        if hit(ui, clear, "clear_filters").clicked() {
-            self.clear_filters();
+        if self.has_filters() {
+            let clear = rect(pos2(area.right() - 108., y), 92., 28.);
+            let button = hit(ui, clear, "clear_filters");
+            button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Clear filters"));
+            if button.clicked() { self.clear_filters(); }
+            ui.painter().text(clear.center(), Align2::CENTER_CENTER, "Clear filters", semi(13.), theme::fg());
         }
-        ui.painter().text(
-            clear.center(),
-            Align2::CENTER_CENTER,
-            "Clear filters",
-            semi(13.),
-            theme::fg2(),
-        );
         ui.painter().hline(
             area.x_range(),
             area.top() + 95.,
@@ -235,8 +229,7 @@ impl Board {
         art::icon_resp(ui, c, Icon::More, 15., theme::fg2(), &menu);
         motion::menu(&menu, 170., |ui| {
             if ui.button("Show only this status").clicked() {
-                self.filters[0] = Some(status.label().to_owned());
-                self.list = true;
+                self.isolate(status);
             }
         });
         let body = Rect::from_min_max(area.min + vec2(0., 36.), area.max);
@@ -303,9 +296,9 @@ fn filter_menu(ui: &mut Ui, selected: &mut Option<String>, options: &BTreeSet<&s
 
 fn dropdown(ui: &mut Ui, r: Rect, label: &str, round: bool, selected: bool) -> Response {
     let p = ui.painter().clone();
-    let radius = if round { 14 } else { 6 };
+    let radius = 7;
     if selected || !round {
-        p.rect_filled(r, radius, theme::tint(if selected { 24 } else { 12 }));
+        p.rect_filled(r, radius, if selected { theme::primary().gamma_multiply(0.17) } else { theme::tint(12) });
     }
     p.rect_stroke(
         r,
@@ -314,29 +307,21 @@ fn dropdown(ui: &mut Ui, r: Rect, label: &str, round: bool, selected: bool) -> R
         StrokeKind::Inside,
     );
     let button = hit(ui, r, label);
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     let ink = if round && !selected {
         theme::fg2()
     } else {
         theme::fg()
     };
-    p.text(
-        r.left_center() + vec2(12., 0.),
-        Align2::LEFT_CENTER,
-        label,
-        semi(if round { 12. } else { 13. }),
-        ink,
-    );
-    art::chevron(&p, r.right_center() - vec2(18., 0.), Vec2::Y, ink);
+    centered_label(ui, r.left_center() + vec2(10., 0.), label,
+        semi(if round { 12. } else { 13. }), ink, r.width() - 32.);
+    art::chevron(&p, r.right_center() - vec2(13., 0.), Vec2::Y, ink);
     button
 }
 
 fn session_card(ui: &mut Ui, e: &Entry, hide_space: bool) -> bool {
     let space = if hide_space { "" } else { e.space() };
-    let height = if matches!(e.status, Status::Running) {
-        100.
-    } else {
-        102.
-    };
+    let height = if space.is_empty() { 64. } else { 82. };
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     if !ui.is_rect_visible(r) {
         return false;
@@ -347,7 +332,7 @@ fn session_card(ui: &mut Ui, e: &Entry, hide_space: bool) -> bool {
     p.rect_filled(r, 8, motion::hover_fill(ui.ctx(), &response, 9));
     p.rect_stroke(r, 8, Stroke::new(1., theme::border()), StrokeKind::Inside);
     focus_outline(p, r, 8, &response);
-    let mut top = r.min + vec2(13., 11.);
+    let mut top = r.min + vec2(12., 9.);
     if !space.is_empty() {
         text_fit(ui, top, space, 12., theme::fg2(), r.width() - 40.);
         top.y += 18.;
@@ -361,7 +346,7 @@ fn session_card(ui: &mut Ui, e: &Entry, hide_space: bool) -> bool {
         theme::fg(),
         r.width() - if e.unread { 46. } else { 26. },
     );
-    title.wrap.max_rows = 2;
+    title.wrap.max_rows = 1;
     title.sections[0].format.line_height = Some(18.);
     p.galley(top, p.layout_job(title), theme::fg());
     let meta = r.left_bottom() + vec2(20., -19.);
@@ -413,6 +398,7 @@ impl App {
 
     fn draw_sessions(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter().rect_filled(area, 0, theme::bg());
+        self.native.session_layout(ui, rect(area.min + vec2(16., 9.),156.,32.),self.prefs.desktop.board.list);
         let mut entries = self.entries();
         let extra = self
             .prefs
@@ -428,6 +414,11 @@ impl App {
             return;
         }
         let mut open = None;
+        if !entries.is_empty() {
+            self.native.sessions(ui, body, &entries, self.prefs.desktop.board.list,
+                self.prefs.desktop.board.hide_space, self.selected.as_ref());
+            if self.native.active(ui) { return; }
+        }
         if entries.is_empty() {
             let label = if self.cloud.loading || self.hub.loading {
                 "Loading sessions…"
@@ -487,20 +478,23 @@ impl App {
                 .into_iter()
                 .filter(|&s| entries.iter().any(|e| e.status == s))
                 .collect();
-            let count = statuses.len() as f32;
-            let width = ((body.width() + 16.) / count - 16.).max(195.);
+            let counts: Vec<_> = statuses.iter().map(|s| entries.iter().filter(|e| e.status == *s).count()).collect();
+            let widths = column_widths(body.width(), &counts);
+            let content_width = widths.iter().sum::<f32>() + 16. * (widths.len() - 1) as f32;
             let mut board = child(ui, body, "columns");
             ScrollArea::horizontal().show(&mut board, |ui| {
                 let (columns, _) = ui.allocate_exact_size(
-                    vec2((width + 16.) * count - 16., (body.height() - 8.).max(1.)),
+                    vec2(content_width, (body.height() - 8.).max(1.)),
                     Sense::hover(),
                 );
-                for (index, status) in statuses.into_iter().enumerate() {
+                let mut left = columns.left();
+                for (status, width) in statuses.into_iter().zip(widths) {
                     let column = rect(
-                        columns.min + vec2(index as f32 * (width + 16.), 0.),
+                        pos2(left, columns.top()),
                         width,
                         columns.height(),
                     );
+                    left += width + 16.;
                     if let Some(entry) = self
                         .prefs
                         .desktop
@@ -516,6 +510,22 @@ impl App {
             self.open_entry(entry);
         }
     }
+}
+
+/// Keep sparse groups readable and allocate surplus space by activity, with diminishing returns.
+pub(super) fn column_widths(available: f32, counts: &[usize]) -> Vec<f32> {
+    let weights: Vec<_> = counts.iter().map(|&n| (n as f32).sqrt().clamp(1., 4.)).collect();
+    let total: f32 = weights.iter().sum();
+    let spare = (available + 16. - counts.len() as f32 * 272.).max(0.);
+    weights.into_iter().map(|w| 256. + spare * w / total).collect()
+}
+
+#[test]
+fn board_uses_free_space_for_busy_groups() {
+    let widths = column_widths(1584., &[1, 61]);
+    assert!(widths[0] >= 256. && widths[1] > 2. * widths[0]);
+    assert!((widths.iter().sum::<f32>() + 16. - 1584.).abs() < 0.01);
+    assert_eq!(column_widths(360., &[1, 2]), vec![256., 256.]);
 }
 
 fn list_row(ui: &mut Ui, entry: &Entry, active: bool, hide_space: bool) -> bool {
@@ -591,13 +601,13 @@ impl Entry {
         }
     }
 
-    fn pr_badge(&self) -> Option<&str> {
+    pub(super) fn pr_badge(&self) -> Option<&str> {
         self.pull_request
             .as_deref()
             .filter(|&status| status != "No PR" && self.status != Status::Running)
     }
 
-    fn detail(&self) -> String {
+    pub(super) fn detail(&self) -> String {
         let elapsed = chrono::Utc::now().timestamp().saturating_sub(self.stamp);
         match self.status {
             Status::Running => "Working...".into(),
@@ -651,235 +661,488 @@ fn pr_color(status: &str) -> Color32 {
     }
 }
 
-fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool, indent: f32) -> bool {
-    let height = if entry.pr_badge().is_some() { 46. } else { 44. };
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    if !ui.is_rect_visible(r) {
-        return false;
+const SIDEBAR_PREVIEW_LIMIT: usize = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SidebarAction {
+    Open,
+    TogglePin,
+    ToggleDone,
+    CopyLink,
+    Properties,
+    Delete,
+}
+
+struct SidebarGroup<'a> {
+    icon: Icon,
+    name: &'a str,
+    rows: Vec<&'a Entry>,
+}
+
+fn group_sidebar_entries(entries: &[Entry]) -> Vec<SidebarGroup<'_>> {
+    let mut folders: Vec<(&str, Vec<&Entry>)> = Vec::new();
+    let mut folder_pos: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut pinned = Vec::new();
+    let mut recent = Vec::new();
+    let mut done = Vec::new();
+    for entry in entries {
+        let project = entry.space();
+        if entry.pinned {
+            pinned.push(entry);
+        } else if !project.is_empty() {
+            let key = project.to_ascii_lowercase();
+            let idx = *folder_pos.entry(key).or_insert_with(|| {
+                let i = folders.len();
+                folders.push((project, Vec::new()));
+                i
+            });
+            folders[idx].1.push(entry);
+        } else if entry.done {
+            done.push(entry);
+        } else {
+            recent.push(entry);
+        }
     }
+    let mut groups = Vec::new();
+    if !pinned.is_empty() {
+        groups.push(SidebarGroup {
+            icon: Icon::Pin,
+            name: "Pinned",
+            rows: pinned,
+        });
+    }
+    for (name, rows) in folders {
+        groups.push(SidebarGroup {
+            icon: Icon::Folder,
+            name,
+            rows,
+        });
+    }
+    if !recent.is_empty() {
+        groups.push(SidebarGroup {
+            icon: Icon::Clock,
+            name: "Recent",
+            rows: recent,
+        });
+    }
+    if !done.is_empty() {
+        groups.push(SidebarGroup {
+            icon: Icon::CircleCheck,
+            name: "Done",
+            rows: done,
+        });
+    }
+    groups
+}
+
+fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool) -> Option<SidebarAction> {
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 29.), Sense::click());
+    if !ui.is_rect_visible(r) {
+        return None;
+    }
+    let row_hovered = response.hovered() || ui.rect_contains_pointer(r);
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("row_actions"), row_hovered, 0.14);
+    let is_draft = matches!(entry.sel, Selection::Draft(_));
     selection_fill(ui, r, &response, active);
-    let start = r.min + vec2(33. + indent, 13.);
-    let width = r.right() - start.x - if entry.unread { 24. } else { 8. };
-    ui.painter()
-        .circle_filled(start - vec2(17., 0.), 1.5, theme::fg2());
+    let pr = entry.pr_badge();
+    let has_status = entry.status == Status::Running
+        || entry.unread
+        || pr.is_some()
+        || entry.status == Status::Review
+        || entry.done
+        || entry.status == Status::Draft;
+    let action_slots = if is_draft { 1. } else { 2. };
+    let right_pad = (if has_status { 26_f32 } else { 10_f32 }).max(hover_t * (action_slots * 22. + 8.));
+    let text_x = r.min.x + 32.;
+    let width = (r.right() - text_x - right_pad).max(10.);
+    let color = if active || row_hovered {
+        theme::fg()
+    } else if entry.done {
+        theme::sub()
+    } else {
+        theme::fg2().lerp_to_gamma(theme::fg(), 0.55)
+    };
     centered_label(
         ui,
-        start,
+        pos2(text_x, r.center().y),
         &entry.title,
         FontId::proportional(13.),
-        theme::fg(),
+        color,
         width,
     );
-    if entry.unread {
-        ui.painter()
-            .circle_filled(pos2(r.right() - 11., start.y), 3., theme::accent());
+    if hover_t < 0.8 {
+        let indicator = pos2(r.right() - 14., r.center().y);
+        if entry.status == Status::Running {
+            Spinner::new()
+                .size(12.)
+                .color(theme::fg2())
+                .paint_at(ui, Rect::from_center_size(indicator, vec2(12., 12.)));
+        } else if entry.unread {
+            ui.painter().circle_filled(indicator, 3.2, theme::accent());
+        } else if let Some(status) = pr {
+            snapicon::paint(ui.painter(), indicator, Icon::GitPr, 12., pr_color(status), 0.);
+        } else if entry.status == Status::Review {
+            ui.painter().circle_filled(indicator, 2.8, theme::green());
+        } else if entry.done {
+            snapicon::paint(
+                ui.painter(),
+                indicator,
+                Icon::CircleCheck,
+                11.5,
+                theme::sub(),
+                0.,
+            );
+        } else if entry.status == Status::Draft {
+            snapicon::paint(ui.painter(), indicator, Icon::Edit, 11., theme::sub(), 0.);
+        }
     }
-    metadata(ui, entry, start + vec2(6., height - 24.), width, true);
-    response
+    let mut action = None;
+    if hover_t > 0.05 {
+        let mut bx = r.right() - 4. - 20.;
+        let done_r = Rect::from_min_size(pos2(bx, r.center().y - 10.), vec2(20., 20.));
+        let done_tip = if entry.done { "Reopen" } else { "Mark done" };
+        let done_btn = ui
+            .interact(done_r, response.id.with("done"), Sense::click())
+            .on_hover_text(done_tip)
+            .on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(done_r, 5, motion::hover_fill(ui.ctx(), &done_btn, 18));
+        snapicon::paint(
+            ui.painter(),
+            done_r.center(),
+            Icon::CircleCheck,
+            12.,
+            (if entry.done { theme::green() } else { theme::fg2() }).gamma_multiply(hover_t),
+            0.,
+        );
+        if done_btn.clicked() {
+            action = Some(SidebarAction::ToggleDone);
+        }
+        if !is_draft {
+            bx -= 22.;
+            let pin_r = Rect::from_min_size(pos2(bx, r.center().y - 10.), vec2(20., 20.));
+            let pin_tip = if entry.pinned { "Unpin" } else { "Pin" };
+            let pin_btn = ui
+                .interact(pin_r, response.id.with("pin"), Sense::click())
+                .on_hover_text(pin_tip)
+                .on_hover_cursor(CursorIcon::PointingHand);
+            ui.painter()
+                .rect_filled(pin_r, 5, motion::hover_fill(ui.ctx(), &pin_btn, 18));
+            snapicon::paint(
+                ui.painter(),
+                pin_r.center(),
+                Icon::Pin,
+                11.5,
+                (if entry.pinned { theme::primary() } else { theme::fg2() })
+                    .gamma_multiply(hover_t),
+                0.,
+            );
+            if pin_btn.clicked() {
+                action = Some(SidebarAction::TogglePin);
+            }
+        }
+    }
+    let detail = entry.detail();
+    let tip = if entry.hint.is_empty() {
+        format!("{}\n{} · {}", entry.title, entry.agent(), detail)
+    } else {
+        format!(
+            "{}\n{} · {}\n{}",
+            entry.title,
+            entry.agent(),
+            detail,
+            entry.hint
+        )
+    };
+    let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("{}\n{}", entry.title, entry.hint))
-        .clicked()
+        .on_hover_text(tip);
+    response.context_menu(|ui| {
+        if ui.button("Open").clicked() {
+            action = Some(SidebarAction::Open);
+            ui.close();
+        }
+        if !is_draft {
+            let pin_label = if entry.pinned { "Unpin" } else { "Pin" };
+            if ui.button(pin_label).clicked() {
+                action = Some(SidebarAction::TogglePin);
+                ui.close();
+            }
+        }
+        let done_label = if entry.done { "Reopen" } else { "Mark done" };
+        if ui.button(done_label).clicked() {
+            action = Some(SidebarAction::ToggleDone);
+            ui.close();
+        }
+        if !is_draft {
+            let copy_label = if matches!(entry.sel, Selection::Cloud(_)) {
+                "Copy session link"
+            } else {
+                "Copy session ID"
+            };
+            if ui.button(copy_label).clicked() {
+                action = Some(SidebarAction::CopyLink);
+                ui.close();
+            }
+        }
+        if ui.button("Properties").clicked() {
+            action = Some(SidebarAction::Properties);
+            ui.close();
+        }
+        ui.separator();
+        let del_label = if matches!(entry.sel, Selection::Cloud(_)) {
+            "Archive"
+        } else {
+            "Delete"
+        };
+        if ui.button(del_label).clicked() {
+            action = Some(SidebarAction::Delete);
+            ui.close();
+        }
+    });
+    if action.is_none() && response.clicked() {
+        action = Some(SidebarAction::Open);
+    }
+    action
 }
 
 impl App {
-    fn desktop_session_groups(&self, ui: &mut Ui, entries: &[Entry]) -> Option<Entry> {
-        // Use the resolved order from matching_sessions within each group.
-        let mut folders: Vec<(&str, Vec<&Entry>)> = Vec::new();
-        let mut folder_pos: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
-        let mut pinned = Vec::new();
-        let mut recent = Vec::new();
-        let mut done = Vec::new();
-        for entry in entries {
-            let project = if !entry.space.is_empty() {
-                Some(entry.space.as_str())
-            } else {
-                entry
-                    .cwd
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|n| !n.is_empty())
-            };
-            if entry.pinned {
-                pinned.push(entry);
-            } else if entry.done {
-                done.push(entry);
-            } else if let Some(name) = project {
-                let idx = *folder_pos.entry(name).or_insert_with(|| {
-                    let i = folders.len();
-                    folders.push((name, Vec::new()));
-                    i
-                });
-                folders[idx].1.push(entry);
-            } else {
-                recent.push(entry);
-            }
-        }
-        let folders = folders
-            .into_iter()
-            .map(|(name, rows)| (Icon::Folder, name, rows));
-        let pinned = std::iter::once((Icon::Pin, "Pinned", pinned));
-        let sections = [
-            (Icon::Clock, "Recent", recent),
-            (Icon::CircleCheck, "Done", done),
-        ];
+    pub(super) fn session_groups(
+        &mut self,
+        ui: &mut Ui,
+        entries: &[Entry],
+    ) -> Option<(Entry, SidebarAction)> {
+        let searching = !self.search.trim().is_empty();
         let mut open = None;
-        for (icon, name, rows) in pinned.chain(folders).chain(sections) {
-            if rows.is_empty() {
-                continue;
-            }
-            let id = ui
-                .scope_id()
-                .with(("session_group", icon == Icon::Folder, name));
+        for group in group_sidebar_entries(entries) {
+            let active_idx = group
+                .rows
+                .iter()
+                .position(|entry| self.selected.as_ref() == Some(&entry.sel));
+            let has_active = active_idx.is_some();
+            let has_running = group.rows.iter().any(|entry| entry.status == Status::Running);
+            let has_unread = group.rows.iter().any(|entry| entry.unread);
+            let id = Id::unique((
+                "session_group",
+                group.icon == Icon::Folder,
+                group.name.to_ascii_lowercase(),
+            ));
             let (head, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
-            let collapsed = ui.data_mut(|data| {
-                let mut collapsed = data.get_temp::<bool>(id).unwrap_or(false);
-                if response.clicked() {
-                    collapsed = !collapsed;
-                    data.insert_temp(id, collapsed);
-                }
-                collapsed
-            });
-            selection_fill(ui, head, &response, false);
-            let center = head.left_center() + vec2(17., 0.);
-            if response.hovered() || response.has_focus() {
-                art::chevron(
-                    ui.painter(),
-                    center,
-                    if collapsed { Vec2::X } else { Vec2::Y },
-                    theme::fg2(),
-                );
+                ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
+            let default_collapsed = group.icon != Icon::Pin && !has_active;
+            let clicked = response.clicked();
+            let collapsed = if searching {
+                false
             } else {
-                snapicon::paint(ui.painter(), center, icon, 13., theme::fg2(), 0.);
+                ui.data_mut(|data| {
+                    let mut collapsed = data.get_temp::<bool>(id).unwrap_or(default_collapsed);
+                    if clicked {
+                        collapsed = !collapsed;
+                        data.insert_temp(id, collapsed);
+                    }
+                    collapsed
+                })
+            };
+            if !searching && ui.is_rect_visible(head) && head.width() > 144. {
+                self.native.project(ui, head, native::Project {
+                    id, name: group.name.to_owned(), count: group.rows.len(), collapsed,
+                    selected: has_active, running: has_running, unread: has_unread,
+                    pinned: group.icon == Icon::Pin,
+                });
             }
-            let title = centered_label(
-                ui,
-                center + vec2(13., 0.),
-                name,
-                FontId::proportional(13.),
-                theme::fg2(),
-                head.width() - 72.,
-            );
+            selection_fill(ui, head, &response, has_active && collapsed);
+            let center = head.left_center() + vec2(15., 0.);
+            let icon_color = if !collapsed || has_active || response.hovered() {
+                theme::fg()
+            } else {
+                theme::fg2()
+            };
+            let chevron = chat::chevron_dir(ui, &response, !collapsed);
+            if response.hovered() || response.has_focus() {
+                art::chevron(ui.painter(), center, chevron, icon_color);
+            } else {
+                snapicon::paint(ui.painter(), center, group.icon, 14., icon_color, 0.);
+            }
+            let count_text = group.rows.len().to_string();
+            let count_font = FontId::proportional(11.5);
+            let count_w = text_width(ui, &count_text, count_font.clone());
+            let count_right = head.right() - 10.;
             ui.painter().text(
-                title.right_center() + vec2(6., 0.),
-                Align2::LEFT_CENTER,
-                rows.len(),
-                FontId::proportional(12.),
+                pos2(count_right, head.center().y),
+                Align2::RIGHT_CENTER,
+                &count_text,
+                count_font,
                 theme::sub(),
             );
-            if !collapsed {
-                let indent = if icon == Icon::Folder { 10. } else { 0. };
-                for entry in rows {
-                    if sidebar_row(ui, entry, self.selected.as_ref() == Some(&entry.sel), indent) {
-                        open = Some(entry.clone());
+            let mut title_right = count_right - count_w - 8.;
+            if collapsed && (has_running || has_unread) {
+                let badge = pos2(title_right - 5., head.center().y);
+                if has_running {
+                    Spinner::new()
+                        .size(10.)
+                        .color(theme::fg2())
+                        .paint_at(ui, Rect::from_center_size(badge, vec2(10., 10.)));
+                } else {
+                    ui.painter().circle_filled(badge, 3., theme::accent());
+                }
+                title_right -= 16.;
+            }
+            let title_x = head.left() + 32.;
+            centered_label(
+                ui,
+                pos2(title_x, head.center().y),
+                group.name,
+                if !collapsed || has_active {
+                    semi(13.)
+                } else {
+                    FontId::proportional(13.)
+                },
+                icon_color,
+                (title_right - title_x).max(10.),
+            );
+            let session_label = if group.rows.len() == 1 {
+                "1 session".to_owned()
+            } else {
+                format!("{} sessions", group.rows.len())
+            };
+            let _ = response
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("{}\n{session_label}", group.name));
+            let open_t = ui.ctx().animate_bool_with_time_and_easing(
+                id.with("open_anim"),
+                !collapsed,
+                motion::OPEN,
+                crate::ui::emath::easing::cubic_out,
+            );
+            if open_t > 0.01 {
+                let expand_id = id.with("show_all");
+                let default_all = active_idx.is_some_and(|idx| idx >= SIDEBAR_PREVIEW_LIMIT);
+                let show_all = searching
+                    || ui.data(|data| data.get_temp::<bool>(expand_id).unwrap_or(default_all));
+                let limit = if show_all {
+                    group.rows.len()
+                } else {
+                    SIDEBAR_PREVIEW_LIMIT.min(group.rows.len())
+                };
+                let has_more = !searching && group.rows.len() > SIDEBAR_PREVIEW_LIMIT;
+                let gap = ui.spacing().item_spacing.y;
+                let rows_h = limit as f32 * 29.
+                    + limit.saturating_sub(1) as f32 * gap
+                    + if has_more { gap + 26. } else { 0. };
+                let visible_h = if open_t >= 0.999 {
+                    rows_h
+                } else {
+                    rows_h * open_t
+                };
+                let width = ui.available_width();
+                let (slot, _) = ui.allocate_exact_size(vec2(width, visible_h), Sense::hover());
+                let clip = ui.clip_rect().intersect(slot);
+                let inner_rect = Rect::from_min_size(
+                    pos2(slot.left(), slot.top() - (1. - open_t) * 6.),
+                    vec2(width, rows_h),
+                );
+                let mut list_ui =
+                    ui.new_child(UiBuilder::new().id_salt(id.with("rows")).max_rect(inner_rect));
+                list_ui.set_clip_rect(clip);
+                list_ui.multiply_opacity(open_t);
+                for entry in &group.rows[..limit] {
+                    if let Some(action) = sidebar_row(
+                        &mut list_ui,
+                        entry,
+                        self.selected.as_ref() == Some(&entry.sel),
+                    ) && !collapsed
+                    {
+                        open = Some(((*entry).clone(), action));
+                    }
+                }
+                if has_more {
+                    let (more_r, more_resp) =
+                        list_ui.allocate_exact_size(vec2(list_ui.available_width(), 26.), Sense::click());
+                    selection_fill(&list_ui, more_r, &more_resp, false);
+                    let remaining = group.rows.len() - SIDEBAR_PREVIEW_LIMIT;
+                    let label = if show_all { "Show less" } else { "Show more" };
+                    let tip = if show_all {
+                        "Show fewer sessions".to_owned()
+                    } else {
+                        format!("Show {remaining} more")
+                    };
+                    centered_label(
+                        &list_ui,
+                        pos2(more_r.min.x + 32., more_r.center().y),
+                        label,
+                        FontId::proportional(12.5),
+                        if more_resp.hovered() {
+                            theme::fg2()
+                        } else {
+                            theme::sub()
+                        },
+                        more_r.width() - 40.,
+                    );
+                    let more_clicked = more_resp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(tip)
+                        .clicked();
+                    if !collapsed && more_clicked
+                    {
+                        list_ui.data_mut(|data| data.insert_temp(expand_id, !show_all));
                     }
                 }
             }
+            ui.add_space(4.);
         }
         open
     }
+}
 
-    pub(super) fn session_groups(&self, ui: &mut Ui, entries: &[Entry]) -> Option<Entry> {
-        if self.desktop_shell() {
-            return self.desktop_session_groups(ui, entries);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, cwd: &str, space: &str, pinned: bool, done: bool) -> Entry {
+        Entry {
+            pinned,
+            sel: Selection::Remote(id.into()),
+            title: id.into(),
+            when: String::new(),
+            hint: String::new(),
+            stamp: 0,
+            cwd: PathBuf::from(cwd),
+            done,
+            status: if done { Status::Done } else { Status::Recent },
+            pull_request: None,
+            space: space.into(),
+            unread: false,
         }
-        let mut open = None;
-        let mut groups = std::collections::BTreeMap::new();
-        for entry in entries {
-            let group =
-                entry
-                    .pull_request
-                    .as_deref()
-                    .unwrap_or(if entry.done { "Done" } else { "Recent" });
-            let order = ["Open", "No PR", "Merged", "Closed", "Recent", "Done"]
-                .iter()
-                .position(|&g| g == group);
-            groups
-                .entry((order, group))
-                .or_insert_with(Vec::new)
-                .push(entry);
-        }
-        for ((_, group), rows) in groups {
-            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::hover());
-            snapicon::paint(
-                ui.painter(),
-                head.left_center() + vec2(16., 0.),
-                Icon::GitPr,
-                12.,
-                pr_color(group),
-                0.,
-            );
-            ui.painter().text(
-                head.left_center() + vec2(33., 0.),
-                Align2::LEFT_CENTER,
-                group,
-                FontId::proportional(12.),
-                theme::fg2(),
-            );
-            let mut spaces = std::collections::BTreeMap::new();
-            for entry in rows {
-                spaces
-                    .entry(entry.space.as_str())
-                    .or_insert_with(Vec::new)
-                    .push(entry);
-            }
-            for (space, items) in spaces {
-                let nested = !space.is_empty() && items.len() > 1;
-                if nested {
-                    let (r, button) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::click());
-                    let id = ui.scope_id().with(("collapsed", group, space));
-                    let collapsed = ui.data_mut(|data| {
-                        let state =
-                            data.get_temp::<bool>(id).unwrap_or_default() ^ button.clicked();
-                        data.insert_temp(id, state);
-                        state
-                    });
-                    selection_fill(ui, r, &button, false);
-                    let start = r.min + vec2(33., 13.);
-                    art::chevron(
-                        ui.painter(),
-                        start - vec2(17., 0.),
-                        if collapsed { Vec2::X } else { Vec2::Y },
-                        theme::fg2(),
-                    );
-                    centered_label(
-                        ui,
-                        start,
-                        space,
-                        FontId::proportional(13.),
-                        theme::fg(),
-                        r.width() - 45.,
-                    );
-                    snapicon::paint(
-                        ui.painter(),
-                        start + vec2(6., 20.),
-                        Icon::Folder,
-                        11.,
-                        theme::fg2(),
-                        0.,
-                    );
-                    ui.painter().text(
-                        start + vec2(16., 20.),
-                        Align2::LEFT_CENTER,
-                        format!("{} sessions", items.len()),
-                        FontId::proportional(12.),
-                        theme::fg2(),
-                    );
-                    if collapsed {
-                        continue;
-                    }
-                }
-                for entry in items {
-                    let active = self.selected.as_ref() == Some(&entry.sel);
-                    if sidebar_row(ui, entry, active, if nested { 24. } else { 0. }) {
-                        open = Some(entry.clone());
-                    }
-                }
-            }
-            ui.add_space(8.);
-        }
-        open
+    }
+
+    #[test]
+    fn groups_sessions_by_project_and_keeps_done_inside_project() {
+        let entries = vec![
+            entry("a", "/work/Devin Rust", "", false, false),
+            entry("b", "/work/Project Startup", "", false, false),
+            entry("c", "/work/devin rust", "", false, true),
+            entry("d", "", "Project Startup", false, false),
+            entry("e", "", "", false, false),
+            entry("f", "", "", false, true),
+            entry("g", "/work/Devin Rust", "", true, false),
+        ];
+        let groups = group_sidebar_entries(&entries);
+        let summary: Vec<(&str, Vec<&str>)> = groups
+            .iter()
+            .map(|g| (g.name, g.rows.iter().map(|e| e.title.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Pinned", vec!["g"]),
+                ("Devin Rust", vec!["a", "c"]),
+                ("Project Startup", vec!["b", "d"]),
+                ("Recent", vec!["e"]),
+                ("Done", vec!["f"]),
+            ]
+        );
     }
 }

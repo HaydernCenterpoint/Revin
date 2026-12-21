@@ -2,7 +2,7 @@ use crate::{
     snapicon::{self, Icon},
     theme::{self, ThemeId},
 };
-use eframe::egui::*;
+use crate::ui::*;
 
 struct DotWave {
     canvas: Rect,
@@ -12,11 +12,12 @@ struct DotWave {
 }
 
 pub struct Horizon {
-    grain: Option<(TextureHandle, [usize; 2], ThemeId)>,
+    grain: Option<(TextureHandle, [usize; 2], ThemeId, bool)>,
     wave: Option<DotWave>,
     animation_time: f32,
     glass: TextureHandle,
     glass_theme: ThemeId,
+    glass_horizon: bool,
     /// The whole window below the title bar. The wallpaper is laid out on this rect, so opening
     /// the sidebar or the terminal reveals or covers it without stretching it.
     pub canvas: Rect,
@@ -72,7 +73,8 @@ fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
 /// (nx, ny) and animation time `t` in seconds.
 pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
     let (center, main_w, accent_off, accent_w, pulse) = match id {
-        ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::Tide => {
+        ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::FlexokiLight
+        | ThemeId::TokyoNight | ThemeId::Tide => {
             // Rolling Cognition ocean tide swell.
             let c = 0.54 - 0.17 * (nx * 3.55 - 0.15 - t * 0.44).sin()
                 + 0.13 * (nx - 0.45)
@@ -169,7 +171,7 @@ pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
 fn build_glass(ctx: &Context, id: ThemeId) -> TextureHandle {
     let (w, h) = (240usize, 160usize);
     let p = id.palette();
-    let pixels = if p.classic_horizon {
+    let pixels = if theme::classic_horizon() {
         (0..w * h)
             .map(|i| {
                 let [r, g, b] = band((i % w) as f32 / w as f32, (i / w) as f32 / h as f32, 0.035);
@@ -258,6 +260,7 @@ fn dot_wave(canvas: Rect, painted: Rect, id: ThemeId, time: f32) -> Shape {
 impl Horizon {
     pub fn new(ctx: &Context) -> Self {
         let id = theme::current_id();
+        let horizon = theme::classic_horizon();
         let glass = build_glass(ctx, id);
         Self {
             grain: None,
@@ -265,15 +268,18 @@ impl Horizon {
             animation_time: 0.,
             glass,
             glass_theme: id,
+            glass_horizon: horizon,
             canvas: Rect::NOTHING,
             animated: true,
         }
     }
 
     pub fn sync_theme(&mut self, ctx: &Context, id: ThemeId) {
-        if self.glass_theme != id {
+        let horizon = theme::classic_horizon();
+        if self.glass_theme != id || self.glass_horizon != horizon {
             self.glass = build_glass(ctx, id);
             self.glass_theme = id;
+            self.glass_horizon = horizon;
             self.grain = None;
             self.wave = None;
         }
@@ -289,7 +295,11 @@ impl Horizon {
         // Fill the full visible height even while a screen transition slides `area` down.
         let painted = Rect::from_x_y_ranges(area.x_range(), area.y_range().union(ui.clip_rect().y_range()))
             .intersect(canvas);
-        if theme::desktop() {
+        let horizon = theme::classic_horizon();
+        if !horizon && matches!(
+            id,
+            ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::FlexokiLight | ThemeId::TokyoNight
+        ) {
             ui.painter().rect_filled(painted, 0, theme::bg());
             return painted;
         }
@@ -299,7 +309,7 @@ impl Horizon {
         }
         let time = if self.animated { self.animation_time } else { 0. };
 
-        if !id.palette().classic_horizon {
+        if !horizon {
             // Mesh shapes share their vertex buffers via Arc, including on unrelated UI repaints.
             if self.wave.as_ref().is_some_and(|wave| {
                 wave.canvas != canvas || wave.painted != painted || wave.time != time
@@ -326,7 +336,7 @@ impl Horizon {
         if self
             .grain
             .as_ref()
-            .is_none_or(|(_, current, tid)| *current != size || *tid != id)
+            .is_none_or(|(_, current, tid, gh)| *current != size || *tid != id || *gh != horizon)
         {
             let [w, h] = size;
             const BAYER: [f32; 16] = [
@@ -351,9 +361,9 @@ impl Horizon {
             let texture = ui
                 .ctx()
                 .load_texture("horizon", ColorImage::new(size, pixels), TextureOptions::NEAREST);
-            self.grain = Some((texture, size, id));
+            self.grain = Some((texture, size, id, horizon));
         }
-        if let Some((texture, _, _)) = &self.grain {
+        if let Some((texture, _, _, _)) = &self.grain {
             ui.painter().image(texture.id(), painted, self.uv(painted), Color32::WHITE);
         }
         // Gentle animated starlight shimmer on the classic Devin Dark Horizon.
@@ -384,7 +394,7 @@ impl Horizon {
     /// Frosted glass card: a blurred copy of the band behind it plus a hairline border.
     pub fn panel(&self, ui: &Ui, r: Rect, radius: u8) {
         let p = theme::current();
-        if p.classic_horizon {
+        if theme::classic_horizon() {
             let shape = epaint::RectShape::filled(r, radius, Color32::WHITE)
                 .with_texture(self.glass.id(), self.uv(r));
             ui.painter().add(shape);
@@ -536,30 +546,52 @@ fn inside_rounded_square(x: f32, y: f32, size: f32, radius: f32) -> bool {
 
 /// The official three-lobe hexagonal Devin brand mark, centered on `c`.
 pub fn devin_logo_sized(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let mut mesh = Mesh::default();
-    mesh.vertices = DEVIN_LOGO_VERTS
+    let outline = DEVIN_LOGO_VERTS
         .iter()
-        .map(|&[x, y]| epaint::Vertex {
-            pos: c + vec2(x * size, y * size),
-            uv: epaint::WHITE_UV,
-            color,
-        })
-        .collect();
-    mesh.indices = DEVIN_LOGO_TRIS.to_vec();
-    p.add(Shape::mesh(mesh));
-    if color.a() == 255 {
-        let outline = DEVIN_LOGO_VERTS
-            .iter()
-            .map(|&[x, y]| c + vec2(x * size, y * size))
-            .collect::<Vec<_>>();
-        p.add(Shape::closed_line(outline, Stroke::new(0.55, color)));
-    }
+        .map(|&[x, y]| c + vec2(x * size, y * size))
+        .collect::<Vec<_>>();
+    p.add(Shape::Path(epaint::PathShape {
+        points: outline,
+        closed: true,
+        fill: color,
+        stroke: epaint::PathStroke::NONE,
+    }));
 }
 
 /// The official Devin brand mark at the size used by most in-app headers.
 #[allow(dead_code)]
 pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
     devin_logo_sized(p, c, 17.5, color);
+}
+
+/// Animated three-lobe Devin spinner matching the desktop splash cycle (1.0167s snap-spin).
+pub fn devin_thinking_spinner(ui: &mut Ui, size: f32, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let t = (ui.input(|i| i.time) as f32 / 1.0167).fract();
+    // Smooth steep ease-in-out approximating cubic-bezier(0.9, 0, 0.1, 1).
+    let s = if t < 0.5 {
+        0.5 * (2. * t).powi(5)
+    } else {
+        1. - 0.5 * (2. * (1. - t)).powi(5)
+    };
+    let angle = (60. + 60. * s).to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let c = r.center();
+    let outline = DEVIN_LOGO_VERTS
+        .iter()
+        .map(|&[x, y]| {
+            let rx = x * cos - y * sin;
+            let ry = x * sin + y * cos;
+            c + vec2(rx * size, ry * size)
+        })
+        .collect();
+    ui.painter().add(Shape::Path(epaint::PathShape {
+        points: outline,
+        closed: true,
+        fill: color,
+        stroke: epaint::PathStroke::NONE,
+    }));
+    ui.ctx().request_repaint();
 }
 
 /// Rasterizes the exact Devin mark on a white rounded squircle for the native window icon.

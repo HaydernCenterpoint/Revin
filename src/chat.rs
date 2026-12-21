@@ -446,6 +446,13 @@ impl App {
         let selection = self.selected.clone().filter(|sel| !self.chat.waiting &&
             !matches!(sel, Selection::Aicore(id) if self.prefs.bots.iter().any(|b| b.id == *id)));
         if let Some(sel) = &selection {
+            if !matches!(sel, Selection::Draft(_)) {
+                actions.push((
+                    '\u{e718}',
+                    if self.is_pinned(sel) { "Unpin" } else { "Pin" },
+                    8,
+                ));
+            }
             actions.push((
                 if self.is_done(sel) {
                     '\u{e7a7}'
@@ -469,6 +476,10 @@ impl App {
                 3,
             ));
         }
+        if self.chat.id.is_some() || !self.chat.web_url.is_empty() {
+            actions.push(('\u{e71b}', "Copy session link or ID", 9));
+        }
+        actions.push(('\u{e946}', "Properties", 10));
         actions.push((
             '\u{e8c8}',
             if self.view == View::Split {
@@ -546,6 +557,13 @@ impl App {
                     self.delete_session(sel);
                 }
             }
+            Some(8) => {
+                if let Some(sel) = selection.clone() {
+                    self.toggle_pin(sel);
+                }
+            }
+            Some(9) => self.copy_session_ref(ui.ctx()),
+            Some(10) => self.desktop.properties = !self.desktop.properties,
             Some(4) => {
                 let next = if self.view == View::Split {
                     View::Sessions
@@ -568,6 +586,7 @@ impl App {
         for (icon, label) in [
             (Icon::PanelLeft, "Toggle split"),
             (Icon::More, "Session actions"),
+            (Icon::Sliders, "Properties"),
             (Icon::Folder, "Toggle file explorer"),
             (Icon::Share, "Share"),
         ] {
@@ -603,6 +622,7 @@ impl App {
                 match icon {
                     Icon::Folder => self.editor.split_explorer = !self.editor.split_explorer,
                     Icon::Share => self.share_session(),
+                    Icon::Sliders => self.desktop.properties = !self.desktop.properties,
                     _ if self.view == View::Browser => self.desktop.browser.split = false,
                     _ => self.goto_view(if self.view == View::Split {
                         View::Sessions
@@ -836,6 +856,23 @@ enum ResponseAction {
     Apply(String),
 }
 
+fn thought_steps(text: &str) -> Vec<&str> {
+    let paragraphs: Vec<&str> = text
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if paragraphs.len() > 1 {
+        return paragraphs;
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if lines.len() > 1 { lines } else { paragraphs }
+}
+
 impl Chat {
     fn transcript(
         &mut self,
@@ -848,7 +885,7 @@ impl Chat {
         let mut action = None;
         let can_apply = !self.waiting && !self.stopped;
         let mut history = child(ui, r, "transcript");
-        let speaker_name = self.agent_name();
+        let speaker_name = self.agent_name().to_owned();
         let bubble_w = if theme::desktop() { column_width - 24. } else { column_width * 0.78 };
         let scroll = ScrollArea::vertical().id_salt(self.tab_id).stick_to_bottom(true);
         scroll_column(
@@ -866,6 +903,29 @@ impl Chat {
                 let clip = ui.clip_rect().expand(100.);
                 // Spread replay and resize work across frames. Visible rows always render.
                 let mut offscreen_budget = 24;
+                let active_turn_start = self
+                    .items
+                    .iter()
+                    .rposition(|it| matches!(it, ChatItem::User(_)));
+                let live_thought_idx = if self.waiting && self.connected && !self.stopped {
+                    self.items
+                        .iter()
+                        .enumerate()
+                        .skip(active_turn_start.map_or(0, |idx| idx + 1))
+                        .rev()
+                        .find_map(|(idx, it)| match it {
+                            ChatItem::Thought { .. } => Some(idx),
+                            ChatItem::Assistant(_) => None,
+                            _ => None,
+                        })
+                        .filter(|&idx| {
+                            !self.items[idx + 1..]
+                                .iter()
+                                .any(|it| matches!(it, ChatItem::Assistant(_)))
+                        })
+                } else {
+                    None
+                };
                 for (i, item) in self.items.iter_mut().enumerate() {
                     if hide_thoughts && matches!(item, ChatItem::Thought { .. }) {
                         continue;
@@ -875,26 +935,29 @@ impl Chat {
                     let bytes = match item {
                         ChatItem::User(text)
                         | ChatItem::Assistant(text)
-                        | ChatItem::Notice(text)
-                        | ChatItem::Thought { text, .. } => text.len(),
+                        | ChatItem::Notice(text) => text.len(),
+                        ChatItem::Thought { text, expanded } => {
+                            text.len() + usize::from(*expanded)
+                        }
                         ChatItem::Tool(tool) => {
                             tool.status.len() + tool.output.len() + usize::from(tool.expanded)
                         }
                     };
                     let size = &mut layout.rows[i];
-                    let expanded_tool = matches!(item, ChatItem::Tool(tool) if tool.expanded);
+                    let expanded_row = matches!(item, ChatItem::Tool(tool) if tool.expanded)
+                        || matches!(item, ChatItem::Thought { expanded: true, .. });
                     let top = ui.next_widget_position().y;
                     let height = size.estimated_height(bytes, layout.width);
                     let offscreen = top > clip.bottom() || top + height < clip.top();
                     if offscreen
-                        && !expanded_tool
+                        && !expanded_row
                         && size.skip_offscreen(ui, bytes, height, &mut offscreen_budget)
                     {
                         continue;
                     }
                     let list = &mut *ui;
                     let id = list.scope_id().with(("item", self.tab_id, i));
-                    let ui = &mut list.new_child(UiBuilder::new().scope_id(id));
+                    let ui = &mut list.new_child(UiBuilder::new().id_salt(id));
                     let t = if offscreen || size.height > 0. {
                         1.
                     } else {
@@ -962,7 +1025,7 @@ impl Chat {
                                 ui.painter().text(
                                     pos2(head.left() + 26., head.center().y),
                                     Align2::LEFT_CENTER,
-                                    speaker_name,
+                                    speaker_name.as_str(),
                                     semi(14.),
                                     theme::fg(),
                                 );
@@ -1014,7 +1077,11 @@ impl Chat {
                             ui.add_space(if theme::desktop() { 6. } else { 12. });
                         }
                         ChatItem::Thought { text, expanded } => {
-                            let (row_r, resp) = hover_row(ui, 28.);
+                            let is_live = live_thought_idx == Some(i);
+                            let steps = thought_steps(text);
+                            let words = text.split_whitespace().count() as u64;
+                            let (row_r, resp) = hover_row(ui, 26.);
+                            let resp_id = resp.id;
                             let dir = chevron_dir(ui, &resp, *expanded);
                             art::chevron(
                                 ui.painter(),
@@ -1022,46 +1089,146 @@ impl Chat {
                                 dir,
                                 theme::sub(),
                             );
-                            ui.painter().text(
+                            let pulse = if is_live {
+                                ui.ctx().request_repaint();
+                                0.55 + 0.45 * ((ui.input(|i| i.time) * 4.5).sin() as f32)
+                            } else {
+                                0.75
+                            };
+                            ui.painter().circle_filled(
                                 pos2(row_r.left() + 22., row_r.center().y),
-                                Align2::LEFT_CENTER,
-                                "Thought",
-                                FontId::proportional(12.5),
-                                theme::fg2(),
+                                if is_live { 3.2 } else { 2.6 },
+                                theme::accent().gamma_multiply(pulse),
                             );
-                            if !*expanded {
-                                text_fit(
-                                    ui,
-                                    pos2(row_r.left() + 78., row_r.top() + 6.),
-                                    text.trim(),
-                                    12.5,
+                            let label = if is_live {
+                                "Thinking…"
+                            } else {
+                                "Thought process"
+                            };
+                            let label_r = ui.painter().text(
+                                pos2(row_r.left() + 31., row_r.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                semi(12.),
+                                if is_live { theme::fg() } else { theme::fg2() },
+                            );
+                            let meta = if steps.len() > 1 {
+                                format!(
+                                    "{} · {}",
+                                    count_label(steps.len() as u64, "step", "steps"),
+                                    count_label(words, "word", "words"),
+                                )
+                            } else if words > 0 {
+                                count_label(words, "word", "words")
+                            } else {
+                                String::new()
+                            };
+                            let mut cursor_x = label_r.right() + 8.;
+                            if !meta.is_empty() && row_r.right() - cursor_x > 70. {
+                                let meta_r = ui.painter().text(
+                                    pos2(cursor_x, row_r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &meta,
+                                    FontId::proportional(11.),
                                     theme::sub(),
-                                    row_r.width() - 88.,
                                 );
+                                cursor_x = meta_r.right() + 10.;
                             }
-                            if resp.clicked() {
+                            if !*expanded {
+                                let preview = if is_live {
+                                    steps.last().copied().unwrap_or(text.trim())
+                                } else {
+                                    steps.first().copied().unwrap_or(text.trim())
+                                };
+                                let avail = row_r.right() - cursor_x - 8.;
+                                if avail > 40. && !preview.is_empty() {
+                                    centered_label(
+                                        ui,
+                                        pos2(cursor_x, row_r.center().y),
+                                        preview,
+                                        FontId::proportional(11.5),
+                                        theme::sub(),
+                                        avail,
+                                    );
+                                }
+                            }
+                            if resp
+                                .on_hover_text(if *expanded {
+                                    "Hide reasoning path"
+                                } else {
+                                    "Show reasoning path"
+                                })
+                                .clicked()
+                            {
                                 *expanded = !*expanded;
                             }
                             if *expanded {
                                 ui.multiply_opacity(motion::appear(
                                     ui.ctx(),
-                                    resp.id.with("details"),
+                                    resp_id.with("details"),
                                     motion::OPEN,
                                 ));
                                 Frame::new()
-                                    .fill(theme::surface())
+                                    .fill(theme::surface_alt())
                                     .stroke(Stroke::new(1., theme::border_subtle()))
                                     .corner_radius(10)
-                                    .inner_margin(Margin::symmetric(12, 10))
+                                    .inner_margin(Margin::symmetric(12, 9))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.add(
-                                            Label::new(
-                                                RichText::new(text.as_str()).size(13.).color(theme::sub()),
-                                            )
-                                            .wrap()
-                                            .selectable(true),
-                                        );
+                                        ui.spacing_mut().item_spacing.y = 7.;
+                                        let mut rail_x = 0.;
+                                        let mut first_dot_y = None;
+                                        let mut last_dot_y = None;
+                                        let shown_steps: Vec<&str> = if steps.is_empty() {
+                                            vec![text.trim()]
+                                        } else {
+                                            steps
+                                        };
+                                        for (step_idx, step) in shown_steps.iter().enumerate() {
+                                            ui.horizontal_top(|ui| {
+                                                let (dot_r, _) = ui.allocate_exact_size(
+                                                    vec2(12., 16.),
+                                                    Sense::hover(),
+                                                );
+                                                let dot_c = pos2(dot_r.center().x, dot_r.top() + 8.);
+                                                rail_x = dot_c.x;
+                                                if first_dot_y.is_none() {
+                                                    first_dot_y = Some(dot_c.y);
+                                                }
+                                                last_dot_y = Some(dot_c.y);
+                                                let is_active_step =
+                                                    is_live && step_idx + 1 == shown_steps.len();
+                                                ui.painter().circle_filled(
+                                                    dot_c,
+                                                    if is_active_step { 3.2 } else { 2.4 },
+                                                    if is_active_step {
+                                                        theme::accent()
+                                                    } else {
+                                                        theme::sub()
+                                                    },
+                                                );
+                                                ui.add(
+                                                    Label::new(
+                                                        RichText::new(*step)
+                                                            .size(12.5)
+                                                            .color(theme::fg2()),
+                                                    )
+                                                    .wrap()
+                                                    .selectable(true),
+                                                );
+                                            });
+                                        }
+                                        if let (Some(y0), Some(y1)) = (first_dot_y, last_dot_y)
+                                            && y1 > y0
+                                        {
+                                            ui.painter().line_segment(
+                                                [pos2(rail_x, y0 + 3.), pos2(rail_x, y1 - 3.)],
+                                                Stroke::new(
+                                                    1.5,
+                                                    theme::accent().gamma_multiply(0.35),
+                                                ),
+                                            );
+                                        }
                                     });
                             }
                             ui.add_space(6.);
@@ -1150,12 +1317,23 @@ impl Chat {
                     list.add_space(height);
                 }
                 if self.waiting && self.connected && !self.stopped && theme::desktop() {
-                    ui.add_space(20.);
-                    ui.label(RichText::new("Working...").size(13.).color(theme::sub()));
+                    ui.add_space(14.);
+                    ui.horizontal(|ui| {
+                        art::devin_thinking_spinner(ui, 15., theme::primary());
+                        ui.label(
+                            RichText::new(if live_thought_idx.is_some() {
+                                "Thinking…"
+                            } else {
+                                "Working…"
+                            })
+                            .size(13.)
+                            .color(theme::sub()),
+                        );
+                    });
                 } else if self.waiting {
                     ui.horizontal(|ui| {
                         ui.add_space(4.);
-                        ui.spinner();
+                        art::devin_thinking_spinner(ui, 15., theme::primary());
                         ui.label(
                             RichText::new(if !self.connected {
                                 format!("Connecting to {speaker_name}...")
@@ -1231,6 +1409,7 @@ impl App {
             model_picker::mode_rect(c, 70., width)
         };
         let mode = model_picker::mode_button(ui, mode_r, "chat_mode", &active_mode);
+        self.native.menu(ui, &mode, native::Menu::Mode, &active_mode.name);
         let mut next_mode = model_picker::show_mode_menu(&mode, &modes, &cur_mode);
         if next_mode.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
             next_mode = model_picker::cycle_mode(&modes, &cur_mode);
@@ -1291,7 +1470,7 @@ impl App {
             return;
         }
 
-        self.prompt_field(ui, c, false, self.queue_space(), radius, running_cloud);
+        let enter_send = self.prompt_field(ui, c, false, self.queue_space(), radius, running_cloud);
         let has_draft = !self.draft.trim().is_empty() || !self.attachments.is_empty();
         let mut send = layout.send(c);
         let y = send.center().y;
@@ -1306,7 +1485,7 @@ impl App {
                 format!("Stop Devin ({}Shift+Backspace)", platform::SHORTCUT)
             }
         } else {
-            format!("Send ({}Enter)", platform::SHORTCUT)
+            "Send (Enter)".to_string()
         };
         let (send_resp, menu_action) = if stop_only {
             let resp = hit(ui, send, "chat_stop").on_hover_text(primary_tip);
@@ -1339,8 +1518,12 @@ impl App {
                 self.prefs.desktop.queue,
                 self.chat.id.is_some(),
             );
+            self.native.menu(ui, &more, native::Menu::SendOptions, "More send options");
             (main, action)
         };
+        let send_clicked = send_resp.clicked();
+        let send_clicked = self.native.send_button(ui, &send_resp, self.chat.tab_id, self.chat.waiting,
+            self.chat.waiting || has_draft) || send_clicked;
         let mut do_send = false;
         let mut do_queue = false;
         let mut do_side_chat = false;
@@ -1357,7 +1540,7 @@ impl App {
             None => {}
         }
         if self.chat.waiting {
-            self.stop_if_requested(ui, send_resp.clicked() || do_stop);
+            self.stop_if_requested(ui, send_clicked || do_stop);
             let shortcut = has_draft
                 && !self.editor.picker_open()
                 && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -1395,8 +1578,9 @@ impl App {
                 }
             }
         } else {
-            let clicked = send_resp.clicked()
+            let clicked = send_clicked
                 || do_send
+                || enter_send
                 || (!self.editor.picker_open()
                     && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)));
             if do_side_chat {
@@ -1497,10 +1681,11 @@ impl App {
             let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
             let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
 
+            let usage_slot = if self.chat.usage.size > 0 { 26. } else { 0. };
             let folder_limit = if model_picker::extra_height(c.width()) > 0. {
                 voice_left
             } else {
-                model_r.left() - 4.
+                model_r.left() - 4. - usage_slot
             };
             let folder_w =
                 model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
@@ -1514,10 +1699,12 @@ impl App {
                 &self.git.info.branch,
                 folder_icon_only,
             );
+            self.native.menu(ui, &folder, native::Menu::Folder, &model_picker::folder_name(&self.folder));
             let folder_action =
                 model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
             (model, folder_action)
         };
+        self.native.menu(ui, &model, native::Menu::Model, &model_name);
         let outcome = model_picker::show_menu(
             &model,
             &mut self.model_picker_state,
@@ -1534,6 +1721,7 @@ impl App {
             &cur_speed,
             self.chat.is_aicore(),
         );
+        let switching_model = outcome.model.is_some();
         if let Some(m) = outcome.model {
             self.remember_model(m.clone(), self.chat.is_aicore());
             if let Some(req) = self.chat.set_config("model", &m)
@@ -1552,7 +1740,13 @@ impl App {
         }
         if let Some(sp) = outcome.speed {
             self.remember_speed(sp.clone());
-            if let Some(req) = self.chat.set_config("speed", &sp)
+            let target = if switching_model {
+                Some(sp)
+            } else {
+                self.chat.config.speed.speed_change(&sp)
+            };
+            if let Some(target) = target
+                && let Some(req) = self.chat.set_config("speed", &target)
                 && let Some(t) = &self.transport
             {
                 t.send(req);
@@ -1571,113 +1765,304 @@ impl App {
         let usage = &self.chat.usage;
         if usage.size > 0 {
             let pct = (usage.used as f64 / usage.size as f64 * 100.).min(100.);
-            let label = if usage.total_acus > 0. {
-                format!("{pct:.0}% context · {:.2} ACU", usage.total_acus)
-            } else {
-                format!("{pct:.0}% context")
-            };
-            let w = text_width(ui, &label, FontId::proportional(11.5));
-            let usage_r = rect(pos2(model.rect.left() - 8. - w, y - 8.), w, 16.);
-            if usage_r.left() > mode_r.right() + 8. {
-                p.text(
-                    usage_r.left_center(),
-                    Align2::LEFT_CENTER,
-                    &label,
-                    FontId::proportional(11.5),
-                    theme::sub(),
-                );
-                ui.interact(usage_r, ui.scope_id().with("chat_usage"), Sense::hover())
-                    .on_hover_text(format!(
-                        "{} of {} tokens · input {} · output {} · cached {}",
-                        usage.used,
-                        usage.size,
-                        usage.input_tokens,
-                        usage.output_tokens,
-                        usage.cached_tokens
-                    ));
+            let usage_r = rect(
+                pos2(model.rect.left() - 8. - 18., model.rect.center().y - 9.),
+                18.,
+                18.,
+            );
+            if usage_r.left() > mode_r.right() + if running_cloud { 8. } else { 34. } {
+                let resp = ui.interact(usage_r, ui.scope_id().with("chat_usage"), Sense::hover());
+                let hover_t = motion::hover(ui.ctx(), &resp);
+                let center = usage_r.center();
+                if hover_t > 0.01 {
+                    p.circle_filled(center, 11., theme::tint((hover_t * 24.) as u8));
+                }
+                let radius = 7.;
+                let stroke_w = 2. + hover_t * 0.4;
+                let color = if pct >= 90. {
+                    theme::red()
+                } else if pct >= 70. {
+                    theme::amber()
+                } else {
+                    theme::primary()
+                };
+                let track = theme::sub().gamma_multiply(if theme::is_light() { 0.45 } else { 0.60 });
+                p.circle_stroke(center, radius, Stroke::new(stroke_w, track));
+                let raw_frac = (pct / 100.).clamp(0., 1.) as f32;
+                let frac = motion::slide(ui.ctx(), resp.id.with("usage_arc"), raw_frac).clamp(0., 1.);
+                if frac > 0. {
+                    let span = frac.max(0.08) * std::f32::consts::TAU;
+                    let segs = ((span / std::f32::consts::TAU) * 32.).ceil().max(2.) as usize;
+                    let start = -std::f32::consts::FRAC_PI_2;
+                    let pts: Vec<Pos2> = (0..=segs)
+                        .map(|i| {
+                            let a = start + span * (i as f32 / segs as f32);
+                            center + vec2(a.cos(), a.sin()) * radius
+                        })
+                        .collect();
+                    p.add(Shape::line(pts, Stroke::new(stroke_w, color)));
+                }
+                if resp.hovered() && !Popup::is_any_open(ui.ctx()) {
+                    let pct_text = if pct < 10. {
+                        format!("{pct:.1}%")
+                    } else {
+                        format!("{pct:.0}%")
+                    };
+                    let remaining = usage.size.saturating_sub(usage.used);
+                    let cached_text = if usage.cached_tokens > 0 && usage.input_tokens > 0 {
+                        let cache_pct =
+                            (usage.cached_tokens as f64 / usage.input_tokens as f64 * 100.)
+                                .min(100.);
+                        format!("{} ({cache_pct:.0}%)", format_commas(usage.cached_tokens))
+                    } else {
+                        format_commas(usage.cached_tokens)
+                    };
+                    let detail_row = |ui: &mut Ui, label: &str, value: String| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(label).size(11.5).color(theme::sub()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(value).font(semi(11.5)).color(theme::fg()));
+                            });
+                        });
+                    };
+                    Popup::from_response(&resp)
+                        .kind(PopupKind::Tooltip)
+                        .align(RectAlign::TOP_END)
+                        .gap(8.)
+                        .width(268.)
+                        .sense(Sense::hover())
+                        .show(|ui| {
+                            ui.multiply_opacity(motion::appear(
+                                ui.ctx(),
+                                resp.id.with("usage_tip"),
+                                0.12,
+                            ));
+                            ui.spacing_mut().item_spacing.y = 6.;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Context window")
+                                        .font(semi(12.5))
+                                        .color(theme::fg()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(RichText::new(&pct_text).font(semi(12.5)).color(color));
+                                });
+                            });
+                            let (bar_r, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 5.),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                bar_r,
+                                3,
+                                theme::sub().gamma_multiply(0.30),
+                            );
+                            if frac > 0. {
+                                let fill_w = (bar_r.width() * frac).max(4.);
+                                ui.painter().rect_filled(
+                                    rect(bar_r.min, fill_w, bar_r.height()),
+                                    3,
+                                    color,
+                                );
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} / {} tokens",
+                                        format_commas(usage.used),
+                                        format_commas(usage.size)
+                                    ))
+                                    .size(11.5)
+                                    .color(theme::fg2()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{} left", format_commas(remaining)))
+                                            .size(11.)
+                                            .color(theme::sub()),
+                                    );
+                                });
+                            });
+                            Frame::new()
+                                .fill(theme::surface_alt())
+                                .stroke(Stroke::new(1., theme::border_subtle()))
+                                .corner_radius(7)
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 4.;
+                                    detail_row(ui, "Input", format_commas(usage.input_tokens));
+                                    detail_row(ui, "Output", format_commas(usage.output_tokens));
+                                    detail_row(ui, "Cached", cached_text);
+                                    if usage.total_acus > 0. {
+                                        detail_row(ui, "ACUs", format!("{:.2}", usage.total_acus));
+                                    }
+                                    if usage.total_credits > 0. {
+                                        detail_row(
+                                            ui,
+                                            "Credits",
+                                            format!("{:.2}", usage.total_credits),
+                                        );
+                                    }
+                                });
+                        });
+                }
             }
         }
     }
 
-    fn permission_modal(&mut self, ui: &mut Ui) {
-        let Some(req) = self.chat.permissions.first() else {
-            return;
+    /// Non-blocking inline permission card anchored above the composer so the transcript stays scrollable.
+    fn inline_permission_card(
+        &mut self,
+        ui: &mut Ui,
+        left: f32,
+        col_w: f32,
+        bottom: f32,
+    ) -> f32 {
+        let Some(req) = self.chat.permissions.first().cloned() else {
+            return 0.;
         };
         let params = &req["params"];
         let tool = &params["toolCall"];
+        let req_id = ui.scope_id().with(("perm_inline", req["id"].to_string()));
+        let details_id = req_id.with("details_open");
+        let has_input = !tool["rawInput"].is_null();
+        let show_details = has_input
+            && ui.data(|d| d.get_temp::<bool>(details_id).unwrap_or(false));
+        let title = tool["title"].as_str().unwrap_or("Tool request");
+        let title_rows = (text_width(ui, title, FontId::proportional(13.))
+            / (col_w - 64.).max(80.))
+        .ceil()
+        .clamp(1., 2.);
+        let card_h = 92. + title_rows * 17. + if show_details { 116. } else { 0. };
+        let t = motion::appear(ui.ctx(), req_id, 0.18);
+        let shown_h = (card_h + 10.) * t;
+        let card_r = rect(pos2(left, bottom - card_h + (1. - t) * 14.), col_w, card_h);
+        let mut card_ui = ui.new_child(UiBuilder::new().id_salt(req_id).max_rect(card_r));
+        card_ui.multiply_opacity(t);
         let mut answer = None;
-        Modal::new(Id::unique("permission")).show(ui.ctx(), |ui| {
-            ui.set_width(480.);
-            ui.label(
-                RichText::new(format!("{} needs permission", self.chat.agent_name()))
-                    .font(semi(16.))
-                    .color(theme::fg()),
-            );
-            ui.label(
-                RichText::new(if self.chat.is_cloud() {
-                    "Devin Cloud".to_string()
-                } else {
-                    self.folder.display().to_string()
-                })
-                .size(12.)
-                .color(theme::sub()),
-            );
-            ui.add_space(8.);
-            ui.label(
-                RichText::new(tool["title"].as_str().unwrap_or("Tool request"))
-                    .size(13.5)
-                    .color(theme::fg()),
-            );
-            if !tool["rawInput"].is_null() {
-                ui.add_space(6.);
-                Frame::new()
-                    .fill(theme::surface_alt())
-                    .stroke(Stroke::new(1., theme::border_subtle()))
-                    .corner_radius(8)
-                    .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ScrollArea::vertical().max_height(240.).show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{:#}", tool["rawInput"]))
-                                    .monospace()
-                                    .size(12.)
-                                    .color(theme::fg2()),
-                            );
-                        });
-                    });
-            }
-            ui.add_space(12.);
-            ui.horizontal_wrapped(|ui| {
-                if let Some(options) = params["options"].as_array() {
-                    for (i, opt) in options.iter().enumerate() {
-                        let (Some(id), Some(name)) =
-                            (opt["optionId"].as_str(), opt["name"].as_str())
-                        else {
-                            continue;
-                        };
-                        let button = if i == 0 {
-                            Button::new(RichText::new(name).color(theme::on_primary()))
-                                .fill(theme::primary())
+        let mut toggle_details = false;
+        Frame::new()
+            .fill(theme::desktop_card())
+            .stroke(Stroke::new(1., theme::amber().gamma_multiply(0.55)))
+            .corner_radius(12)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(&mut card_ui, |ui| {
+                ui.set_width((col_w - 28.).max(100.));
+                ui.horizontal(|ui| {
+                    let (ic_r, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                    snapicon::paint(
+                        ui.painter(),
+                        ic_r.center(),
+                        snapicon::Icon::ShieldCheck,
+                        14.,
+                        theme::amber(),
+                        0.,
+                    );
+                    ui.label(
+                        RichText::new(format!("{} needs permission", self.chat.agent_name()))
+                            .font(semi(13.))
+                            .color(theme::fg()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if has_input {
+                            let lbl = if show_details { "Hide details" } else { "Details" };
+                            if ui.small_button(lbl).clicked() {
+                                toggle_details = true;
+                            }
+                        }
+                        let scope = if self.chat.is_cloud() {
+                            "Devin Cloud".to_string()
                         } else {
-                            Button::new(name)
+                            model_picker::folder_name(&self.folder)
                         };
-                        if ui.add(button).clicked() {
-                            answer = Some(Some(id.to_owned()));
+                        ui.label(RichText::new(scope).size(11.5).color(theme::sub()));
+                    });
+                });
+                ui.add_space(3.);
+                ui.add(
+                    Label::new(RichText::new(title).size(13.).color(theme::fg2())).truncate(),
+                );
+                if show_details {
+                    ui.add_space(6.);
+                    Frame::new()
+                        .fill(theme::surface_alt())
+                        .stroke(Stroke::new(1., theme::border_subtle()))
+                        .corner_radius(8)
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ScrollArea::vertical().max_height(88.).show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("{:#}", tool["rawInput"]))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(theme::fg2()),
+                                );
+                            });
+                        });
+                }
+                ui.add_space(8.);
+                ui.horizontal_wrapped(|ui| {
+                    let mut first_id = None;
+                    if let Some(options) = params["options"].as_array() {
+                        for (i, opt) in options.iter().enumerate() {
+                            let (Some(id), Some(name)) =
+                                (opt["optionId"].as_str(), opt["name"].as_str())
+                            else {
+                                continue;
+                            };
+                            if i == 0 {
+                                first_id = Some(id.to_owned());
+                            }
+                            let label = if i == 0 {
+                                format!("{name}  [Y]")
+                            } else {
+                                name.to_owned()
+                            };
+                            let button = if i == 0 {
+                                Button::new(RichText::new(label).color(theme::on_primary()))
+                                    .fill(theme::primary())
+                                    .corner_radius(7)
+                            } else {
+                                Button::new(label).corner_radius(7)
+                            };
+                            if ui.add(button).clicked() {
+                                answer = Some(Some(id.to_owned()));
+                            }
                         }
                     }
-                }
-                if ui.button("Cancel request").clicked() {
-                    answer = Some(None);
-                }
+                    if ui
+                        .add(Button::new("Reject  [Esc]").corner_radius(7))
+                        .clicked()
+                    {
+                        answer = Some(None);
+                    }
+                    if answer.is_none() && !ui.ctx().wants_keyboard_input() {
+                        let approved = ui
+                            .ctx()
+                            .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Y));
+                        let rejected = ui
+                            .ctx()
+                            .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                        if approved && let Some(id) = first_id {
+                            answer = Some(Some(id));
+                        } else if rejected {
+                            answer = Some(None);
+                        }
+                    }
+                });
             });
-        });
+        if toggle_details {
+            ui.data_mut(|d| d.insert_temp(details_id, !show_details));
+        }
         if let Some(option) = answer {
             let reply = self.chat.answer(option.as_deref());
             if let Some(t) = &self.transport {
                 t.send(reply);
             }
         }
+        shown_h
     }
 
     pub fn conversation(&mut self, ui: &mut Ui, area: Rect) {
@@ -1761,6 +2146,8 @@ impl App {
             } else {
                 140.
             };
+        let editing = ui.memory(|m| m.has_focus(Id::unique(("chat_prompt", self.chat.tab_id))));
+        let editing = editing || self.native.focused(self.chat.tab_id);
         let compact_reply = compact
             && !running_cloud
             && self.view == View::Split
@@ -1769,7 +2156,7 @@ impl App {
             && self.draft.is_empty()
             && self.attachments.is_empty()
             && self.chat.queue.is_empty()
-            && !ui.memory(|m| m.has_focus(Id::unique(("chat_prompt", self.chat.tab_id))))
+            && !editing
             && !Popup::is_any_open(ui.ctx());
         let composer = if running_cloud {
             rect(
@@ -1781,7 +2168,7 @@ impl App {
                 comp_h,
             )
         } else if compact_reply {
-            rect(pos2(area.left() + 10., area.bottom() - 50.), area.width() - 20., 40.)
+            rect(pos2(left, area.bottom() - 50.), col_w, 40.)
         } else if split {
             rect(
                 pos2(area.left() + 10., area.bottom() - 10. - comp_h),
@@ -1816,6 +2203,9 @@ impl App {
             transcript_bottom -= 32.;
             let mut bar = child(ui, rect(pos2(left, transcript_bottom), col_w, 30.), "queue");
             self.queue_bar(&mut bar);
+        }
+        if !self.chat.permissions.is_empty() {
+            transcript_bottom -= self.inline_permission_card(ui, left, col_w, transcript_bottom);
         }
         let history = Rect::from_x_y_ranges(area.x_range(), top..=transcript_bottom);
         let messages = Rect::from_x_y_ranges(left..=left + col_w, history.y_range());
@@ -1933,7 +2323,6 @@ impl App {
         } else {
             self.chat_composer(ui, composer, running_cloud);
         }
-        self.permission_modal(ui);
     }
 
     /// Call controls like the Devin app's call pill: mute, Devin's audio, status, live waveform, hang up.
@@ -1970,7 +2359,7 @@ impl App {
         };
 
         // Hold Space to talk while muted, unless a text field has focus.
-        let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+        let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().wants_keyboard_input();
         if space != call.talking && (call.is_muted() || call.talking) {
             call.talking = space;
             call.set_muted(!space);
@@ -2102,9 +2491,31 @@ impl App {
     }
 }
 
+pub(super) fn format_commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_commas_groups_thousands() {
+        assert_eq!(format_commas(0), "0");
+        assert_eq!(format_commas(36), "36");
+        assert_eq!(format_commas(999), "999");
+        assert_eq!(format_commas(1_000), "1,000");
+        assert_eq!(format_commas(89_683), "89,683");
+        assert_eq!(format_commas(1_048_576), "1,048,576");
+    }
 
     #[test]
     fn dragging_the_pane_edge_detaches_from_the_end_without_moving_the_column() {

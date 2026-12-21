@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// Label for the primary shortcut modifier (egui's `Modifiers::COMMAND`).
+/// Label for the primary shortcut modifier (`Modifiers::COMMAND`).
 pub const SHORTCUT: &str = if cfg!(target_os = "macos") { "Cmd+" } else { "Ctrl+" };
 
 #[cfg(windows)]

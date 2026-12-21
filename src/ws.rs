@@ -24,7 +24,7 @@ pub fn percent_encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::Context;
+    use crate::ui::Context;
     use serde_json::json;
     use std::time::Duration;
 

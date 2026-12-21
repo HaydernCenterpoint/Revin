@@ -33,6 +33,7 @@ impl Chat {
         let dialog = Modal::new(Id::unique(("queued_messages", self.tab_id)))
             .frame(Frame::popup(&ctx.global_style()).inner_margin(18))
             .show(ctx, |ui| {
+                motion::modal(ui, Id::unique(("queued_messages_anim", self.tab_id)));
                 ui.set_width((ctx.content_rect().width() - 64.).clamp(240., 480.));
                 ui.heading("Queued messages");
                 ui.add_space(8.);

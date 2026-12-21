@@ -1,5 +1,5 @@
 use super::{ConfigChoice, config::Setting, devin_cmd};
-use eframe::egui::Context;
+use crate::ui::Context;
 use std::{
     sync::mpsc::{self, Receiver},
     thread,

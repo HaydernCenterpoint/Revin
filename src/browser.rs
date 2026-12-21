@@ -127,7 +127,7 @@ impl Browser {
 
     fn open(
         &mut self,
-        frame: &eframe::Frame,
+        frame: &gpui_kit::Window,
         ctx: &Context,
         bounds: wry::Rect,
     ) -> Result<(), String> {
@@ -161,7 +161,7 @@ impl Browser {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        frame: &eframe::Frame,
+        frame: &gpui_kit::Window,
         area: Rect,
         chatting: bool,
     ) -> Option<String> {

@@ -72,6 +72,58 @@ impl Composer {
     }
 }
 
+fn prompt_return_and_send(
+    ui: &Ui,
+    plain_enter_sends: bool,
+    allow_send: bool,
+) -> (bool, Option<KeyboardShortcut>) {
+    let has_ctrl_enter = ui.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.ctrl || modifiers.command || modifiers.mac_cmd
+            )
+        })
+    });
+    let enter_send = plain_enter_sends
+        && allow_send
+        && ui.input_mut(|i| {
+            let mut hit = false;
+            i.events.retain(|ev| {
+                if let Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = ev
+                    && !modifiers.shift
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                    && !modifiers.alt
+                    && !modifiers.mac_cmd
+                {
+                    hit = true;
+                    return false;
+                }
+                true
+            });
+            hit
+        });
+    let return_key = if has_ctrl_enter {
+        None
+    } else if plain_enter_sends {
+        Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+    } else {
+        Some(KeyboardShortcut::new(Modifiers::NONE, Key::Enter))
+    };
+    (enter_send, return_key)
+}
+
 impl App {
     /// The action strip stays pinned as the editor grows and starts scrolling.
     pub(super) fn prompt_field(
@@ -82,7 +134,7 @@ impl App {
         reserved: f32,
         radius: u8,
         running_cloud: bool,
-    ) {
+    ) -> bool {
         let desktop = theme::desktop();
         let layout = if home {
             Composer::new(r.width(), true)
@@ -110,12 +162,21 @@ impl App {
             composer_toolbar_top(r) - 4.
         };
         let bounds = Rect::from_min_max(pos2(r.left() + padding, top), pos2(right, bottom));
-        let mut input = child(ui, bounds, "prompt");
         let id = if home {
             Id::unique("home_prompt")
         } else {
             Id::unique(("chat_prompt", self.chat.tab_id))
         };
+        // Plain Enter sends on Home and in idle chat; Shift+Enter inserts a newline.
+        let plain_enter_sends = home || (!self.chat.waiting && !self.chat.stopped);
+        let focused = self.native.focused(self.chat.tab_id);
+        let allow_send = focused
+            && !self.editor.picker_open()
+            && !self.desktop.palette
+            && !self.desktop.inbox
+            && !self.desktop.workspaces.open
+            && !Popup::is_any_open(ui.ctx());
+        let (enter_send, _) = prompt_return_and_send(ui, plain_enter_sends, allow_send);
         let queue_hint = running_cloud && self.prefs.desktop.queue && !self.chat.stopped;
         let hint = match (desktop, home) {
             (false, true) => "What should Devin work on?",
@@ -125,66 +186,14 @@ impl App {
             _ if self.prefs.desktop.queue && !self.chat.stopped => "Send to the queue",
             _ => "Guide Devin while it works",
         };
-        let font = if desktop {
-            Composer::font()
-        } else {
-            FontId::proportional(if home { 16. } else { 14.5 })
+        let enter_send = {
+            let prompt_hint = if queue_hint { "Send to the queue (Ctrl+Enter)" } else { hint };
+            let native_enter = self.native_prompt(ui, bounds, prompt_hint, plain_enter_sends, false);
+            enter_send || (native_enter && plain_enter_sends && !self.desktop.palette && !self.desktop.inbox
+                && !self.editor.picker_open() && !Popup::is_any_open(ui.ctx()))
         };
-        let hint = RichText::new(hint)
-            .font(font.clone())
-            .extra_letter_spacing(if desktop { -0.23 } else { 0. });
-        let hint = if queue_hint {
-            let color = if theme::is_light() || theme::high_contrast() {
-                theme::fg2()
-            } else {
-                Color32::from_gray(153)
-            };
-            let mut job = text::LayoutJob::default();
-            let style = TextFormat {
-                extra_letter_spacing: -0.16,
-                ..TextFormat::simple(font.clone(), color)
-            };
-            job.append("Guide Devin while it works, or press ", 0., style.clone());
-            let modifier = if cfg!(target_os = "macos") {
-                " ⌘ "
-            } else {
-                " Ctrl "
-            };
-            for key in [modifier, " ↵ "] {
-                job.append(
-                    key,
-                    2.,
-                    TextFormat {
-                        background: theme::tint(12),
-                        ..TextFormat::simple(FontId::proportional(11.), color)
-                    },
-                );
-            }
-            job.append(" to queue", 1., style);
-            WidgetText::from(job)
-        } else {
-            WidgetText::from(hint)
-        };
-        ScrollArea::vertical().id_salt(id).show(&mut input, |ui| {
-            let prompt = ui.add(
-                TextEdit::multiline(&mut self.draft)
-                    .id(id)
-                    .desired_width(f32::INFINITY)
-                    .min_size(bounds.size())
-                    .desired_rows(1)
-                    .frame(Frame::NONE)
-                    .font(font)
-                    .text_color(theme::fg())
-                    .hint_text(hint),
-            );
-            if self.focus_prompt {
-                prompt.request_focus();
-                self.focus_prompt = false;
-            }
-            if !desktop {
-                focus_outline(&ui.painter().with_clip_rect(r), r, radius, &prompt);
-            }
-        });
+        self.focus_prompt = false;
+        composer_focus(ui, r, radius, id, self.native.focused(self.chat.tab_id));
         let y = if running_cloud {
             layout.toolbar_top(r) + 14.
         } else {
@@ -193,6 +202,7 @@ impl App {
         let start = if desktop { layout.inset + 14. } else { 26. };
         let add_r = Rect::from_center_size(pos2(r.left() + start, y), Vec2::splat(26.));
         let add = hit(ui, add_r, "composer_add").on_hover_text("Add context");
+        self.native.menu(ui, &add, native::Menu::Add, "Add context");
         self.add_menu(&add);
         art::icon_resp(
             ui,
@@ -204,6 +214,7 @@ impl App {
         );
         let slash_r = add_r.translate(vec2(if running_cloud { 29. } else { 28. }, 0.));
         let slash = hit(ui, slash_r, "composer_slash").on_hover_text("Commands and skills");
+        self.native.menu(ui, &slash, native::Menu::Slash, "Commands and skills");
         art::icon_resp(
             ui,
             slash_r.center(),
@@ -214,6 +225,7 @@ impl App {
         );
         self.slash_menu(&slash);
         self.slash_suggestions(ui, r, home);
+        enter_send
     }
 }
 
@@ -242,5 +254,46 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn plain_enter_sends_while_shift_enter_inserts_newline() {
+        let run = |modifiers: Modifiers| {
+            let ctx = Context::default();
+            let id = Id::unique("test_prompt");
+            let mut draft = "hi".to_owned();
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                let r = ui.add(TextEdit::multiline(&mut draft).id(id));
+                r.request_focus();
+            });
+            output.textures_delta.clear();
+            let input = RawInput {
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut sent = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                let focused = ui.ctx().memory(|m| m.has_focus(id));
+                let (s, rk) = prompt_return_and_send(ui, true, focused);
+                sent = s;
+                ui.add(TextEdit::multiline(&mut draft).id(id).return_key(rk));
+            });
+            output.textures_delta.clear();
+            (sent, draft)
+        };
+
+        assert_eq!(run(Modifiers::NONE), (true, "hi".to_owned()));
+        assert_eq!(run(Modifiers::SHIFT), (false, "hi\n".to_owned()));
+        assert_eq!(run(Modifiers::COMMAND), (false, "hi".to_owned()));
+        assert_eq!(
+            run(Modifiers::COMMAND | Modifiers::SHIFT),
+            (false, "hi".to_owned())
+        );
     }
 }

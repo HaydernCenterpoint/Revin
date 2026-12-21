@@ -112,7 +112,7 @@ impl App {
                             let size = preview.resolution_vec2();
                             let small = size * (20. / size.max_elem());
                             ui.image((preview.id(), small)).on_hover_ui(|ui| {
-                                ui.image(preview);
+                                ui.image((preview.id(), size * (240. / size.max_elem()).min(1.)));
                             });
                         }
                         if ui
