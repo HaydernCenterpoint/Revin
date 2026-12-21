@@ -548,10 +548,6 @@ pub fn arrow_up(p: &Painter, c: Pos2, color: Color32) {
     p.add(Shape::line(vec![c + vec2(-4., -1.), c + vec2(0., -5.), c + vec2(4., -1.)], s));
 }
 
-pub fn stop_icon(p: &Painter, c: Pos2, color: Color32) {
-    p.rect_filled(Rect::from_center_size(c, vec2(9., 9.)), 2, color);
-}
-
 /// Official Devin 3-lobe hexagonal mark (normalized to [-0.5, 0.5] from the 48x48 brand SVG).
 const DEVIN_LOGO_VERTS: &[[f32; 2]] = &[
     [-0.02513, -0.0906], [-0.04187, -0.09833], [-0.05945, -0.103], [-0.07747, -0.1045],

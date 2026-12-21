@@ -185,10 +185,6 @@ impl Response {
     pub fn has_focus(&self) -> bool {
         self.ctx.memory(|m| m.has_focus(self.id))
     }
-    pub fn gained_focus(&self) -> bool {
-        self.ctx
-            .memory(|m| m.last_focus != Some(self.id) && m.has_focus(self.id))
-    }
     pub fn lost_focus(&self) -> bool {
         self.ctx
             .memory(|m| m.last_focus == Some(self.id) && !m.has_focus(self.id))
@@ -433,6 +429,17 @@ impl Ui {
         let ctx = self.ctx();
         let hit = r.intersect(self.clip_rect());
         let hover = self.enabled && self.rect_contains_pointer(r);
+        let captured = s.drag && {
+            let pressed = ctx.input(|i| {
+                i.pointer.pressed && i.pointer.start.is_some_and(|p| hit.contains(p))
+            });
+            ctx.memory_mut(|m| {
+                if pressed {
+                    m.captured.insert(id);
+                }
+                m.captured.contains(&id)
+            })
+        };
         let (clicked, dragging, stopped) = ctx.input(|i| {
             let p = &i.pointer;
             let started = p.start.is_some_and(|p| hit.contains(p));
@@ -443,8 +450,8 @@ impl Ui {
                     && self.enabled
                     && ((hover && started && p.released && !p.was_dragging)
                         || i.events.contains(&Event::Activate(id))),
-                s.drag && started && self.enabled && drag_active && p.down,
-                s.drag && started && self.enabled && drag_ended && p.released,
+                captured && self.enabled && drag_active && p.down,
+                captured && self.enabled && drag_ended && p.released,
             )
         });
         if s.click || s.drag {

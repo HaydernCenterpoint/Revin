@@ -572,6 +572,22 @@ fn scroll_column(pane: &mut Ui, scroll: ScrollArea, width: f32, contents: impl F
         });
 }
 
+/// Drag handle for the vertical edge at `x`.
+fn divider(ui: &Ui, id: &str, x: f32, area: Rect) -> Response {
+    let handle = rect(pos2(x - 4., area.top()), 9., area.height());
+    ui.interact(handle, Id::unique(id), Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::ResizeHorizontal)
+}
+
+fn paint_divider(ui: &Ui, drag: &Response, x: f32, area: Rect) {
+    let active = drag.hovered() || drag.dragged();
+    if drag.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+    let (width, ink) = if active { (2., theme::primary()) } else { (1., theme::border()) };
+    ui.painter().vline(x, area.y_range(), Stroke::new(width, ink));
+}
+
 fn stamp(s: &str) -> i64 {
     cloud::parse_time(s).map(|t| t.timestamp()).unwrap_or(0)
 }
@@ -1748,11 +1764,7 @@ impl App {
             .split_fraction
             .map_or(default, |f| f * width);
         let mut x = area.left() + left.clamp(minimum, width - minimum);
-        let handle = rect(pos2(x - 3., area.top()), 7., area.height());
-        let drag = ui
-            .interact(handle, Id::unique("split_divider"), Sense::click_and_drag())
-            .on_hover_cursor(CursorIcon::ResizeHorizontal)
-            .on_hover_text("Drag to resize · Double-click to reset");
+        let drag = divider(ui, "split_divider", x, area);
         if drag.dragged()
             && let Some(pointer) = drag.interact_pointer_pos()
         {
@@ -1767,12 +1779,7 @@ impl App {
         if drag.drag_stopped() || drag.double_clicked() {
             self.save_prefs();
         }
-        let ink = if drag.hovered() || drag.dragged() {
-            theme::primary()
-        } else {
-            theme::border()
-        };
-        ui.painter().vline(x, area.y_range(), Stroke::new(1., ink));
+        paint_divider(ui, &drag, x, area);
         x
     }
 
@@ -2028,7 +2035,7 @@ impl App {
             let w =
                 (text_width(ui, &message, FontId::proportional(13.)) + 56.).min(area.width() - 40.);
             let bar = Rect::from_center_size(
-                pos2(area.center().x, area.bottom() - 34. + (1. - t) * 18.),
+                pos2(area.center().x, area.top() + 62. - (1. - t) * 18.),
                 vec2(w, 32.),
             );
             ui.painter().rect_filled(bar, 9, theme::surface());
@@ -2347,3 +2354,40 @@ fn sidebar_width_interpolates_without_overshoot() {
     assert!(mid > rail::RAIL_W && mid < SIDEBAR_W);
 }
 
+#[test]
+fn a_divider_follows_the_pointer_past_its_own_width() {
+    let ctx = Context::default();
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(600., 300.));
+    let mut x = 200.;
+    let mut frame = |events: Vec<Event>| {
+        let input = RawInput { events, screen_rect: Some(area), focused: true, ..Default::default() };
+        let mut stopped = false;
+        let mut output = ctx.run_ui(input, |ui| {
+            let drag = divider(ui, "test_divider", x, area);
+            if drag.dragged()
+                && let Some(pointer) = drag.interact_pointer_pos()
+            {
+                x = pointer.x;
+            }
+            stopped = drag.drag_stopped();
+        });
+        output.textures_delta.clear();
+        (x, stopped)
+    };
+    let button = |x, pressed| Event::PointerButton {
+        pos: pos2(x, 100.),
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let to = |x| Event::PointerMoved(pos2(x, 100.));
+    frame(vec![to(200.)]);
+    frame(vec![button(200., true)]);
+    for target in [210., 260., 340., 290.] {
+        assert_eq!(frame(vec![to(target)]).0, target);
+    }
+    assert!(frame(vec![button(290., false)]).1);
+    // A press elsewhere must not move it.
+    frame(vec![button(500., true)]);
+    assert_eq!(frame(vec![to(450.)]).0, 290.);
+}

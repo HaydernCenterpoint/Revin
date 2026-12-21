@@ -905,7 +905,7 @@ impl Chat {
         let can_apply = !self.waiting && !self.stopped;
         let mut history = child(ui, r, "transcript");
         let speaker_name = self.agent_name().to_owned();
-        let bubble_w = if theme::desktop() { column_width - 24. } else { column_width * 0.78 };
+        let bubble_w = (column_width * 0.8).max(120.);
         let scroll = ScrollArea::vertical().id_salt(self.tab_id).stick_to_bottom(true);
         scroll_column(
             &mut history,
@@ -988,38 +988,32 @@ impl Chat {
                     ui.multiply_opacity(t);
                     match item {
                         ChatItem::User(body) => {
-                            ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                                let (fill, stroke) = if theme::desktop() {
-                                    let color = if theme::is_light() {
-                                        Color32::from_gray(242)
-                                    } else {
-                                        theme::surface_alt()
-                                    };
-                                    (color, Stroke::NONE)
-                                } else if theme::is_light() {
-                                    (
-                                        theme::primary().gamma_multiply(0.11),
-                                        Stroke::new(1., theme::primary().gamma_multiply(0.24)),
-                                    )
-                                } else {
-                                    (theme::surface_alt(), Stroke::new(1., theme::border()))
-                                };
+                            let fill = if theme::is_light() {
+                                Color32::from_gray(238)
+                            } else {
+                                theme::surface_alt()
+                            };
+                            let text = RichText::new(body.as_str())
+                                .size(13.5)
+                                .line_height(Some(20.))
+                                .color(theme::fg());
+                            let font = FontId::proportional(13.5);
+                            let wrap = bubble_w - 28.;
+                            let galley = ui.painter().layout(body.clone(), font, theme::fg(), wrap);
+                            let width = (galley.size().x.ceil() + 2.).min(wrap);
+                            let column = ui.available_rect_before_wrap();
+                            let slot = Rect::from_min_max(
+                                pos2(column.right() - width - 28., column.top()),
+                                column.max,
+                            );
+                            ui.scope_builder(UiBuilder::new().max_rect(slot), |ui| {
                                 Frame::new()
                                     .fill(fill)
-                                    .stroke(stroke)
-                                    .corner_radius(14)
+                                    .corner_radius(16)
                                     .inner_margin(Margin::symmetric(14, 9))
                                     .show(ui, |ui| {
-                                        let text = RichText::new(body.as_str())
-                                            .size(13.5)
-                                            .line_height(Some(20.))
-                                            .color(theme::fg());
-                                        ui.set_max_width(bubble_w);
-                                        ui.add(
-                                            Label::new(text)
-                                            .wrap()
-                                            .selectable(true),
-                                        );
+                                        ui.set_width(width);
+                                        ui.add(Label::new(text).wrap().selectable(true));
                                     });
                             });
                             ui.add_space(if theme::desktop() { 18. } else { 16. });
@@ -2175,18 +2169,6 @@ impl App {
             } else {
                 140.
             };
-        let editing = ui.memory(|m| m.has_focus(Id::unique(("chat_prompt", self.chat.tab_id))));
-        let editing = editing || self.native.focused(self.chat.tab_id);
-        let compact_reply = compact
-            && !running_cloud
-            && self.view == View::Split
-            && self.transport.is_some()
-            && !self.focus_prompt
-            && self.draft.is_empty()
-            && self.attachments.is_empty()
-            && self.chat.queue.is_empty()
-            && !editing
-            && !Popup::is_any_open(ui.ctx());
         let composer = if running_cloud {
             rect(
                 pos2(
@@ -2196,8 +2178,6 @@ impl App {
                 width,
                 comp_h,
             )
-        } else if compact_reply {
-            rect(pos2(left, area.bottom() - 50.), col_w, 40.)
         } else if split {
             rect(
                 pos2(area.left() + 10., area.bottom() - 10. - comp_h),
@@ -2277,75 +2257,7 @@ impl App {
                 art::vertical_gradient(ui.painter(), fade, top, Color32::TRANSPARENT);
             }
         }
-        if compact_reply {
-            ui.painter().hline(
-                area.x_range(),
-                composer.top() - 11.,
-                Stroke::new(1., theme::border()),
-            );
-            ui.painter().rect_filled(composer, 10, theme::surface());
-            ui.painter().rect_stroke(
-                composer,
-                10,
-                Stroke::new(
-                    1.,
-                    if theme::is_light() {
-                        Color32::from_black_alpha(31)
-                    } else {
-                        theme::tint(31)
-                    },
-                ),
-                StrokeKind::Inside,
-            );
-            // Align Inter's baseline to the 18-point line in the collapsed reply.
-            let mut edit = composer.translate(vec2(0., -2.));
-            edit.min.x += 13.;
-            edit.max.x = composer.right() - 36.;
-            let reply = ui.place(
-                edit,
-                TextEdit::singleline(&mut self.draft)
-                    .id(Id::unique(("chat_prompt", self.chat.tab_id)))
-                    .frame(Frame::NONE)
-                    .align(Align2::LEFT_CENTER)
-                    .min_size(edit.size())
-                    .font(FontId::proportional(13.))
-                    .hint_text(RichText::new("Reply…").size(13.))
-                    .desired_width(edit.width()),
-            );
-            let center = composer.right_center() - vec2(24., 0.);
-            let action = Rect::from_center_size(center, Vec2::splat(22.));
-            ui.painter().rect_filled(action, 6, theme::tint(16));
-            if self.chat.waiting {
-                let label = if self.chat.stopped {
-                    "Disconnect"
-                } else {
-                    "Stop Devin"
-                };
-                let stop = hit(ui, action, "compact_stop").on_hover_text(label);
-                art::stop_icon(ui.painter(), center, theme::fg());
-                self.stop_if_requested(ui, stop.clicked());
-            } else {
-                let stroke = Stroke::new(1., theme::tint(128));
-                let tip = center + vec2(4.5, 0.);
-                ui.painter()
-                    .line_segment([center - vec2(5., 0.), tip], stroke);
-                for dy in [-3.5, 3.5] {
-                    ui.painter()
-                        .line_segment([tip, tip + vec2(-3.5, dy)], stroke);
-                }
-                if ui
-                    .interact(action, reply.id.with("expand"), Sense::click())
-                    .clicked()
-                {
-                    reply.request_focus();
-                }
-            }
-            if reply.gained_focus() {
-                ui.ctx().request_repaint();
-            }
-        } else {
-            self.chat_composer(ui, composer, running_cloud);
-        }
+        self.chat_composer(ui, composer, running_cloud);
     }
 
     /// Call controls like the Devin app's call pill: mute, Devin's audio, status, live waveform, hang up.

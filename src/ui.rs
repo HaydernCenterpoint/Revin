@@ -551,6 +551,8 @@ pub struct Memory {
     pub selection_start: Option<Pos2>,
     pub selection_end: Option<Pos2>,
     pub scroll_to: Option<(Rect, Option<Align>)>,
+    /// Widgets under the pointer when it went down. They keep the drag even if they move away.
+    pub captured: HashSet<Id>,
 }
 impl Memory {
     pub fn has_focus(&self, id: Id) -> bool {
@@ -815,6 +817,7 @@ impl Context {
             m.last_focus = m.focus;
             m.focus_request = None;
             if pointer.pressed {
+                m.captured.clear();
                 m.focus = None;
                 m.selection.clear();
                 m.selection_start = pointer.pos;

@@ -76,6 +76,7 @@ pub enum ActivitySource {
 pub struct Preferences {
     pub board: board::Board,
     pub split_fraction: Option<f32>,
+    pub explorer_width: Option<f32>,
     pub zoom: f32,
     /// None follows system settings. Older explicit boolean choices deserialize as Some.
     pub high_contrast: Option<bool>,
@@ -108,6 +109,7 @@ impl Default for Preferences {
         Self {
             board: Default::default(),
             split_fraction: None,
+            explorer_width: None,
             zoom: 1.,
             high_contrast: None,
             keep_errors: false,
@@ -518,6 +520,7 @@ impl App {
             if ui.button("Reset session filters and layout").clicked() {
                 p.board = Default::default();
                 p.split_fraction = None;
+                p.explorer_width = None;
                 self.search.clear();
                 changed = true;
             }

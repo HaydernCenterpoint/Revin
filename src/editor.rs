@@ -806,13 +806,25 @@ impl App {
             self.explorer(&mut child(ui, explorer, "stacked_explorer"), explorer);
             area.min.y = explorer.bottom();
         } else if show_explorer {
-            let width = if desktop_editor && area.width() >= 540. {
-                260.
-            } else {
-                248.
-            };
+            let most = (area.width() - 240.).min(560.);
+            let mut width = self.prefs.desktop.explorer_width.unwrap_or(248.).clamp(180., most);
+            let bounds = area;
+            let drag = divider(ui, "explorer_divider", area.left() + width, area);
+            if drag.dragged()
+                && let Some(pointer) = drag.interact_pointer_pos()
+            {
+                width = (pointer.x - area.left()).clamp(180., most);
+                self.prefs.desktop.explorer_width = Some(width);
+            }
+            if drag.double_clicked() {
+                self.prefs.desktop.explorer_width = None;
+            }
+            if drag.drag_stopped() || drag.double_clicked() {
+                self.save_prefs();
+            }
             self.explorer(ui, rect(area.min, width, area.height()));
             area.min.x += width;
+            paint_divider(ui, &drag, area.left(), bounds);
         }
         let p = ui.painter().clone();
         if self.editor.is_empty() {
