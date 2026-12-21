@@ -62,6 +62,10 @@ pub struct Prefs {
     pub aicore: crate::byom::AicorePrefs,
     #[serde(default)]
     pub cloud: CloudPrefs,
+    /// Pictures picked here, by local bot id or cloud avatar URL: kind (0 cog, 1 icon, 2 image),
+    /// shape and color.
+    #[serde(default)]
+    pub bot_avatars: std::collections::HashMap<String, (u8, usize, usize)>,
 }
 
 /// Devin Cloud has its own modes and models. The choices come from the last cloud session.

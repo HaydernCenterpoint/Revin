@@ -319,6 +319,16 @@ pub fn paint(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32, p
     }
 }
 
+/// Lines (with whether they close) and dots of an icon at rest, on its 24 unit grid.
+#[allow(clippy::type_complexity)]
+pub fn geometry(icon: Icon) -> (Vec<(&'static [[f32; 2]], bool)>, Vec<([f32; 2], f32)>) {
+    let def = icon_def(icon);
+    (
+        def.paths.iter().map(|p| (p.pts, p.closed)).collect(),
+        def.dots.iter().map(|d| (d.pos, d.r)).collect(),
+    )
+}
+
 /// Paints a SnapIcon that runs its signature hover animation whenever `resp` is hovered or clicked.
 pub fn paint_resp(
     ui: &Ui,

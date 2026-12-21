@@ -23,8 +23,6 @@ pub struct Horizon {
     /// the sidebar or the terminal reveals or covers it without stretching it.
     pub canvas: Rect,
     pub animated: bool,
-    /// Hold the horizon still behind screens with text to read.
-    pub still: bool,
     worker: Option<horizon::Worker>,
 }
 
@@ -230,7 +228,6 @@ impl Horizon {
             glass_horizon: horizon,
             canvas: Rect::NOTHING,
             animated: true,
-            still: false,
             worker: None,
         }
     }
@@ -273,7 +270,8 @@ impl Horizon {
             ui.painter().rect_filled(painted, 0, theme::bg());
             return painted;
         }
-        let moving = self.animated && !(horizon && self.still) && ui.input(|i| i.focused);
+        // A minimized window is never drawn, so this stops by itself there.
+        let moving = self.animated;
         if moving {
             self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
             // The drift is slow, and every frame rebuilds the whole UI, so 30 fps is enough.
@@ -363,7 +361,7 @@ impl Horizon {
             let texture = ui.ctx().load_texture("lights", image, TextureOptions::LINEAR);
             self.grain = Some((texture, size, id, false));
         }
-        if self.animated && !self.still && ui.input(|i| i.focused) {
+        if self.animated {
             self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
             let worker = self.worker.get_or_insert_with(|| horizon::Worker::new(ui.ctx()));
             if let Some(frame) = worker.take()
@@ -751,7 +749,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wave_reuses_static_frames_and_pauses_when_unfocused() {
+    fn wave_reuses_static_frames_and_moves_in_an_inactive_window() {
         let ctx = Context::default();
         let mut art = Horizon::new(&ctx);
         let mut frame = |animated, focused, width| {
@@ -769,7 +767,7 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&first, &frame(false, true, 400.)));
         assert!(!std::sync::Arc::ptr_eq(&first, &frame(false, true, 500.)));
         let moving = frame(true, true, 500.);
-        assert!(std::sync::Arc::ptr_eq(&moving, &frame(true, false, 500.)));
+        assert!(!std::sync::Arc::ptr_eq(&moving, &frame(true, false, 500.)));
         assert!(!std::sync::Arc::ptr_eq(&moving, &frame(true, true, 500.)));
     }
 

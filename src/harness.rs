@@ -470,13 +470,23 @@ impl App {
                 &bot.description
             });
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &bot.name));
-            bots_page::paint_avatar(
+            bots_page::paint_bot_avatar(
                 ui,
-                self.bots_page.avatars.get(&bot.avatar_url),
+                &self.bots_page.avatars,
+                &self.prefs.bot_avatars,
+                &bot.id,
+                &bot.avatar_url,
                 pos2(r.left() + 24., r.center().y),
-                15.,
+                16.,
                 &bot.name,
                 bots_page::bot_accent(Some(bot)),
+                if bot.has_unseen_asks {
+                    cogs::Mood::NeedsYou
+                } else if resp.hovered() {
+                    cogs::Mood::Happy
+                } else {
+                    cogs::Mood::Idle
+                },
             );
             let badge = bot.is_unread || bot.has_unseen_asks;
             let left = r.left() + 48.;

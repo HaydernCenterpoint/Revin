@@ -1,5 +1,6 @@
 //! Native Devin Bots workspace: cloud bots, local aicore bots, inbox tickets and voice/chat composer.
 use super::*;
+use cogs::Mood;
 use agent::ChatItem;
 use bots::LocalBot;
 use snapicon::Icon;
@@ -173,6 +174,10 @@ pub enum AvatarState {
 
 pub enum BotAsyncResult {
     Avatar { url: String, bytes: Result<Vec<u8>, String> },
+    Picture {
+        choice: (u8, usize, usize),
+        result: Result<(String, String), String>,
+    },
     Detail { bot_id: String, result: Result<cloud::BotDetail, String> },
     Templates(Result<Vec<cloud::BotTemplate>, String>),
     CreatedBot(Result<cloud::Bot, String>),
@@ -226,8 +231,9 @@ pub struct BotsPageState {
     pub create_name: String,
     pub create_template_id: Option<String>,
     pub create_instructions: String,
-    /// Fallback avatar (kind: 0=cog, 1=icon, shape_idx, color_idx) for newly created bots without server avatar URLs.
-    pub custom_avatars: HashMap<String, (u8, usize, usize)>,
+    /// Pictures picked here that still have to be written to the preferences.
+    pub new_avatars: Vec<(String, (u8, usize, usize))>,
+    pub picture_open: bool,
     pub settings_name_buf: String,
     pub settings_name_synced_for: String,
     pub settings_budget_buf: String,
@@ -293,7 +299,8 @@ impl Default for BotsPageState {
             create_name: String::new(),
             create_template_id: None,
             create_instructions: String::new(),
-            custom_avatars: HashMap::new(),
+            new_avatars: Vec::new(),
+            picture_open: false,
             settings_name_buf: String::new(),
             settings_name_synced_for: String::new(),
             settings_budget_buf: String::new(),
@@ -386,11 +393,94 @@ impl BotsPageState {
         self.spawn(ctx, move || BotAsyncResult::Templates(cloud::fetch_bot_templates(&org_id)));
     }
 
+    /// Kind, shape and color of the picture selected in the picker.
+    fn avatar_choice(&self) -> (u8, usize, usize) {
+        match self.create_avatar_tab {
+            1 => (1, self.create_icon, self.create_color),
+            2 if self.create_upload_path.is_some() => (2, 0, 0),
+            _ => (0, self.create_cog, self.create_color),
+        }
+    }
+
+    /// Work that turns the selected picture into a PNG and, for a cog, its name.
+    fn avatar_file(&self) -> impl FnOnce() -> Result<(Vec<u8>, Option<String>), String> + Send + 'static {
+        let (kind, shape, color) = self.avatar_choice();
+        let path = self.create_upload_path.clone();
+        move || {
+            let png = match kind {
+                0 => cogs::cog_png(shape, color),
+                1 => cogs::icon_png(BOT_ICON_CHOICES[shape % BOT_ICON_CHOICES.len()], color),
+                _ => path.and_then(|path| square_png(&path)),
+            };
+            let key = (kind == 0).then(|| cogs::avatar_key(shape, color));
+            Ok((png.ok_or("Could not read this picture")?, key))
+        }
+    }
+
     pub fn create_cloud(&mut self, ctx: &Context, org_id: String, name: String, template_id: Option<String>) {
         self.creating_cloud = true;
         self.create_error.clear();
+        let file = self.avatar_file();
         self.spawn(ctx, move || {
-            BotAsyncResult::CreatedBot(cloud::create_cloud_bot(&org_id, &name, template_id.as_deref()))
+            // The picture goes first: without it Devin would assign one of its own.
+            let result = file().and_then(|(png, key)| {
+                let url = cloud::upload_bot_avatar(&org_id, &png, key.as_deref())
+                    .map_err(|e| format!("The picture could not be uploaded. {e}"))?;
+                cloud::create_cloud_bot(&org_id, &name, template_id.as_deref(), &url)
+            });
+            BotAsyncResult::CreatedBot(result)
+        });
+    }
+
+    fn save_cloud_avatar(&mut self, ctx: &Context, bot: &cloud::Bot) {
+        let file = self.avatar_file();
+        let choice = self.avatar_choice();
+        let (id, org) = (bot.id.clone(), bot.org_id.clone());
+        self.spawn(ctx, move || BotAsyncResult::Picture {
+            choice,
+            result: file().and_then(|(png, key)| {
+                let url = cloud::upload_bot_avatar(&org, &png, key.as_deref())?;
+                cloud::patch_bot(&id, &org, serde_json::json!({ "avatar_url": url }))?;
+                Ok((id, url))
+            }),
+        });
+    }
+
+    /// Keep an uploaded picture for a local bot next to its messages.
+    fn save_local_avatar(&mut self, ctx: &Context, bot_id: &str) {
+        let choice = self.avatar_choice();
+        self.new_avatars.push((bot_id.to_owned(), choice));
+        self.avatars.remove(&format!("local:{bot_id}"));
+        if choice.0 == 2 {
+            let file = self.avatar_file();
+            let id = bot_id.to_owned();
+            self.avatars.insert(format!("local:{id}"), AvatarState::Loading);
+            self.spawn(ctx, move || BotAsyncResult::Avatar {
+                bytes: file().and_then(|(png, _)| {
+                    let path = local_avatar_path(&id).ok_or("No data folder")?;
+                    if let Some(dir) = path.parent() {
+                        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                    }
+                    fs::write(path, &png).map_err(|e| e.to_string())?;
+                    Ok(png)
+                }),
+                url: format!("local:{id}"),
+            });
+        }
+    }
+
+    fn request_local_avatar(&mut self, ctx: &Context, bot_id: &str) {
+        let key = format!("local:{bot_id}");
+        if self.avatars.contains_key(&key) {
+            return;
+        }
+        self.avatars.insert(key.clone(), AvatarState::Loading);
+        let path = local_avatar_path(bot_id);
+        self.spawn(ctx, move || BotAsyncResult::Avatar {
+            url: key,
+            bytes: path
+                .ok_or("No data folder".to_owned())
+                .and_then(|path| fs::read(path).map_err(|e| e.to_string())),
         });
     }
 
@@ -482,6 +572,17 @@ impl BotsPageState {
                         }
                     }
                 }
+                BotAsyncResult::Picture { choice, result } => match result {
+                    Ok((id, url)) => {
+                        self.new_avatars.push((url.clone(), choice));
+                        if let Some(bot) = cloud.snap.bots.iter_mut().find(|bot| bot.id == id) {
+                            bot.avatar_url = url;
+                        }
+                        *notice = "Bot picture updated".into();
+                        cloud.refresh(ctx.clone());
+                    }
+                    Err(e) => *notice = format!("Could not update the bot picture: {e}"),
+                },
                 BotAsyncResult::Templates(result) => {
                     self.loading_templates = false;
                     match result {
@@ -495,18 +596,8 @@ impl BotsPageState {
                         self.create_error.clear();
                         self.create_modal = false;
                         self.create_step = 0;
-                        let avatar_choice = match self.create_avatar_tab {
-                            1 => (1u8, self.create_icon, self.create_color),
-                            _ => (0u8, self.create_cog, self.create_color),
-                        };
-                        if bot.avatar_url.is_empty() {
-                            self.custom_avatars.insert(bot.id.clone(), avatar_choice);
-                            if self.create_avatar_tab == 2
-                                && let Some(tex) = self.create_upload_tex.clone()
-                            {
-                                self.avatars
-                                    .insert(format!("local:{}", bot.id), AvatarState::Ready(tex));
-                            }
+                        if !bot.avatar_url.is_empty() {
+                            self.new_avatars.push((bot.avatar_url.clone(), self.avatar_choice()));
                         }
                         self.create_name.clear();
                         self.create_instructions.clear();
@@ -777,7 +868,7 @@ fn paint_monogram(ui: &Ui, center: Pos2, radius: f32, name: &str, color: Color32
     ui.painter().text(center, Align2::CENTER_CENTER, initial, semi(radius * 0.9), color);
 }
 
-pub(super) fn paint_avatar(
+fn paint_avatar(
     ui: &Ui,
     state: Option<&AvatarState>,
     center: Pos2,
@@ -799,21 +890,6 @@ pub(super) fn paint_avatar(
     }
 }
 
-const BOT_COLORS: [Color32; 12] = [
-    Color32::from_rgb(0xf2, 0x54, 0x2d), // orange
-    Color32::from_rgb(0xf7, 0xc9, 0x32), // yellow
-    Color32::from_rgb(0x3f, 0xbe, 0x58), // green
-    Color32::from_rgb(0x1e, 0x6b, 0x5a), // dark teal
-    Color32::from_rgb(0x48, 0xca, 0xe4), // cyan
-    Color32::from_rgb(0x0d, 0x6d, 0xff), // blue
-    Color32::from_rgb(0x7f, 0x8a, 0xf5), // periwinkle
-    Color32::from_rgb(0xd8, 0x67, 0xe8), // pink
-    Color32::from_rgb(0xc4, 0x00, 0x75), // magenta
-    Color32::from_rgb(0xb8, 0x5a, 0x34), // brown
-    Color32::from_rgb(0xa3, 0xa8, 0xae), // gray
-    Color32::from_rgb(0x59, 0x5d, 0x62), // charcoal
-];
-
 const BOT_ICON_CHOICES: [Icon; 24] = [
     Icon::Bot, Icon::Zap, Icon::Code, Icon::Terminal, Icon::ShieldCheck, Icon::Globe,
     Icon::Wrench, Icon::Monitor, Icon::Cloud, Icon::GitPr, Icon::BookOpen, Icon::MessageCircle,
@@ -833,6 +909,20 @@ fn cog_caption(cog: usize, tab: u8) -> &'static str {
         4 => "Clean and crisp!",
         _ => "Looking sleek!",
     }
+}
+
+/// A picture cropped to a square of at most 512 pixels.
+fn square_png(path: &Path) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(&fs::read(path).ok()?).ok()?;
+    let side = image.width().min(image.height());
+    let (x, y) = ((image.width() - side) / 2, (image.height() - side) / 2);
+    let mut image = image.crop_imm(x, y, side, side);
+    if side > 512 {
+        image = image.resize_exact(512, 512, image::imageops::FilterType::Triangle);
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
 }
 
 fn template_tagline(tpl: &cloud::BotTemplate) -> String {
@@ -876,171 +966,67 @@ fn paint_template_icon(p: &Painter, center: Pos2, size: f32, slug: &str) {
     snapicon::paint(p, center, icon, size * 0.56, bg, 0.);
 }
 
-fn paint_cog_avatar(p: &Painter, center: Pos2, size: f32, shape: usize, color: Color32) {
-    let s = size * 0.5;
-    let dark = Color32::from_rgb(0x0c, 0x11, 0x17);
-    let glow = Color32::from_rgb(0xd8, 0xf3, 0xff);
-    let rim = Color32::WHITE.gamma_multiply(0.22);
-    let shade = Color32::BLACK.gamma_multiply(0.28);
-    let poly = |pts: &[(f32, f32)]| -> Vec<Pos2> {
-        pts.iter().map(|(x, y)| center + vec2(*x * s, *y * s)).collect()
-    };
-    let filled_poly = |pts: &[(f32, f32)]| {
-        p.add(Shape::convex_polygon(poly(pts), color, Stroke::new(1., rim)));
-    };
-    match shape % 24 {
-        0 | 6 | 7 | 8 | 18 => {
-            let h = if shape % 24 == 18 { 0.62 } else { 0.68 };
-            let body = Rect::from_center_size(center, vec2(s * 1.72, s * 2. * h));
-            p.rect_filled(body, s * 0.34, color);
-            p.rect_stroke(body, s * 0.34, Stroke::new(1., rim), StrokeKind::Inside);
-            if shape % 24 == 0 || shape % 24 == 6 {
-                p.rect_filled(Rect::from_center_size(center + vec2(0., -s * h), vec2(s * 0.72, s * 0.24)), s * 0.08, color);
-            } else if shape % 24 == 7 || shape % 24 == 8 {
-                p.circle_filled(center + vec2(-s * 0.86, 0.), s * 0.16, color);
-                p.circle_filled(center + vec2(s * 0.86, 0.), s * 0.16, color);
-            }
-        }
-        11 => {
-            p.circle_filled(center + vec2(0., -s * 0.08), s * 0.84, color);
-            p.rect_filled(Rect::from_center_size(center + vec2(0., s * 0.42), vec2(s * 0.96, s * 0.92)), s * 0.24, color);
-            p.rect_filled(Rect::from_center_size(center + vec2(0., s * 0.12), vec2(s * 1.72, s * 0.56)), s * 0.18, color);
-            p.rect_filled(Rect::from_center_size(center + vec2(0., -s * 0.58), vec2(s * 0.52, s * 0.14)), s * 0.06, glow.gamma_multiply(0.85));
-            p.circle_filled(center + vec2(-s * 0.68, s * 0.12), s * 0.05, shade);
-            p.circle_filled(center + vec2(s * 0.68, s * 0.12), s * 0.05, shade);
-        }
-        12 => {
-            for i in 0..12 {
-                let a = i as f32 * (std::f32::consts::TAU / 12.);
-                p.circle_filled(center + vec2(a.cos(), a.sin()) * (s * 0.72), s * 0.16, color);
-            }
-            p.circle_filled(center, s * 0.68, color);
-        }
-        23 => {
-            for i in 0..6 {
-                let a = i as f32 * (std::f32::consts::TAU / 6.) - std::f32::consts::FRAC_PI_2;
-                p.circle_filled(center + vec2(a.cos(), a.sin()) * (s * 0.48), s * 0.36, color);
-            }
-            p.circle_filled(center, s * 0.48, color);
-        }
-        3 => filled_poly(&[(0., -0.84), (0.86, 0.70), (-0.86, 0.70)]),
-        20 => filled_poly(&[(0., -0.86), (0.88, 0.), (0., 0.86), (-0.88, 0.)]),
-        4 | 17 => filled_poly(&[(-0.46, -0.78), (0.46, -0.78), (0.88, 0.), (0.46, 0.78), (-0.46, 0.78), (-0.88, 0.)]),
-        5 => {
-            p.circle_filled(center + vec2(-s * 0.24, 0.), s * 0.56, color);
-            filled_poly(&[(-0.24, -0.56), (0.86, -0.18), (0.86, 0.18), (-0.24, 0.56)]);
-        }
-        9 | 13 => {
-            p.circle_filled(center + vec2(0., -s * 0.08), s * 0.64, color);
-            p.rect_filled(Rect::from_center_size(center + vec2(0., s * 0.28), vec2(s * 1.54, s * 0.56)), s * 0.26, color);
-        }
-        21 => {
-            p.rect_filled(Rect::from_center_size(center + vec2(s * 0.28, 0.), vec2(s * 1.05, s * 0.34)), s * 0.16, color);
-            p.circle_filled(center + vec2(-s * 0.32, 0.), s * 0.58, color);
-        }
-        19 => {
-            for dx in [-0.58f32, 0.58] {
-                for dy in [-0.46f32, 0.46] {
-                    p.circle_filled(center + vec2(dx * s, dy * s), s * 0.22, color);
-                }
-            }
-            p.rect_filled(Rect::from_center_size(center, vec2(s * 1.24, s * 0.88)), s * 0.24, color);
-        }
-        14 => {
-            let body = Rect::from_center_size(center, vec2(s * 1.18, s * 1.48));
-            p.rect_filled(body, s * 0.42, color);
-            p.rect_stroke(body, s * 0.42, Stroke::new(1., rim), StrokeKind::Inside);
-        }
-        22 => filled_poly(&[(-0.56, -0.68), (0.56, -0.68), (0.86, 0.56), (-0.86, 0.56)]),
-        _ => {
-            let body = Rect::from_center_size(center, vec2(s * 1.56, s * 1.28));
-            p.rect_filled(body, s * 0.32, color);
-            p.rect_stroke(body, s * 0.32, Stroke::new(1., rim), StrokeKind::Inside);
-            if shape % 24 == 1 || shape % 24 == 15 {
-                p.rect_filled(Rect::from_center_size(center + vec2(-s * 0.48, -s * 0.58), vec2(s * 0.34, s * 0.22)), s * 0.08, shade);
-            } else if shape % 24 == 2 || shape % 24 == 10 {
-                p.rect_filled(Rect::from_center_size(center + vec2(s * 0.52, 0.), vec2(s * 0.16, s * 0.68)), s * 0.07, shade);
-            }
-        }
-    }
-    let visor_c = center
-        + if shape % 24 == 11 {
-            vec2(0., s * 0.04)
-        } else if shape % 24 == 21 {
-            vec2(-s * 0.32, 0.)
-        } else if shape % 24 == 5 {
-            vec2(-s * 0.18, 0.)
-        } else {
-            Vec2::ZERO
-        };
-    let visor_sz = match shape % 24 {
-        11 => vec2(s * 0.72, s * 0.78),
-        14 | 23 | 12 | 4 | 21 => vec2(s * 0.64, s * 0.68),
-        3 | 20 => vec2(s * 0.58, s * 0.50),
-        _ => vec2(s * 0.94, s * 0.56),
-    };
-    let visor = Rect::from_center_size(visor_c, visor_sz);
-    p.rect_filled(visor, visor_sz.y.min(visor_sz.x) * 0.36, dark);
-    p.rect_stroke(visor, visor_sz.y.min(visor_sz.x) * 0.36, Stroke::new(1., shade), StrokeKind::Inside);
-    let glow_tint = Color32::from_rgb(0x48, 0xc8, 0xff).gamma_multiply(0.32);
-    if matches!(shape % 24, 11 | 19 | 20 | 21) {
-        let bar = Rect::from_center_size(visor_c, vec2(visor_sz.x * 0.64, visor_sz.y * 0.24));
-        p.rect_filled(bar.expand(1.5), bar.height() * 0.5, glow_tint);
-        p.rect_filled(bar, bar.height() * 0.5, glow);
-    } else if matches!(shape % 24, 3 | 4 | 12 | 14 | 23) {
-        let eye_l = Rect::from_center_size(visor_c + vec2(-visor_sz.x * 0.15, 0.), vec2(visor_sz.x * 0.20, visor_sz.y * 0.50));
-        p.rect_filled(eye_l.expand(1.2), eye_l.width() * 0.5, glow_tint);
-        p.rect_filled(eye_l, eye_l.width() * 0.5, glow);
-        let eye_r = Rect::from_center_size(visor_c + vec2(visor_sz.x * 0.16, 0.), vec2(visor_sz.x * 0.08, visor_sz.y * 0.42));
-        p.rect_filled(eye_r, eye_r.width() * 0.5, glow.gamma_multiply(0.85));
-    } else {
-        let ew = visor_sz.x * 0.20;
-        let eh = visor_sz.y * 0.46;
-        for dx in [-0.18f32, 0.18] {
-            let eye = Rect::from_center_size(visor_c + vec2(visor_sz.x * dx, 0.), vec2(ew, eh));
-            p.rect_filled(eye.expand(1.4), ew * 0.45, glow_tint);
-            p.rect_filled(eye, ew * 0.45, glow);
-        }
+fn paint_custom_bot_cluster(ui: &Ui, center: Pos2, scale: f32) {
+    for (x, y, size, cog, color) in [
+        (-80., -46., 76., 7, 9),
+        (74., -46., 80., 12, 6),
+        (-78., 30., 84., 13, 2),
+        (84., 26., 80., 5, 0),
+        (-2., 6., 118., 11, 5),
+    ] {
+        let at = center + vec2(x, y) * scale;
+        let seed = format!("cluster{cog}");
+        cogs::paint(ui, at, size * scale, cog, color, Mood::Idle, &seed);
     }
 }
 
-fn paint_custom_bot_cluster(p: &Painter, center: Pos2, scale: f32) {
-    paint_cog_avatar(p, center + vec2(-76., -44.) * scale, 72. * scale, 0, BOT_COLORS[9]);
-    paint_cog_avatar(p, center + vec2(68., -44.) * scale, 76. * scale, 12, BOT_COLORS[6]);
-    paint_cog_avatar(p, center + vec2(-72., 26.) * scale, 82. * scale, 16, BOT_COLORS[2]);
-    paint_cog_avatar(p, center + vec2(82., 22.) * scale, 74. * scale, 5, BOT_COLORS[0]);
-    paint_cog_avatar(p, center + vec2(-2., 6.) * scale, 114. * scale, 11, BOT_COLORS[5]);
+/// An icon avatar on its tinted disc. The icon plays its motion when hovered.
+fn paint_icon_avatar(ui: &Ui, center: Pos2, radius: f32, icon: usize, color: usize, seed: &str) {
+    let ink = cogs::COLORS[color % cogs::COLORS.len()];
+    let bounds = Rect::from_center_size(center, Vec2::splat(radius * 2.));
+    let id = Id::unique(("icon_avatar", seed, radius.to_bits()));
+    let phase = snapicon::hover_phase(ui.ctx(), id, ui.rect_contains_pointer(bounds), false, 0.6);
+    let radius = radius * (1. + 0.06 * (phase * std::f32::consts::PI).sin());
+    ui.painter().circle_filled(center, radius, ink.gamma_multiply(0.22));
+    ui.painter()
+        .circle_stroke(center, radius, Stroke::new(1.2, ink.gamma_multiply(0.65)));
+    let icon = BOT_ICON_CHOICES[icon % BOT_ICON_CHOICES.len()];
+    snapicon::paint(ui.painter(), center, icon, radius * 1.05, ink, phase);
 }
 
-fn paint_bot_avatar(
+/// The face of a bot. Cogs and icons are drawn live; anything else shows its picture.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_bot_avatar(
     ui: &Ui,
     avatars: &HashMap<String, AvatarState>,
-    custom: &HashMap<String, (u8, usize, usize)>,
+    picked: &HashMap<String, (u8, usize, usize)>,
     bot_id: &str,
     avatar_url: &str,
     center: Pos2,
     radius: f32,
     name: &str,
     accent: Color32,
+    mood: Mood,
 ) {
-    let state = avatars
-        .get(avatar_url)
-        .filter(|s| matches!(s, AvatarState::Ready(_)))
-        .or_else(|| avatars.get(&format!("local:{bot_id}")).filter(|s| matches!(s, AvatarState::Ready(_))));
-    if state.is_some() {
-        paint_avatar(ui, state, center, radius, name, accent);
-    } else if let Some(&(kind, shape, color_idx)) = custom.get(bot_id) {
-        let color = BOT_COLORS[color_idx % BOT_COLORS.len()];
-        if kind == 1 {
-            ui.painter().circle_filled(center, radius, color.gamma_multiply(0.22));
-            ui.painter().circle_stroke(center, radius, Stroke::new(1.2, color.gamma_multiply(0.65)));
-            snapicon::paint(ui.painter(), center, BOT_ICON_CHOICES[shape % BOT_ICON_CHOICES.len()], radius * 1.05, color, 0.);
-        } else {
-            paint_cog_avatar(ui.painter(), center, radius * 2.1, shape, color);
+    let choice = cogs::from_url(avatar_url)
+        .map(|(cog, color)| (0, cog, color))
+        .or_else(|| picked.get(if avatar_url.is_empty() { bot_id } else { avatar_url }).copied());
+    match choice {
+        Some((0, cog, color)) => {
+            cogs::paint(ui, center, radius * 2.15, cog, color, mood, bot_id);
         }
-    } else {
-        paint_monogram(ui, center, radius, name, accent);
+        Some((1, icon, color)) => paint_icon_avatar(ui, center, radius, icon, color, bot_id),
+        _ => {
+            let ready = |key: &str| avatars.get(key).filter(|s| matches!(s, AvatarState::Ready(_)));
+            let state = ready(avatar_url).or_else(|| ready(&format!("local:{bot_id}")));
+            paint_avatar(ui, state, center, radius, name, accent);
+        }
     }
+}
+
+/// Where the picture of a local bot is kept.
+fn local_avatar_path(bot_id: &str) -> Option<PathBuf> {
+    Some(bot_cache_path(bot_id)?.with_extension("png"))
 }
 
 impl App {
@@ -1069,6 +1055,11 @@ impl App {
             && self.view == View::Bots
         {
             self.select_cloud_bot(&id);
+        }
+        if !self.bots_page.new_avatars.is_empty() {
+            let picked = std::mem::take(&mut self.bots_page.new_avatars);
+            self.prefs.bot_avatars.extend(picked);
+            self.save_prefs();
         }
         if self.view == View::Bots && self.chat.connected && !self.chat.items.is_empty() {
             let matched_bot = match &self.bots_page.active {
@@ -1632,13 +1623,14 @@ impl App {
                     paint_bot_avatar(
                         ui,
                         &self.bots_page.avatars,
-                        &self.bots_page.custom_avatars,
+                        &self.prefs.bot_avatars,
                         &bot.id,
                         &bot.avatar_url,
                         row.left_center() + vec2(26., 0.),
                         16.,
                         &bot.name,
                         accent,
+                        Mood::Idle,
                     );
                     let preview = strip_markdown_preview(&bot.latest_message);
                     let name_y = if preview.is_empty() { row.center().y - 8. } else { row.top() + 8. };
@@ -1672,13 +1664,18 @@ impl App {
                 if !self.prefs.bots.is_empty() {
                     ui.add_space(4.);
                     ui.label(RichText::new("Local bots").size(11.5).color(theme::sub()));
+                    for bot in &self.prefs.bots {
+                        if self.prefs.bot_avatars.get(&bot.id).is_some_and(|a| a.0 == 2) {
+                            self.bots_page.request_local_avatar(&self.ctx, &bot.id);
+                        }
+                    }
                     for bot in self.prefs.bots.clone().into_iter().filter(|b| b.archived == self.bots_page.show_archived) {
                         let active = matches!(&self.bots_page.active, Some(ActiveBot::Local(id)) if id == &bot.id);
                         let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
                         ui.painter().rect_filled(row, 9, if active { theme::surface_alt() } else { theme::surface() });
                         ui.painter().rect_stroke(row, 9, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
                         ui.painter().rect_filled(row, 9, motion::hover_fill(ui.ctx(), &resp, 8));
-                        paint_bot_avatar(ui, &self.bots_page.avatars, &self.bots_page.custom_avatars, &bot.id, "", pos2(row.left() + 21., row.center().y), 13., &bot.name, theme::primary());
+                        paint_bot_avatar(ui, &self.bots_page.avatars, &self.prefs.bot_avatars, &bot.id, "", pos2(row.left() + 21., row.center().y), 13., &bot.name, theme::primary(), Mood::Idle);
                         text_fit_font(ui, pos2(row.left() + 40., row.top() + 5.), &bot.name, semi(12.5), theme::fg(), row.width() - 90.);
                         let lr = Rect::from_center_size(pos2(row.right() - 24., row.top() + 13.), vec2(30., 14.));
                         ui.painter().rect_filled(lr, 7, theme::primary().gamma_multiply(0.16));
@@ -2125,7 +2122,7 @@ impl App {
         }
         let anim_start = &self.bots_page.anim_start;
         let avatars = &self.bots_page.avatars;
-        let custom_avatars = &self.bots_page.custom_avatars;
+        let custom_avatars = &self.prefs.bot_avatars;
         let live_reasoning_open = &mut self.bots_page.live_reasoning_open;
         let bubbles = &mut self.bots_page.bubbles;
         bubbles.resize_with(display_items.len(), BubbleLayout::default);
@@ -2320,6 +2317,7 @@ impl App {
                                     12.,
                                     &bot_name,
                                     accent,
+                                    Mood::Idle,
                                 );
                             }
                             ui.add_space(if next_speaker == Some(2) { 4. } else { 10. });
@@ -2507,6 +2505,7 @@ impl App {
                             12.,
                             &bot_name,
                             accent,
+                            Mood::Idle,
                         );
                     }
                 }
@@ -2531,13 +2530,14 @@ impl App {
         paint_bot_avatar(
             ui,
             &self.bots_page.avatars,
-            &self.bots_page.custom_avatars,
+            &self.prefs.bot_avatars,
             &active_id_owned,
             &avatar_url,
             av_center,
             radius,
             &bot_name,
             accent,
+            Mood::Idle,
         );
         let font = if large_avatar {
             semi(13.5)
@@ -3117,6 +3117,60 @@ impl App {
 }
 
 impl App {
+    fn picture_setting(&mut self, ui: &mut Ui) {
+        let (name, url, accent, _) = self.active_bot_display();
+        let id = match &self.bots_page.active {
+            Some(ActiveBot::Cloud(id) | ActiveBot::Local(id)) => id.clone(),
+            None => return,
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::hover());
+        paint_bot_avatar(
+            ui,
+            &self.bots_page.avatars,
+            &self.prefs.bot_avatars,
+            &id,
+            &url,
+            r.left_center() + vec2(30., 0.),
+            26.,
+            &name,
+            accent,
+            Mood::Idle,
+        );
+        let button = rect(r.left_center() + vec2(74., -14.), 118., 28.);
+        let label = if self.bots_page.picture_open { "Cancel" } else { "Change picture" };
+        if ui.place(button, Button::new(label)).clicked() {
+            self.bots_page.picture_open = !self.bots_page.picture_open;
+            let current = cogs::from_url(&url)
+                .map(|(cog, color)| (0, cog, color))
+                .or_else(|| self.prefs.bot_avatars.get(&id).copied())
+                .or_else(|| self.prefs.bot_avatars.get(&url).copied());
+            if let Some((kind, shape, color)) = current {
+                self.bots_page.create_avatar_tab = kind;
+                self.bots_page.create_color = color;
+                if kind == 1 {
+                    self.bots_page.create_icon = shape;
+                } else {
+                    self.bots_page.create_cog = shape;
+                }
+            }
+        }
+        if self.bots_page.picture_open {
+            ui.add_space(6.);
+            self.avatar_picker(ui);
+            ui.add_space(8.);
+            if ui.add(Button::new("Save picture").min_size(vec2(118., 30.))).clicked() {
+                self.bots_page.picture_open = false;
+                let ctx = self.ctx.clone();
+                if let Some(bot) = self.active_cloud_bot() {
+                    self.bots_page.save_cloud_avatar(&ctx, &bot);
+                } else {
+                    self.bots_page.save_local_avatar(&ctx, &id);
+                }
+            }
+        }
+        ui.add_space(12.);
+    }
+
     fn bot_settings_drawer(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter().rect_filled(area, 0, theme::chrome());
         ui.painter().line_segment([area.left_top(), area.left_bottom()], Stroke::new(1., theme::border_subtle()));
@@ -3133,6 +3187,7 @@ impl App {
             });
             ui.add_space(10.);
 
+            self.picture_setting(ui);
             if let Some(bot) = self.active_cloud_bot() {
                 let detail = self.bots_page.details.get(&bot.id).cloned();
                 ui.label(RichText::new("Name").size(11.5).color(theme::sub()));
@@ -3387,6 +3442,125 @@ impl App {
         }
     }
 
+    /// Cogs, icons or an uploaded picture, and a color.
+    fn avatar_picker(&mut self, ui: &mut Ui) {
+        let active_color = cogs::COLORS[self.bots_page.create_color % cogs::COLORS.len()];
+            Frame::new()
+                .fill(if theme::is_light() { theme::surface() } else { Color32::from_rgb(0x23, 0x23, 0x26) })
+                .stroke(Stroke::new(1., theme::border_subtle()))
+                .corner_radius(12)
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        for (idx, tab_label) in [(0u8, "Cogs"), (1, "Icons"), (2, "Upload")] {
+                            let active = self.bots_page.create_avatar_tab == idx;
+                            let w = text_width(ui, tab_label, FontId::proportional(12.5)) + 18.;
+                            let (tr, tresp) = ui.allocate_exact_size(vec2(w, 26.), Sense::click());
+                            if active {
+                                ui.painter().rect_filled(tr, 7, theme::tint(24));
+                            } else {
+                                ui.painter().rect_filled(tr, 7, motion::hover_fill(ui.ctx(), &tresp, 14));
+                            }
+                            ui.painter().text(tr.center(), Align2::CENTER_CENTER, tab_label, FontId::proportional(12.5), if active { theme::fg() } else { theme::sub() });
+                            if tresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.bots_page.create_avatar_tab = idx;
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (rr, _) = ui.allocate_exact_size(vec2(26., 26.), Sense::hover());
+                            if icon_button(ui, rr, Icon::Refresh, "Randomize", "bot_avatar_rand").clicked() {
+                                let seed = (ui.input(|i| i.time) * 1000.) as usize;
+                                self.bots_page.create_cog = (self.bots_page.create_cog + 7 + (seed % 5)) % 24;
+                                self.bots_page.create_icon = (self.bots_page.create_icon + 5 + (seed % 7)) % 24;
+                                self.bots_page.create_color = (self.bots_page.create_color + 3 + (seed % 4)) % cogs::COLORS.len();
+                            }
+                        });
+                    });
+                    ui.add_space(10.);
+                    let grid_w = ui.available_width();
+                    match self.bots_page.create_avatar_tab {
+                        2 => {
+                            let (drop_r, _) = ui.allocate_exact_size(vec2(grid_w, 206.), Sense::hover());
+                            let mut du = child(ui, drop_r, "bot_avatar_upload");
+                            du.vertical_centered(|ui| {
+                                ui.add_space(46.);
+                                if let Some(tex) = &self.bots_page.create_upload_tex {
+                                    ui.image((tex.id(), vec2(64., 64.)));
+                                    ui.add_space(8.);
+                                } else {
+                                    ui.label(RichText::new("Upload a PNG or JPEG avatar").size(13.).color(theme::sub()));
+                                    ui.add_space(10.);
+                                }
+                                if ui.button("Choose image…").clicked()
+                                    && let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file()
+                                    && let Ok(bytes) = std::fs::read(&path)
+                                    && let Ok(img) = image::load_from_memory(&bytes)
+                                {
+                                    let rgba = img.to_rgba8();
+                                    let (w, h) = rgba.dimensions();
+                                    let color = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                                    let tex = ui.ctx().load_texture("create_bot_upload", color, TextureOptions::LINEAR);
+                                    self.bots_page.create_upload_path = Some(path);
+                                    self.bots_page.create_upload_tex = Some(tex);
+                                }
+                            });
+                        }
+                        tab => {
+                            let cols = 6;
+                            let rows = 4;
+                            let cell_w = (grid_w / cols as f32).floor();
+                            let cell_h = 52.;
+                            let (grid_r, _) = ui.allocate_exact_size(vec2(grid_w, rows as f32 * cell_h), Sense::hover());
+                            for i in 0..24 {
+                                let col = i % cols;
+                                let row = i / cols;
+                                let cell = rect(pos2(grid_r.left() + col as f32 * cell_w, grid_r.top() + row as f32 * cell_h), cell_w, cell_h).shrink(2.);
+                                let selected = if tab == 1 { self.bots_page.create_icon == i } else { self.bots_page.create_cog == i };
+                                let resp = ui.interact(cell, ui.scope_id().with(("bot_grid", tab, i)), Sense::click());
+                                let hover = motion::hover(ui.ctx(), &resp);
+                                if selected {
+                                    ui.painter().rect_filled(cell, 10, theme::tint(24));
+                                } else if hover > 0.01 {
+                                    ui.painter().rect_filled(cell, 10, theme::tint((hover * 14.) as u8));
+                                }
+                                if tab == 1 {
+                                    snapicon::paint_resp(ui, cell.center(), BOT_ICON_CHOICES[i], 22., if selected { active_color } else { theme::fg2() }, &resp);
+                                } else {
+                                    let mood = if hover > 0.5 { Mood::Happy } else { Mood::Idle };
+                                cogs::paint(ui, cell.center(), cell.height() * 0.94, i, self.bots_page.create_color, mood, &format!("pick{i}"));
+                                }
+                                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    if tab == 1 {
+                                        self.bots_page.create_icon = i;
+                                    } else {
+                                        self.bots_page.create_cog = i;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            ui.add_space(12.);
+            let (sw_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+            let sw_step = sw_r.width() / cogs::COLORS.len() as f32;
+            for (i, &c) in cogs::COLORS.iter().enumerate() {
+                let sc = pos2(sw_r.left() + sw_step * (i as f32 + 0.5), sw_r.center().y);
+                let hit_r = Rect::from_center_size(sc, Vec2::splat(26.));
+                let resp = ui.interact(hit_r, ui.scope_id().with(("bot_swatch", i)), Sense::click());
+                let hover = motion::hover(ui.ctx(), &resp);
+                let selected = self.bots_page.create_color == i;
+                ui.painter().circle_filled(sc, 9.5 + hover * 1.2, c);
+                if selected {
+                    ui.painter().circle_stroke(sc, 12.2, Stroke::new(1.8, Color32::WHITE.gamma_multiply(0.9)));
+                }
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.bots_page.create_color = i;
+                }
+            }
+    }
+
     fn create_bot_modal(&mut self, ui: &mut Ui) {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             self.bots_page.create_modal = false;
@@ -3439,7 +3613,6 @@ impl App {
 
                 let step = self.bots_page.create_step;
                 let step_t = motion::appear(ui.ctx(), Id::unique(("create_bot_step_anim", step)), 0.2);
-                let active_color = BOT_COLORS[self.bots_page.create_color % BOT_COLORS.len()];
                 let selected_tpl = self
                     .bots_page
                     .create_template_id
@@ -3463,7 +3636,7 @@ impl App {
                     } else {
                         let cx = left_r.center().x;
                         let cy = left_r.center().y - 34.;
-                        paint_custom_bot_cluster(left_ui.painter(), pos2(cx, cy), (left_w / 320.).clamp(0.76, 1.0));
+                        paint_custom_bot_cluster(&left_ui, pos2(cx, cy), (left_w / 320.).clamp(0.76, 1.0));
                         let mut text_ui = child(&mut left_ui, rect(pos2(left_r.left() + 28., cy + 78.), left_w - 56., 90.), "custom_preview_copy");
                         text_ui.vertical_centered(|ui| {
                             ui.label(RichText::new("Your custom Bot").font(semi(18.)).color(theme::fg()));
@@ -3483,18 +3656,29 @@ impl App {
                     let av_c = pos2(left_r.center().x, left_r.center().y - 44.);
                     let av_sz = 114. * (0.9 + 0.1 * pop);
                     match self.bots_page.create_avatar_tab {
-                        1 => {
-                            left_ui.painter().circle_filled(av_c, av_sz * 0.45, active_color.gamma_multiply(0.22));
-                            left_ui.painter().circle_stroke(av_c, av_sz * 0.45, Stroke::new(1.5, active_color.gamma_multiply(0.7)));
-                            snapicon::paint(left_ui.painter(), av_c, BOT_ICON_CHOICES[self.bots_page.create_icon % BOT_ICON_CHOICES.len()], av_sz * 0.48, active_color, 0.);
-                        }
+                        1 => paint_icon_avatar(
+                            &left_ui,
+                            av_c,
+                            av_sz * 0.45,
+                            self.bots_page.create_icon,
+                            self.bots_page.create_color,
+                            "preview",
+                        ),
                         2 if self.bots_page.create_upload_tex.is_some() => {
                             if let Some(tex) = &self.bots_page.create_upload_tex {
                                 let img_r = Rect::from_center_size(av_c, Vec2::splat(av_sz * 0.92));
                                 left_ui.painter().image(tex.id(), img_r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
                             }
                         }
-                        _ => paint_cog_avatar(left_ui.painter(), av_c, av_sz, self.bots_page.create_cog, active_color),
+                        _ => cogs::paint(
+                            &left_ui,
+                            av_c,
+                            av_sz * 1.15,
+                            self.bots_page.create_cog,
+                            self.bots_page.create_color,
+                            Mood::Idle,
+                            "preview",
+                        ),
                     }
                     let name_r = rect(pos2(left_r.left() + 34., av_c.y + 68.), left_w - 68., 34.);
                     left_ui.painter().rect_filled(name_r, 8, theme::tint(18));
@@ -3679,119 +3863,7 @@ impl App {
                     right_ui.add_space(4.);
                     right_ui.label(RichText::new("You can set this Bot's behavior after creating it").size(12.5).color(theme::sub()));
                     right_ui.add_space(14.);
-                    Frame::new()
-                        .fill(if theme::is_light() { theme::surface() } else { Color32::from_rgb(0x23, 0x23, 0x26) })
-                        .stroke(Stroke::new(1., theme::border_subtle()))
-                        .corner_radius(12)
-                        .inner_margin(Margin::same(10))
-                        .show(&mut right_ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.;
-                                for (idx, tab_label) in [(0u8, "Cogs"), (1, "Icons"), (2, "Upload")] {
-                                    let active = self.bots_page.create_avatar_tab == idx;
-                                    let w = text_width(ui, tab_label, FontId::proportional(12.5)) + 18.;
-                                    let (tr, tresp) = ui.allocate_exact_size(vec2(w, 26.), Sense::click());
-                                    if active {
-                                        ui.painter().rect_filled(tr, 7, theme::tint(24));
-                                    } else {
-                                        ui.painter().rect_filled(tr, 7, motion::hover_fill(ui.ctx(), &tresp, 14));
-                                    }
-                                    ui.painter().text(tr.center(), Align2::CENTER_CENTER, tab_label, FontId::proportional(12.5), if active { theme::fg() } else { theme::sub() });
-                                    if tresp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                        self.bots_page.create_avatar_tab = idx;
-                                    }
-                                }
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    let (rr, _) = ui.allocate_exact_size(vec2(26., 26.), Sense::hover());
-                                    if icon_button(ui, rr, Icon::Refresh, "Randomize", "bot_avatar_rand").clicked() {
-                                        let seed = (ui.input(|i| i.time) * 1000.) as usize;
-                                        self.bots_page.create_cog = (self.bots_page.create_cog + 7 + (seed % 5)) % 24;
-                                        self.bots_page.create_icon = (self.bots_page.create_icon + 5 + (seed % 7)) % 24;
-                                        self.bots_page.create_color = (self.bots_page.create_color + 3 + (seed % 4)) % BOT_COLORS.len();
-                                    }
-                                });
-                            });
-                            ui.add_space(10.);
-                            let grid_w = ui.available_width();
-                            match self.bots_page.create_avatar_tab {
-                                2 => {
-                                    let (drop_r, _) = ui.allocate_exact_size(vec2(grid_w, 206.), Sense::hover());
-                                    let mut du = child(ui, drop_r, "bot_avatar_upload");
-                                    du.vertical_centered(|ui| {
-                                        ui.add_space(46.);
-                                        if let Some(tex) = &self.bots_page.create_upload_tex {
-                                            ui.image((tex.id(), vec2(64., 64.)));
-                                            ui.add_space(8.);
-                                        } else {
-                                            ui.label(RichText::new("Upload a PNG or JPEG avatar").size(13.).color(theme::sub()));
-                                            ui.add_space(10.);
-                                        }
-                                        if ui.button("Choose image…").clicked()
-                                            && let Some(path) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg"]).pick_file()
-                                            && let Ok(bytes) = std::fs::read(&path)
-                                            && let Ok(img) = image::load_from_memory(&bytes)
-                                        {
-                                            let rgba = img.to_rgba8();
-                                            let (w, h) = rgba.dimensions();
-                                            let color = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                                            let tex = ui.ctx().load_texture("create_bot_upload", color, TextureOptions::LINEAR);
-                                            self.bots_page.create_upload_path = Some(path);
-                                            self.bots_page.create_upload_tex = Some(tex);
-                                        }
-                                    });
-                                }
-                                tab => {
-                                    let cols = 6;
-                                    let rows = 4;
-                                    let cell_w = (grid_w / cols as f32).floor();
-                                    let cell_h = 52.;
-                                    let (grid_r, _) = ui.allocate_exact_size(vec2(grid_w, rows as f32 * cell_h), Sense::hover());
-                                    for i in 0..24 {
-                                        let col = i % cols;
-                                        let row = i / cols;
-                                        let cell = rect(pos2(grid_r.left() + col as f32 * cell_w, grid_r.top() + row as f32 * cell_h), cell_w, cell_h).shrink(2.);
-                                        let selected = if tab == 1 { self.bots_page.create_icon == i } else { self.bots_page.create_cog == i };
-                                        let resp = ui.interact(cell, ui.scope_id().with(("bot_grid", tab, i)), Sense::click());
-                                        let hover = motion::hover(ui.ctx(), &resp);
-                                        if selected {
-                                            ui.painter().rect_filled(cell, 10, theme::tint(24));
-                                        } else if hover > 0.01 {
-                                            ui.painter().rect_filled(cell, 10, theme::tint((hover * 14.) as u8));
-                                        }
-                                        if tab == 1 {
-                                            snapicon::paint(ui.painter(), cell.center(), BOT_ICON_CHOICES[i], 22., if selected { active_color } else { theme::fg2() }, 0.);
-                                        } else {
-                                            paint_cog_avatar(ui.painter(), cell.center(), (cell.height() * 0.84) * (1. + hover * 0.06), i, active_color);
-                                        }
-                                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                            if tab == 1 {
-                                                self.bots_page.create_icon = i;
-                                            } else {
-                                                self.bots_page.create_cog = i;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                    right_ui.add_space(12.);
-                    let (sw_r, _) = right_ui.allocate_exact_size(vec2(right_r.width() - 6., 28.), Sense::hover());
-                    let sw_step = sw_r.width() / BOT_COLORS.len() as f32;
-                    for (i, &c) in BOT_COLORS.iter().enumerate() {
-                        let sc = pos2(sw_r.left() + sw_step * (i as f32 + 0.5), sw_r.center().y);
-                        let hit_r = Rect::from_center_size(sc, Vec2::splat(26.));
-                        let resp = right_ui.interact(hit_r, right_ui.scope_id().with(("bot_swatch", i)), Sense::click());
-                        let hover = motion::hover(right_ui.ctx(), &resp);
-                        let selected = self.bots_page.create_color == i;
-                        right_ui.painter().circle_filled(sc, 9.5 + hover * 1.2, c);
-                        if selected {
-                            right_ui.painter().circle_stroke(sc, 12.2, Stroke::new(1.8, Color32::WHITE.gamma_multiply(0.9)));
-                        }
-                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                            self.bots_page.create_color = i;
-                        }
-                    }
+                    self.avatar_picker(&mut right_ui);
                     if self.bots_page.create_local {
                         right_ui.add_space(8.);
                         right_ui.add(
@@ -3844,13 +3916,9 @@ impl App {
                     archived: false,
                     goals: Vec::new(),
                 };
-                let avatar_choice = match self.bots_page.create_avatar_tab {
-                    1 => (1u8, self.bots_page.create_icon, self.bots_page.create_color),
-                    _ => (0u8, self.bots_page.create_cog, self.bots_page.create_color),
-                };
                 self.save_bot_in_view(bot, true);
-                if let Some(saved) = self.prefs.bots.last() {
-                    self.bots_page.custom_avatars.insert(saved.id.clone(), avatar_choice);
+                if let Some(id) = self.prefs.bots.last().map(|bot| bot.id.clone()) {
+                    self.bots_page.save_local_avatar(&self.ctx.clone(), &id);
                 }
                 self.bots_page.create_name.clear();
                 self.bots_page.create_instructions.clear();

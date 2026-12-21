@@ -291,7 +291,9 @@ impl ScrollArea {
                 };
                 state.offset[axis] += delta;
             }
-            if max > 0. && extent > 2. && !self.hide {
+            // Lists scroll without a bar. Code keeps one, since lines run off both edges.
+            let bar = self.axes == [true, true] || theme::high_contrast();
+            if max > 0. && extent > 2. && bar && !self.hide {
                 let other = 1 - axis;
                 let len = (extent * extent / size)
                     .max(bars.handle_min_length)

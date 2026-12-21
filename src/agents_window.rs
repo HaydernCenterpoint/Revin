@@ -2,11 +2,12 @@
 use super::*;
 use snapicon::Icon;
 
-/// Animates the title bar tabs. A new tab grows in and its neighbours make room; closing one lets
-/// them slide back. Switching tabs only reorders them, so that happens at once.
+/// Where the title bar tabs sit. A tab keeps its place when another one comes to the front. New tabs
+/// open at the end; when one closes, the rest slide together.
 #[derive(Default)]
 pub(super) struct TabStrip {
-    ids: Vec<u64>,
+    order: Vec<u64>,
+    active: u64,
     born: Vec<u64>,
     since: f64,
     from: std::collections::HashMap<u64, f32>,
@@ -16,21 +17,35 @@ pub(super) struct TabStrip {
 impl TabStrip {
     const SECONDS: f32 = 0.24;
 
-    fn update(&mut self, ids: Vec<u64>, now: f64) {
-        if self.ids == ids {
-            return;
+    fn update(&mut self, active: u64, background: &[u64], now: f64) {
+        let open = |id: &u64| *id == active || background.contains(id);
+        let before = self.order.clone();
+        // Starting a session on Home replaces that tab's content, not its place.
+        if !self.order.contains(&active)
+            && !background.contains(&self.active)
+            && let Some(slot) = self.order.iter_mut().find(|id| **id == self.active)
+        {
+            if let Some(x) = self.shown.remove(slot) {
+                self.shown.insert(active, x);
+            }
+            *slot = active;
         }
-        self.born.clear();
-        self.from.clear();
-        if !self.ids.is_empty() && self.ids.len() != ids.len() {
-            self.since = now;
-            self.from.clone_from(&self.shown);
-            if ids.len() > self.ids.len() {
-                self.born = ids.iter().copied().filter(|id| !self.ids.contains(id)).collect();
+        self.order.retain(open);
+        let mut added = Vec::new();
+        for &id in background.iter().chain([&active]) {
+            if !self.order.contains(&id) {
+                self.order.push(id);
+                added.push(id);
             }
         }
-        self.shown.retain(|id, _| *id == 0 || ids.contains(id));
-        self.ids = ids;
+        self.active = active;
+        if before.is_empty() || (added.is_empty() && before.len() == self.order.len()) {
+            return;
+        }
+        self.since = now;
+        self.born = added;
+        self.from.clone_from(&self.shown);
+        self.shown.retain(|id, _| *id == 0 || open(id));
     }
 
     /// Where to draw a tab whose resting place is `x`, and how far it has opened.
@@ -43,6 +58,31 @@ impl TabStrip {
         let x = from + (x - from) * t;
         self.shown.insert(id, x);
         (x, 1.)
+    }
+
+    pub(super) fn neighbour(&self, id: u64, forward: bool, wrap: bool) -> Option<u64> {
+        let count = self.order.len();
+        let at = self.order.iter().position(|other| *other == id)?;
+        let next = match (forward, at) {
+            (true, _) if at + 1 < count => at + 1,
+            (false, 1..) => at - 1,
+            _ if !wrap || count < 2 => return None,
+            (true, _) => 0,
+            (false, _) => count - 1,
+        };
+        Some(self.order[next])
+    }
+
+    /// The tabs that fit, always including the active one, and the ones left for the menu.
+    fn split(&self, room: usize) -> (Vec<u64>, Vec<u64>) {
+        let mut shown = self.order.clone();
+        let mut hidden = shown.split_off(room.clamp(1, shown.len().max(1)).min(shown.len()));
+        if let Some(at) = hidden.iter().position(|id| *id == self.active)
+            && let Some(last) = shown.last_mut()
+        {
+            std::mem::swap(last, &mut hidden[at]);
+        }
+        (shown, hidden)
     }
 }
 
@@ -94,7 +134,10 @@ impl App {
             View::Review => (Icon::GitPr, "Review".into()),
             View::Wiki => (Icon::BookOpen, "Wikis".into()),
             View::Apps => (Icon::Globe, "Apps".into()),
-            _ if !self.chatting => (Icon::Home, "Home".into()),
+            _ if !self.chatting && !self.draft.trim().is_empty() => {
+                (Icon::Edit, short(self.draft.trim(), 40))
+            }
+            _ if !self.chatting => (Icon::Home, "New session".into()),
             _ => (
                 if self.chat.is_cloud() {
                     Icon::Cloud
@@ -108,133 +151,115 @@ impl App {
             self.chat.tab_id = agent::Chat::next_tab_id();
         }
         let active_id = self.chat.tab_id;
-        let ids = std::iter::once(active_id)
-            .chain(self.background.iter().map(|tab| tab.chat.tab_id))
-            .collect();
+        let background: Vec<u64> = self.background.iter().map(|tab| tab.chat.tab_id).collect();
         let now = ui.input(|i| i.time);
         let mut strip = std::mem::take(&mut self.desktop.tab_strip);
-        strip.update(ids, now);
+        strip.update(active_id, &background, now);
         let strip_t = motion::progress(ui.ctx(), now - strip.since, TabStrip::SECONDS);
-        // Reserve the overflow button while more tabs might follow.
-        let overflow_width = 30.;
-        let reserve = if self.background.is_empty() {
-            0.
+
+        const GAP: f32 = 4.;
+        const NARROW: f32 = 92.;
+        let room = (end - start - 30.).max(56.);
+        let count = strip.order.len() as f32;
+        let width = (room / count - GAP).clamp(NARROW, 160.).min(room);
+        let fits = |room: f32| ((room + GAP) / (width + GAP)).floor().max(1.) as usize;
+        let (shown, hidden) = if fits(room) >= strip.order.len() {
+            (strip.order.clone(), Vec::new())
         } else {
-            overflow_width
+            strip.split(fits(room - 30.))
         };
-        let width = (end - start - 34. - reserve).min(160.);
         // An empty Home with no other tabs has nothing to close.
         let home = matches!(self.view, View::Sessions | View::Split) && !self.chatting;
-        let closable = width >= 92. && (!home || !self.background.is_empty());
-        let mut close_active = false;
-        if width >= 56. {
-            let (x, open) = strip.place(active_id, start, strip_t);
-            let tab = rect(pos2(x, y - 14.), width, 28.);
-            let ui = &mut opening_tab(ui, tab, active_id, open);
-            ui.painter().rect_filled(tab, 6, theme::tint(15));
-            let resp = ui.interact(tab, ui.scope_id().with("desktop_tab"), Sense::hover()).on_hover_text(&heading);
-            let center = tab.left_center() + vec2(14., 0.);
-            if self.view == View::Bots && self.bots_page.active.is_some() {
-                let (_, url, accent, _) = self.active_bot_display();
-                bots_page::paint_avatar(
-                    ui,
-                    self.bots_page.avatars.get(&url),
-                    center,
-                    8.,
-                    &heading,
-                    accent,
-                );
-            } else {
-                art::icon_resp(ui, center, icon, 14., theme::fg2(), &resp);
-            }
-            centered_label(
-                ui,
-                tab.left_center() + vec2(27., 0.),
-                &heading,
-                FontId::proportional(13.),
-                theme::fg(),
-                width - if closable { 54. } else { 32. },
-            );
-            close_active = closable && tab_close(ui, tab, "active", true);
-        }
-        let mut plus_x = if width >= 56. {
-            start + width + 18.
-        } else {
-            start + 12.
-        };
         let mut select = None;
         let mut close = None;
-        for (index, tab) in self.background.iter().enumerate() {
-            let reserve = if index + 1 == self.background.len() {
-                0.
-            } else {
-                overflow_width
-            };
-            let width = (end - plus_x - 20. - reserve).min(160.);
-            if width < 92. {
-                if plus_x + 12. > end {
-                    break;
+        let mut x = start;
+        for id in shown {
+            let (left, open) = strip.place(id, x, strip_t);
+            x += width + GAP;
+            let bounds = rect(pos2(left, y - 14.), width, 28.);
+            let ui = &mut opening_tab(ui, bounds, id, open);
+            let active = id == active_id;
+            let other = self.background.iter().find(|tab| tab.chat.tab_id == id);
+            let title = other.map_or(heading.as_str(), |tab| tab.title());
+            let resp = hit(ui, bounds, &format!("window_tab_{id}")).on_hover_text(title);
+            selection_fill(ui, bounds, &resp, active);
+            let mut text_x = 11.;
+            if active {
+                text_x = 27.;
+                let center = bounds.left_center() + vec2(14., 0.);
+                if self.view == View::Bots && self.bots_page.active.is_some() {
+                    let (_, url, accent, _) = self.active_bot_display();
+                    let id = match &self.bots_page.active {
+                        Some(bots_page::ActiveBot::Cloud(id) | bots_page::ActiveBot::Local(id)) => id,
+                        None => "",
+                    };
+                    bots_page::paint_bot_avatar(
+                        ui,
+                        &self.bots_page.avatars,
+                        &self.prefs.bot_avatars,
+                        id,
+                        &url,
+                        center,
+                        8.5,
+                        &heading,
+                        accent,
+                        cogs::Mood::Idle,
+                    );
+                } else {
+                    art::icon_resp(ui, center, icon, 14., theme::fg2(), &resp);
                 }
-                let bounds = Rect::from_center_size(pos2(plus_x, y), vec2(24., 24.));
-                let more = hit(ui, bounds, "hidden_tabs").on_hover_text("More tabs");
-                art::icon_resp(ui, bounds.center(), Icon::More, 14., theme::fg2(), &more);
-                motion::menu_end(&more, 210., |ui| {
-                    ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-                        for (i, hidden) in self.background.iter().enumerate().skip(index) {
-                            if ui
-                                .add(Button::new(hidden.title()).truncate().frame(false))
-                                .clicked()
-                            {
-                                select = Some(i);
-                            }
-                        }
-                    });
-                });
-                plus_x += overflow_width;
-                break;
             }
-            let (x, open) = strip.place(tab.chat.tab_id, plus_x - 14., strip_t);
-            let bounds = rect(pos2(x, y - 14.), width, 28.);
-            let ui = &mut opening_tab(ui, bounds, tab.chat.tab_id, open);
-            let response =
-                hit(ui, bounds, &format!("window_tab_{index}")).on_hover_text(tab.title());
-            selection_fill(ui, bounds, &response, false);
+            let closable = !active || !home || !background.is_empty();
             centered_label(
                 ui,
-                bounds.left_center() + vec2(10., 0.),
-                tab.title(),
+                bounds.left_center() + vec2(text_x, 0.),
+                title,
                 FontId::proportional(13.),
-                theme::fg2(),
-                width - 36.,
+                if active { theme::fg() } else { theme::fg2() },
+                width - text_x - if closable { 27. } else { 6. },
             );
-            if tab_close(ui, bounds, &index.to_string(), response.hovered()) {
-                close = Some(index);
-            } else if response.clicked() {
-                select = Some(index);
+            if closable && tab_close(ui, bounds, id, active, resp.hovered()) {
+                close = Some(id);
+            } else if resp.clicked() && !active {
+                select = Some(id);
             }
-            plus_x += width + 4.;
+        }
+        if !hidden.is_empty() {
+            let bounds = Rect::from_center_size(pos2(x + 12., y), vec2(24., 24.));
+            let more = hit(ui, bounds, "hidden_tabs").on_hover_text("More tabs");
+            art::icon_resp(ui, bounds.center(), Icon::More, 14., theme::fg2(), &more);
+            motion::menu_end(&more, 210., |ui| {
+                ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                    for id in &hidden {
+                        let Some(tab) = self.background.iter().find(|t| t.chat.tab_id == *id) else {
+                            continue;
+                        };
+                        if ui
+                            .add(Button::new(tab.title()).truncate().frame(false))
+                            .clicked()
+                        {
+                            select = Some(*id);
+                        }
+                    }
+                });
+            });
+            x += 28.;
         }
         // Tab ids start at 1, so 0 is free for the button after the last tab.
-        let (plus_x, _) = strip.place(0, plus_x, strip_t);
+        let (plus_x, _) = strip.place(0, x + 14., strip_t);
         self.desktop.tab_strip = strip;
-        if close_active {
+        if close == Some(active_id) {
             self.close_window_tab();
-        } else if let Some(index) = close {
+        } else if let Some(index) = self.background_index(close) {
             self.close_background_tab(index);
-        } else if let Some(index) = select {
+        } else if let Some(index) = self.background_index(select) {
             self.select_window_tab(index);
         }
-        if plus_x + 12. <= end {
-            let plus = hit(
-                ui,
-                rect(pos2(plus_x - 12., y - 12.), 24., 24.),
-                "desktop_new",
-            )
-            .on_hover_text("New session");
-            art::icon_resp(ui, plus.rect.center(), Icon::Plus, 14., theme::fg2(), &plus);
-            if plus.clicked() {
-                self.new_window_tab();
-            }
+        let bounds = Rect::from_center_size(pos2(plus_x, y), vec2(24., 24.));
+        let plus = hit(ui, bounds, "desktop_new").on_hover_text("New session");
+        art::icon_resp(ui, bounds.center(), Icon::Plus, 14., theme::fg2(), &plus);
+        if plus.clicked() {
+            self.new_window_tab();
         }
     }
 
@@ -463,13 +488,14 @@ fn opening_tab(ui: &mut Ui, tab: Rect, id: u64, open: f32) -> Ui {
 }
 
 /// The close button at the right end of a tab. It is dim until the tab is active or hovered.
-fn tab_close(ui: &mut Ui, tab: Rect, salt: &str, strong: bool) -> bool {
+fn tab_close(ui: &mut Ui, tab: Rect, id: u64, active: bool, hovered: bool) -> bool {
     let r = Rect::from_center_size(tab.right_center() - vec2(14., 0.), Vec2::splat(20.));
-    let resp = hit(ui, r, &format!("close_tab_{salt}")).on_hover_text(if salt == "active" { "Close tab (Ctrl+W)" } else { "Close tab" });
+    let tip = if active { "Close tab (Ctrl+W)" } else { "Close tab" };
+    let resp = hit(ui, r, &format!("close_tab_{id}")).on_hover_text(tip);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close tab"));
     let ink = if resp.hovered() {
         theme::fg()
-    } else if strong {
+    } else if active || hovered {
         theme::fg2()
     } else {
         theme::sub().gamma_multiply(0.6)
@@ -478,22 +504,41 @@ fn tab_close(ui: &mut Ui, tab: Rect, salt: &str, strong: bool) -> bool {
     resp.clicked()
 }
 
-#[test]
-fn tabs_make_room_for_a_new_one_and_switch_at_once() {
-    let mut strip = TabStrip::default();
-    strip.update(vec![1], 0.);
-    assert_eq!(strip.place(1, 10., 1.), (10., 1.));
-    // Tab 2 opens in front and tab 1 moves over.
-    strip.update(vec![2, 1], 5.);
-    assert_eq!(strip.since, 5.);
-    assert_eq!(strip.place(2, 10., 0.), (10., 0.));
-    assert_eq!(strip.place(1, 110., 0.5), (60., 1.));
-    assert_eq!(strip.place(1, 110., 1.), (110., 1.));
-    // Switching reorders without motion.
-    strip.update(vec![1, 2], 9.);
-    assert_eq!(strip.place(1, 10., 0.), (10., 1.));
-    strip.place(2, 110., 1.);
-    // Closing tab 1 lets tab 2 slide back.
-    strip.update(vec![2], 12.);
-    assert_eq!(strip.place(2, 10., 0.), (110., 1.));
+#[cfg(test)]
+mod tests {
+    use super::TabStrip;
+
+    #[test]
+    fn tabs_keep_their_places() {
+        let mut strip = TabStrip::default();
+        strip.update(1, &[], 0.);
+        assert_eq!(strip.place(1, 10., 1.), (10., 1.));
+        strip.update(2, &[1], 5.);
+        assert_eq!((strip.order.as_slice(), strip.since), ([1, 2].as_slice(), 5.));
+        assert_eq!(strip.place(2, 110., 0.), (110., 0.));
+        strip.update(3, &[1, 2], 6.);
+        // Bringing another tab forward changes nothing in the row.
+        for (active, rest) in [(1, [2, 3]), (2, [3, 1]), (3, [1, 2])] {
+            strip.update(active, &rest, 9.);
+            assert_eq!((strip.order.as_slice(), strip.since), ([1, 2, 3].as_slice(), 6.));
+        }
+        // A session started on tab 3 gets a new id but stays where it was.
+        strip.update(9, &[1, 2], 10.);
+        assert_eq!((strip.order.as_slice(), strip.since), ([1, 2, 9].as_slice(), 6.));
+        strip.place(2, 110., 1.);
+        strip.update(9, &[2], 12.);
+        assert_eq!(strip.order, [2, 9]);
+        assert_eq!(strip.place(2, 10., 0.), (110., 1.));
+    }
+
+    #[test]
+    fn neighbours_wrap_and_the_active_tab_stays_visible() {
+        let mut strip = TabStrip::default();
+        strip.update(4, &[1, 2, 3], 0.);
+        assert_eq!(strip.neighbour(4, true, true), Some(1));
+        assert_eq!(strip.neighbour(4, true, false), None);
+        assert_eq!(strip.neighbour(1, false, true), Some(4));
+        assert_eq!(strip.split(2), (vec![1, 4], vec![3, 2]));
+        assert_eq!(strip.split(9), (vec![1, 2, 3, 4], vec![]));
+    }
 }

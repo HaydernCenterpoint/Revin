@@ -2467,7 +2467,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_the_pane_edge_detaches_from_the_end_without_moving_the_column() {
+    fn scrolling_up_detaches_from_the_end_without_moving_the_column() {
         let ctx = Context::default();
         let mut time = 0.;
         let mut frame = |events, height| {
@@ -2492,19 +2492,13 @@ mod tests {
             output.textures_delta.clear();
             top
         };
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let start = pos2(894., 275.);
-        let end = pos2(894., 25.);
         frame(vec![], 1500.);
-        assert_eq!(frame(vec![Event::PointerMoved(start)], 1500.), -1200.);
-        frame(vec![button(start, true)], 1500.);
-        frame(vec![Event::PointerMoved(end)], 1500.);
-        frame(vec![button(end, false)], 1500.);
+        let over = Event::PointerMoved(pos2(450., 150.));
+        assert_eq!(frame(vec![over], 1500.), -1200.);
+        frame(vec![Event::Scroll(vec2(0., 1200.))], 1500.);
+        for _ in 0..60 {
+            frame(vec![], 1500.);
+        }
         assert_eq!(frame(vec![], 1800.), 0.);
     }
 

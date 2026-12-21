@@ -339,6 +339,12 @@ pub fn curl_json(
         None
     };
 
+    let result = run_curl(&cfg);
+    drop(body_file);
+    result
+}
+
+fn run_curl(cfg: &str) -> Result<Value, String> {
     let mut child = crate::platform::curl()
         .args(["-sS", "-w", "\n%{http_code}", "-K", "-"])
         .stdin(Stdio::piped())
@@ -351,7 +357,6 @@ pub fn curl_json(
         let _ = stdin.write_all(cfg.as_bytes());
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    drop(body_file);
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let (resp_body, code_str) = stdout.rsplit_once('\n').unwrap_or((stdout.as_ref(), "0"));
@@ -361,6 +366,40 @@ pub fn curl_json(
         return Err(format!("HTTP {code}: {err_snippet}"));
     }
     serde_json::from_str(resp_body).map_err(|e| format!("Invalid JSON: {e}"))
+}
+
+/// Store a bot picture and return its URL. `key` names a built-in cog, so other clients draw it live.
+pub fn upload_bot_avatar(org_id: &str, png: &[u8], key: Option<&str>) -> Result<String, String> {
+    let creds = Credentials::load().ok_or("No Devin credentials found")?;
+    let token = exchange_devin_token(&creds)?;
+    let org = if org_id.is_empty() { &creds.org_id } else { org_id };
+    let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    file.write_all(png).map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    let path = file.path().display().to_string().replace('\\', "/");
+    let mut cfg = format!(
+        "url = \"{}/{org}/automations/slack-bot-icon\"\nconnect-timeout = 8\nmax-time = 40\n",
+        creds.devin_api_url
+    );
+    let auth = format!("Bearer {token}");
+    for (name, value) in api_headers(&auth, org) {
+        // curl sets the multipart content type itself, with its boundary.
+        if !name.eq_ignore_ascii_case("content-type") {
+            cfg.push_str(&format!("header = \"{name}: {value}\"\n"));
+        }
+    }
+    cfg.push_str(&format!(
+        "form = \"file=@\\\"{path}\\\";type=image/png;filename=avatar.png\"\n"
+    ));
+    if let Some(key) = key {
+        cfg.push_str(&format!("form-string = \"avatar_key={key}\"\n"));
+    }
+    let v = run_curl(&cfg)?;
+    v["url"]
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "The upload did not return a picture".into())
 }
 
 /// Downloads binary content with the same stdin curl config used for API JSON, keeping tokens off the command line.
@@ -1221,8 +1260,13 @@ pub fn fetch_bot_templates(org_id: &str) -> Result<Vec<BotTemplate>, String> {
     Ok(parse_bot_templates(&v))
 }
 
-pub fn create_cloud_bot(org_id: &str, name: &str, template_id: Option<&str>) -> Result<Bot, String> {
-    let mut body = json!({ "name": name });
+pub fn create_cloud_bot(
+    org_id: &str,
+    name: &str,
+    template_id: Option<&str>,
+    avatar_url: &str,
+) -> Result<Bot, String> {
+    let mut body = json!({ "name": name, "avatar_url": avatar_url });
     if let Some(template_id) = template_id.filter(|s| !s.is_empty()) { body["template_id"] = json!(template_id); }
     let v = api_json("POST", &format!("/poke/{org_id}/bots"), org_id, Some(&body))?;
     let bot_val = if v["bot"].is_object() { &v["bot"] } else { &v };

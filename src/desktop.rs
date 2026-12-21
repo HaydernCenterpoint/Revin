@@ -558,7 +558,7 @@ impl App {
         let mut picked_theme = None;
         section(ui, "Theme", |ui| {
             ui.label(
-                RichText::new("Pick a color palette for Devin Rust, the halftone wallpaper, and the embedded Devin IDE.")
+                RichText::new("Pick a color palette for Devin Rust, its background and the embedded Devin IDE.")
                     .size(12.5)
                     .color(theme::sub()),
             );
@@ -569,27 +569,24 @@ impl App {
                 for id in theme::ThemeId::ALL {
                     let pal = id.palette();
                     let selected = id == active;
-                    let (r, resp) = ui.allocate_exact_size(vec2(174., 88.), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(vec2(174., 76.), Sense::click());
                     let p = ui.painter();
                     p.rect_filled(r, 10, pal.surface);
                     let banner = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 36.));
-                    p.rect_filled(
-                        banner,
-                        CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 },
-                        pal.bg,
-                    );
-                    for step in 0..15 {
-                        let t = step as f32 / 14.;
-                        let x = banner.left() + 10. + t * (banner.width() - 20.);
-                        let wy = banner.center().y + (t * 4.4 - 0.8).sin() * 6.5;
-                        p.circle_filled(pos2(x, wy - 3.2), 3.1, pal.primary);
-                        p.circle_filled(pos2(x + 2., wy + 2.6), 2.5, pal.accent);
-                        p.circle_filled(pos2(x - 1., wy + 7.2), 1.4, pal.primary.gamma_multiply(0.55));
+                    let colors = [pal.bg, pal.surface, pal.primary, pal.accent, pal.fg];
+                    let band = banner.width() / colors.len() as f32;
+                    for (i, color) in colors.into_iter().enumerate() {
+                        let left = banner.left() + band * i as f32;
+                        let corners = CornerRadius {
+                            nw: if i == 0 { 10 } else { 0 },
+                            ne: if i + 1 == colors.len() { 10 } else { 0 },
+                            sw: 0,
+                            se: 0,
+                        };
+                        p.rect_filled(rect(pos2(left, banner.top()), band, banner.height()), corners, color);
                     }
-                    p.circle_filled(pos2(banner.left() + 14., banner.top() + 8.), 1.6, pal.accent);
-                    p.circle_filled(pos2(banner.right() - 16., banner.top() + 9.), 1.6, pal.primary);
                     p.text(
-                        pos2(r.left() + 10., banner.bottom() + 14.),
+                        pos2(r.left() + 10., banner.bottom() + 20.),
                         Align2::LEFT_CENTER,
                         pal.name,
                         semi(13.),
@@ -603,26 +600,12 @@ impl App {
                         "Dark"
                     };
                     p.text(
-                        pos2(r.right() - 10., banner.bottom() + 14.),
+                        pos2(r.right() - 10., banner.bottom() + 20.),
                         Align2::RIGHT_CENTER,
                         mode_tag,
                         FontId::proportional(10.5),
                         pal.sub,
                     );
-                    let sw_y = r.bottom() - 16.;
-                    for (idx, col) in [pal.bg, pal.surface, pal.primary, pal.accent, pal.fg]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let sr = rect(pos2(r.left() + 10. + idx as f32 * 22., sw_y - 6.), 18., 12.);
-                        p.rect_filled(sr, 3, col);
-                        p.rect_stroke(
-                            sr,
-                            3,
-                            Stroke::new(0.8, Color32::from_rgba_unmultiplied(pal.fg.r(), pal.fg.g(), pal.fg.b(), 40)),
-                            StrokeKind::Inside,
-                        );
-                    }
                     let hover_t = motion::hover(ui.ctx(), &resp);
                     let stroke = if selected {
                         Stroke::new(2., pal.primary)
@@ -633,9 +616,8 @@ impl App {
                     };
                     p.rect_stroke(r, 10, stroke, StrokeKind::Inside);
                     if selected {
-                        let badge = pos2(r.right() - 14., r.bottom() - 16.);
-                        p.circle_filled(badge, 7.5, pal.primary);
-                        art::glyph(p, badge, '\u{e73e}', 9.5, pal.on_primary);
+                        let badge = pos2(banner.left() + band * 2.5, banner.center().y);
+                        art::glyph(p, badge, '\u{e73e}', 12., pal.on_primary);
                     }
                     if resp
                         .on_hover_text(format!("{} — {}", pal.name, pal.tagline))
@@ -1337,11 +1319,11 @@ impl App {
         {
             self.open_settings(SettingsTab::Shortcuts);
         } else if pressed(Modifiers::CTRL, Key::Tab) || pressed(shifted, Key::CloseBracket) {
-            self.select_window_tab(0);
+            self.cycle_window_tab(true);
         } else if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
             || pressed(shifted, Key::OpenBracket)
         {
-            self.select_window_tab(self.background.len().saturating_sub(1));
+            self.cycle_window_tab(false);
         } else if pressed(Modifiers::COMMAND, Key::W) {
             self.close_window_tab();
         } else if pressed(shifted, Key::T) {
@@ -1712,13 +1694,17 @@ impl App {
                             if !bot.avatar_url.is_empty() {
                                 self.bots_page.request_avatar(ctx, &bot.avatar_url);
                             }
-                            bots_page::paint_avatar(
+                            bots_page::paint_bot_avatar(
                                 ui,
-                                self.bots_page.avatars.get(&bot.avatar_url),
+                                &self.bots_page.avatars,
+                                &self.prefs.bot_avatars,
+                                &bot.id,
+                                &bot.avatar_url,
                                 center,
-                                8.,
+                                9.,
                                 label,
                                 theme::primary(),
+                                cogs::Mood::Idle,
                             );
                         } else if let Action::Session(i) = action {
                             let color = match entries[i].status {

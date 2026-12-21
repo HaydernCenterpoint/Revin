@@ -563,16 +563,7 @@ impl App {
     }
 
     pub fn park_chat(&mut self) {
-        self.park_beside(None);
-    }
-
-    /// Park the active tab right after the one that replaces it, so the row only shifts.
-    fn park_beside(&mut self, page: Option<Page>) {
-        let count = self.background.len();
-        self.park_tab(page);
-        if self.background.len() > count {
-            self.background.rotate_right(1);
-        }
+        self.park_tab(None);
     }
 
     // Explicit window tabs also retain empty composers and the current settings/tools page.
@@ -695,7 +686,7 @@ impl App {
     }
 
     pub(super) fn new_window_tab(&mut self) {
-        self.park_beside(Some(self.page(self.view)));
+        self.park_tab(Some(self.page(self.view)));
         self.goto_view(View::Sessions);
         self.focus_prompt = true;
     }
@@ -713,11 +704,23 @@ impl App {
         if index >= self.background.len() {
             return;
         }
-        // The active tab precedes the first background tab in the circular order.
+        let tab = self.background.remove(index);
         self.park_tab(Some(self.page(self.view)));
-        self.background.rotate_left(index);
-        let tab = self.background.remove(0);
         self.restore_window_tab(tab);
+    }
+
+    /// Move to the next or previous tab as they appear in the title bar.
+    pub(super) fn cycle_window_tab(&mut self, forward: bool) {
+        let next = self.desktop.tab_strip.neighbour(self.chat.tab_id, forward, true);
+        if let Some(index) = self.background_index(next) {
+            self.select_window_tab(index);
+        }
+    }
+
+    pub(super) fn background_index(&self, id: Option<u64>) -> Option<usize> {
+        self.background
+            .iter()
+            .position(|tab| Some(tab.chat.tab_id) == id)
     }
 
     pub(super) fn close_window_tab(&mut self) {
@@ -747,9 +750,14 @@ impl App {
             selected: self.selected.take(),
             folder: self.folder.clone(),
         });
+        let strip = &self.desktop.tab_strip;
+        let next = strip
+            .neighbour(self.chat.tab_id, true, false)
+            .or_else(|| strip.neighbour(self.chat.tab_id, false, false));
         self.clear_chat();
         if !self.background.is_empty() {
-            let tab = self.background.remove(0);
+            let index = self.background_index(next).unwrap_or(0);
+            let tab = self.background.remove(index);
             self.restore_window_tab(tab);
         } else {
             self.goto_view(View::Sessions);

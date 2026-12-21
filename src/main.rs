@@ -17,6 +17,8 @@ mod byom;
 mod chat;
 mod chat_markdown;
 mod cloud;
+mod cogs;
+mod cogs_data;
 mod composer;
 mod dashboard;
 mod desktop;
@@ -746,9 +748,7 @@ impl App {
 
     /// Dimmed horizon behind the chat and tools screens so text stays readable.
     pub fn backdrop(&mut self, ui: &Ui, area: Rect) {
-        self.art.still = true;
         let painted = self.art.background(ui, area);
-        self.art.still = false;
         if theme::glass().is_some() {
             return;
         }
