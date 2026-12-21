@@ -216,12 +216,13 @@ impl Session {
             None => ToolOutput::err(format!("unknown tool `{name}`")),
             Some(tool) => {
                 let risk = tool.risk(&input);
-                let permitted = match self.gate.verdict(&name, risk) {
+                let scope = tool.scope(&input);
+                let permitted = match self.gate.verdict(&scope, risk) {
                     Verdict::Allow => Ok(()),
                     Verdict::Deny(r) => Err(r),
                     Verdict::Ask => {
                         let d = host.approve(&PermissionRequest { id: id.clone(), tool: name.clone(), input: input.clone(), risk });
-                        self.gate.record(&name, &d);
+                        self.gate.record(&scope, &d);
                         match d {
                             Decision::Allow | Decision::AllowAlways => Ok(()),
                             Decision::Deny(r) => Err(r),
@@ -275,13 +276,15 @@ mod tests {
     struct Rec {
         events: Vec<CoreEvent>,
         answer: Option<Decision>,
+        asked: Vec<String>,
     }
 
     impl Host for Rec {
         fn emit(&mut self, ev: CoreEvent) {
             self.events.push(ev);
         }
-        fn approve(&mut self, _: &PermissionRequest) -> Decision {
+        fn approve(&mut self, req: &PermissionRequest) -> Decision {
+            self.asked.push(req.input["command"].as_str().unwrap_or_default().into());
             self.answer.clone().unwrap_or(Decision::Deny("no".into()))
         }
     }
@@ -327,6 +330,15 @@ mod tests {
         s.send("write", &mut host).unwrap();
         let second = &seen.lock().unwrap()[1];
         assert!(matches!(&second[2].content[0], Block::ToolResult { content, is_error: true, .. } if content.starts_with("Permission denied")));
+    }
+
+    #[test]
+    fn always_allowing_a_command_does_not_allow_other_commands() {
+        let run = |c: &str| tool_turn("run_command", json!({ "command": c }));
+        let (mut s, _) = session(vec![run("echo one"), run("echo one"), run("echo two"), text_turn("ok")], PermissionMode::Ask);
+        let mut host = Rec { answer: Some(Decision::AllowAlways), ..Default::default() };
+        s.send("go", &mut host).unwrap();
+        assert_eq!(host.asked, ["echo one", "echo two"]);
     }
 
     struct Failing;

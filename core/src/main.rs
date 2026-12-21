@@ -302,7 +302,8 @@ impl Host for TtyHost {
 
     fn approve(&mut self, req: &PermissionRequest) -> Decision {
         self.newline();
-        print!("{CYAN}? Allow {} ({:?})?{RESET} [y]es / [a]lways for this tool / [n]o: ", req.tool, req.risk);
+        let scope = if req.tool == "run_command" { "command" } else { "tool" };
+        print!("{CYAN}? Allow {} ({:?})?{RESET} [y]es / [a]lways for this {scope} / [n]o: ", req.tool, req.risk);
         let _ = io::stdout().flush();
         let mut line = String::new();
         match io::stdin().lock().read_line(&mut line) {

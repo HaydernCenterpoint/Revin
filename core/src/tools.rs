@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,6 +44,10 @@ pub struct ToolCtx {
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     fn risk(&self, input: &Value) -> Risk;
+    /// What an "always allow" answer covers. By default, every call of this tool.
+    fn scope(&self, _: &Value) -> String {
+        self.spec().name
+    }
     fn call(&self, input: &Value, ctx: &ToolCtx) -> ToolOutput;
 }
 
@@ -89,7 +93,7 @@ fn str_arg<'a>(input: &'a Value, key: &str) -> Result<&'a str, ToolOutput> {
     input[key].as_str().ok_or_else(|| ToolOutput::err(format!("missing string argument `{key}`")))
 }
 
-/// Lexically normalize and confine `p` to `root`. Symlinks are not resolved.
+/// Normalize `p` and confine it to `root`, including where symlinks and junctions lead.
 pub fn resolve_in(root: &Path, p: &str) -> Result<PathBuf, ToolOutput> {
     let joined = if Path::new(p).is_absolute() { PathBuf::from(p) } else { root.join(p) };
     let mut out = PathBuf::new();
@@ -104,10 +108,23 @@ pub fn resolve_in(root: &Path, p: &str) -> Result<PathBuf, ToolOutput> {
     }
     let norm = |x: &Path| x.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
     let (r, o) = (norm(root), norm(&out));
-    if o == r || o.starts_with(&format!("{r}/")) {
+    if (o == r || o.starts_with(&format!("{r}/"))) && stays_in(root, &out) {
         Ok(out)
     } else {
         Err(ToolOutput::err(format!("path `{p}` is outside the workspace {}", root.display())))
+    }
+}
+
+/// Whether the deepest existing part of `path` is really inside `root`. A dangling link counts as
+/// existing and fails to resolve, so writing through it is refused.
+fn stays_in(root: &Path, path: &Path) -> bool {
+    if !root.exists() {
+        return true;
+    }
+    let existing = path.ancestors().find(|p| p.symlink_metadata().is_ok());
+    match (root.canonicalize(), existing.map(Path::canonicalize)) {
+        (Ok(root), Some(Ok(real))) => real.starts_with(root),
+        _ => false,
     }
 }
 
@@ -273,6 +290,9 @@ impl Tool for RunCommand {
     fn risk(&self, _: &Value) -> Risk {
         Risk::Execute
     }
+    fn scope(&self, input: &Value) -> String {
+        format!("run_command:{}", input["command"].as_str().unwrap_or_default())
+    }
     fn call(&self, input: &Value, ctx: &ToolCtx) -> ToolOutput {
         let command = tri!(str_arg(input, "command"));
         let timeout = Duration::from_secs(input["timeout_secs"].as_u64().unwrap_or(120).clamp(1, 600));
@@ -281,20 +301,12 @@ impl Tool for RunCommand {
 }
 
 pub fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBool) -> ToolOutput {
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/C").arg(command);
-        no_window(&mut c);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.arg("-c").arg(command);
-        c
-    };
+    let mut cmd = shell(command);
     let mut child = match cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) => return ToolOutput::err(format!("failed to start: {e}")),
     };
+    let tree = ProcessTree::new(&child);
     let drain = |mut r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -307,13 +319,15 @@ pub fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBo
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if start.elapsed() > timeout || cancel.load(Ordering::Relaxed) => {
+            // Descendants can outlive the shell and keep its pipes open.
+            Ok(Some(s)) if out.is_finished() && err.is_finished() => break Some(s),
+            Ok(_) if start.elapsed() > timeout || cancel.load(Ordering::Relaxed) => {
+                tree.kill();
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Ok(_) => std::thread::sleep(Duration::from_millis(25)),
             Err(e) => return ToolOutput::err(format!("wait failed: {e}")),
         }
     };
@@ -331,6 +345,64 @@ pub fn run_shell(command: &str, cwd: &Path, timeout: Duration, cancel: &AtomicBo
             ToolOutput { content: truncate(format!("exit code {code}\n{text}"), MAX_OUTPUT), is_error: code != 0 }
         }
         None => ToolOutput::err(truncate(format!("command stopped (timeout or interrupt)\n{text}"), MAX_OUTPUT)),
+    }
+}
+
+#[cfg(windows)]
+fn shell(command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = Command::new("cmd.exe");
+    // cmd.exe does not understand the backslash-escaped quotes `arg` produces. With /S it
+    // strips only the outer pair and runs the rest verbatim.
+    c.raw_arg(format!("/S /C \"{command}\""));
+    no_window(&mut c);
+    c
+}
+#[cfg(not(windows))]
+fn shell(command: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(command).process_group(0);
+    c
+}
+
+/// A running command and everything it started, so stopping it leaves nothing behind.
+#[cfg(windows)]
+struct ProcessTree(Option<std::os::windows::io::OwnedHandle>);
+#[cfg(windows)]
+impl ProcessTree {
+    fn new(child: &Child) -> Self {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: the job handle is checked before it is owned, and `child` keeps its handle open.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Self(None);
+            }
+            let job = OwnedHandle::from_raw_handle(job);
+            let assigned = AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0;
+            Self(assigned.then_some(job))
+        }
+    }
+    fn kill(&self) {
+        use std::os::windows::io::AsRawHandle;
+        if let Some(job) = &self.0 {
+            // SAFETY: the job handle is owned by `self`.
+            unsafe { windows_sys::Win32::System::JobObjects::TerminateJobObject(job.as_raw_handle(), 1) };
+        }
+    }
+}
+#[cfg(not(windows))]
+struct ProcessTree(libc::pid_t);
+#[cfg(not(windows))]
+impl ProcessTree {
+    fn new(child: &Child) -> Self {
+        Self(child.id() as libc::pid_t)
+    }
+    fn kill(&self) {
+        // SAFETY: signals the process group `shell` created for this command.
+        unsafe { libc::kill(-self.0, libc::SIGKILL) };
     }
 }
 
@@ -376,5 +448,47 @@ mod tests {
         let r = run_shell("echo hello", &std::env::temp_dir(), Duration::from_secs(20), &AtomicBool::new(false));
         assert!(r.content.contains("hello"), "{r:?}");
         assert!(!r.is_error);
+    }
+
+    #[test]
+    fn quotes_reach_the_shell_unchanged() {
+        let run = |c: &str| run_shell(c, &std::env::temp_dir(), Duration::from_secs(20), &AtomicBool::new(false));
+        if cfg!(windows) {
+            assert_eq!(run("echo \"a b\"").content.trim_end(), "exit code 0\n\"a b\"");
+            let r = run("\"%SystemRoot%\\System32\\where.exe\" \"cmd.exe\"");
+            assert!(!r.is_error, "{r:?}");
+        } else {
+            assert_eq!(run("echo \"a  b\"").content.trim_end(), "exit code 0\na  b");
+        }
+    }
+
+    #[test]
+    fn timeout_stops_child_processes() {
+        let start = Instant::now();
+        let command = if cfg!(windows) { "ping -n 20 127.0.0.1" } else { "sleep 20; true" };
+        let r = run_shell(command, &std::env::temp_dir(), Duration::from_secs(1), &AtomicBool::new(false));
+        assert!(r.is_error);
+        assert!(start.elapsed() < Duration::from_secs(8), "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn links_cannot_leave_the_workspace() {
+        let base = std::env::temp_dir().join(format!("aicore-links-{}", std::process::id()));
+        let (ws, outside) = (base.join("ws"), base.join("outside"));
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        let link = if cfg!(windows) { "mklink /J link ..\\outside" } else { "ln -s ../outside link" };
+        let r = run_shell(link, &ws, Duration::from_secs(20), &AtomicBool::new(false));
+        assert!(!r.is_error, "{r:?}");
+        let c = ctx(&ws);
+        assert!(ReadFile.call(&json!({"path":"link/secret.txt"}), &c).is_error);
+        assert!(ListDir.call(&json!({"path":"link"}), &c).is_error);
+        assert!(WriteFile.call(&json!({"path":"link/new/a.txt","content":"x"}), &c).is_error);
+        assert!(!outside.join("new").exists());
+        std::fs::remove_dir_all(&outside).unwrap();
+        assert!(WriteFile.call(&json!({"path":"link/a.txt","content":"x"}), &c).is_error);
+        assert!(!WriteFile.call(&json!({"path":"new/a.txt","content":"x"}), &c).is_error);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

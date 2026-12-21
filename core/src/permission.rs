@@ -81,14 +81,15 @@ impl Gate {
         Gate { mode, always: HashSet::new() }
     }
 
-    pub fn verdict(&self, tool: &str, risk: Risk) -> Verdict {
+    /// `scope` is what an "always allow" answer covers; see `Tool::scope`.
+    pub fn verdict(&self, scope: &str, risk: Risk) -> Verdict {
         if risk == Risk::Read {
             return Verdict::Allow;
         }
         if self.mode == PermissionMode::ReadOnly {
             return Verdict::Deny("session is read-only".into());
         }
-        if self.always.contains(tool) {
+        if self.always.contains(scope) {
             return Verdict::Allow;
         }
         match (self.mode, risk) {
@@ -98,9 +99,9 @@ impl Gate {
         }
     }
 
-    pub fn record(&mut self, tool: &str, d: &Decision) {
+    pub fn record(&mut self, scope: &str, d: &Decision) {
         if *d == Decision::AllowAlways {
-            self.always.insert(tool.to_string());
+            self.always.insert(scope.to_string());
         }
     }
 }

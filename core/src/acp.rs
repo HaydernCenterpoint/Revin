@@ -444,7 +444,7 @@ impl Host for AcpHost<'_> {
                 let before = (name == "write_file")
                     .then(|| input["path"].as_str())
                     .flatten()
-                    .map(|p| self.workspace.join(p))
+                    .and_then(|p| crate::tools::resolve_in(&self.workspace, p).ok())
                     .filter(|p| std::fs::metadata(p).map(|m| m.len() < 200_000).unwrap_or(false))
                     .and_then(|p| std::fs::read_to_string(p).ok());
                 self.shared.update(
@@ -475,6 +475,7 @@ impl Host for AcpHost<'_> {
 
     fn approve(&mut self, req: &PermissionRequest) -> Decision {
         let (title, kind, locations) = describe(&req.tool, &req.input, &self.workspace);
+        let always = if req.tool == "run_command" { "Always allow this command" } else { "Always allow this tool" };
         let (rid, rx) = self.shared.request(
             "session/request_permission",
             json!({
@@ -483,7 +484,7 @@ impl Host for AcpHost<'_> {
                              "rawInput": req.input, "locations": locations},
                 "options": [
                     {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
-                    {"optionId": "allow_always", "name": "Always allow this tool", "kind": "allow_always"},
+                    {"optionId": "allow_always", "name": always, "kind": "allow_always"},
                     {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
                 ]
             }),

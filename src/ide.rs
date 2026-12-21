@@ -28,7 +28,15 @@ const DEVIN_WATERMARK_SVG: &str = include_str!("../assets/rscode-devin-ai/letter
 const RSCODE_WATERMARK_PREFIX: &[u8] =
     b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"172 172 680 680\"";
 const RSCODE_WATERMARK_MARKER: &[u8] = b"M442 172H582A120";
-const RSCODE_RELEASES_API: &str = "https://api.github.com/repos/rokartur/rscode/releases/latest";
+/// The RSCode release Devin Rust installs. Update the version and every hash together.
+const RSCODE_VERSION: &str = "1.151.0.5";
+const RSCODE_ASSETS: [(&str, &str); 5] = [
+    ("win32-x64.zip", "bda955378a8b51e3e4481ce4b23425f1699152d5098457753d9d64132aff39f8"),
+    ("darwin-arm64.zip", "5ca6c4f791cfd3e8e1f9e1ed0463c2b95e01f5b8c295b16280d05745202a75eb"),
+    ("darwin-x64.zip", "06f7ac94354d9c9070d7cc38bb0c19061d248490dcc3b262872419978c752606"),
+    ("linux-arm64.tar.gz", "170a2eaebd65049ee42bdd34840a79ed6caf28f0086e87577139d5532951089e"),
+    ("linux-x64.tar.gz", "f8e2db834aff73436fda7116a53b5c308b80310004fe53dca269244ce1873a43"),
+];
 const MAX_HTTP_BODY: usize = 256 * 1024;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -709,43 +717,42 @@ fn release_asset_suffix() -> &'static str {
     }
 }
 
+fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let read_error = |e| format!("Could not check the Devin IDE download: {e}");
+    let mut file = fs::File::open(path).map_err(read_error)?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        match file.read(&mut buf).map_err(read_error)? {
+            0 => break,
+            n => hash.update(&buf[..n]),
+        }
+    }
+    let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if actual == expected {
+        Ok(())
+    } else {
+        Err("The Devin IDE download does not match its expected SHA-256, so it was not installed.".into())
+    }
+}
+
 fn download_and_install_rscode() -> Result<PathBuf, String> {
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let meta = std::process::Command::new(curl)
-        .args([
-            "-fsSL",
-            "-H",
-            "User-Agent: Devin-Rust",
-            "-H",
-            "Accept: application/vnd.github+json",
-            RSCODE_RELEASES_API,
-        ])
-        .output()
-        .map_err(|e| format!("Could not query Devin IDE releases: {e}"))?;
-    if !meta.status.success() {
-        return Err(format!(
-            "Devin IDE release lookup failed: {}",
-            String::from_utf8_lossy(&meta.stderr).trim()
-        ));
-    }
-    let parsed: Value = serde_json::from_slice(&meta.stdout)
-        .map_err(|e| format!("Could not parse Devin IDE release metadata: {e}"))?;
     let suffix = release_asset_suffix();
-    let url = parsed["assets"]
-        .as_array()
-        .and_then(|arr| {
-            arr.iter().find_map(|a| {
-                let name = a["name"].as_str()?;
-                name.ends_with(suffix)
-                    .then(|| a["browser_download_url"].as_str().map(str::to_owned))
-                    .flatten()
-            })
-        })
-        .ok_or_else(|| format!("No Devin IDE release asset ending with {suffix}"))?;
+    let (_, sha256) = RSCODE_ASSETS
+        .iter()
+        .find(|(name, _)| *name == suffix)
+        .ok_or_else(|| format!("Devin IDE is not available for {suffix}"))?;
+    let url = format!(
+        "https://github.com/rokartur/rscode/releases/download/v{RSCODE_VERSION}/RSCode-{RSCODE_VERSION}-{suffix}"
+    );
 
     let dest = rscode_base_dir().join("rscode");
     fs::create_dir_all(&dest).map_err(|e| format!("Could not create Devin IDE directory: {e}"))?;
-    let archive = std::env::temp_dir().join(format!("devin-rust-rscode-{suffix}"));
+    let download = tempfile::tempdir().map_err(|e| format!("Could not create a download folder: {e}"))?;
+    let archive = download.path().join(suffix);
     let dl = std::process::Command::new(curl)
         .args(["-fsSL", "-o"])
         .arg(&archive)
@@ -758,6 +765,7 @@ fn download_and_install_rscode() -> Result<PathBuf, String> {
             String::from_utf8_lossy(&dl.stderr).trim()
         ));
     }
+    verify_sha256(&archive, sha256)?;
 
     #[cfg(target_os = "macos")]
     let extract = std::process::Command::new("ditto")
@@ -775,7 +783,6 @@ fn download_and_install_rscode() -> Result<PathBuf, String> {
             .arg(&dest)
             .output()
     };
-    let _ = fs::remove_file(&archive);
     let extract = extract.map_err(|e| format!("Could not extract Devin IDE archive: {e}"))?;
     if !extract.status.success() {
         return Err(format!(
@@ -1999,6 +2006,15 @@ mod tests {
         assert!(text.contains("\"nameLong\": \"Devin\" "));
         assert!(text.contains("0\\x06RSCode0"));
         assert!(!patch_ide_branding_bytes(&mut fake));
+    }
+
+    #[test]
+    fn downloads_must_match_their_pinned_hash() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "abc").unwrap();
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_sha256(file.path(), abc).is_ok());
+        assert!(verify_sha256(file.path(), RSCODE_ASSETS[0].1).is_err());
     }
 
     #[test]
