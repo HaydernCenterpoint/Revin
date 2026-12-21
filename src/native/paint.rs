@@ -72,6 +72,16 @@ fn color(c: Color32) -> Hsla {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     rgba(u32::from_be_bytes([r, g, b, a])).into()
 }
+/// A premultiplied transparent color has lost its hue and reads as black. Take the other stop's hue,
+/// or the fade passes through a dark band.
+fn gradient_stops(top: Color32, bottom: Color32) -> [Hsla; 2] {
+    let (a, b) = (color(top), color(bottom));
+    match (top.a(), bottom.a()) {
+        (_, 0) => [a, Hsla { a: 0., ..a }],
+        (0, _) => [Hsla { a: 0., ..b }, b],
+        _ => [a, b],
+    }
+}
 fn pt(p: Pos2) -> Point<Pixels> {
     point(px(p.x), px(p.y))
 }
@@ -185,12 +195,13 @@ impl Pass<'_> {
                 self.image(m.texture_id, m.calc_bounds(), uv, Corners::default());
             }
             Shape::Mesh(m) if m.indices == [0, 1, 2, 0, 2, 3] && m.vertices.len() == 4 => {
+                let [top, bottom] = gradient_stops(m.vertices[0].color, m.vertices[2].color);
                 self.window.paint_quad(fill(
                     bounds(self.t * m.calc_bounds()),
                     linear_gradient(
                         180.,
-                        linear_color_stop(color(m.vertices[0].color), 0.),
-                        linear_color_stop(color(m.vertices[2].color), 1.),
+                        linear_color_stop(top, 0.),
+                        linear_color_stop(bottom, 1.),
                     ),
                 ));
             }
@@ -340,5 +351,18 @@ impl Pass<'_> {
             }
             offset += usize::from(row.ends_with_newline);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Color32, gradient_stops};
+
+    #[test]
+    fn fading_to_transparent_keeps_the_hue() {
+        let gray = Color32::from_rgba_unmultiplied(20, 20, 20, 245);
+        let [top, bottom] = gradient_stops(gray, Color32::TRANSPARENT);
+        assert_eq!((bottom.h, bottom.s, bottom.l, bottom.a), (top.h, top.s, top.l, 0.));
+        assert!(top.l > 0.);
     }
 }

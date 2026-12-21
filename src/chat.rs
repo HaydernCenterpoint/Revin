@@ -19,7 +19,11 @@ pub(super) struct RowSize {
 impl TranscriptLayout {
     fn prepare(&mut self, width: f32, pixels_per_point: f32, count: usize) {
         if self.width != width || self.pixels_per_point != pixels_per_point {
-            self.rows.clear();
+            // Measure again, but keep the old heights: they are close, and they mark rows that
+            // have already made their entrance.
+            for row in &mut self.rows {
+                row.bytes = usize::MAX;
+            }
             self.width = width;
             self.pixels_per_point = pixels_per_point;
         }
@@ -2108,10 +2112,8 @@ impl App {
         } else {
             780.
         };
-        let split = theme::desktop()
-            && (self.view == View::Split
-                || (self.view == View::Browser && self.desktop.browser.split));
-        let margin = if split { 16. } else { 28. };
+        // Depends on the width alone, so the column glides while a pane opens beside it.
+        let margin = ((area.width() - max_width) * 0.5).clamp(16., 28.);
         let col_w = (area.width() - 2. * margin)
             .clamp(300., max_width)
             .min(area.width() - 16.);
@@ -2143,8 +2145,6 @@ impl App {
             && self.transport.is_some();
         let width = if running_cloud {
             (area.width() - 28.).min(max_width)
-        } else if split {
-            area.width() - 20.
         } else {
             col_w
         };
@@ -2178,14 +2178,8 @@ impl App {
                 width,
                 comp_h,
             )
-        } else if split {
-            rect(
-                pos2(area.left() + 10., area.bottom() - 10. - comp_h),
-                width,
-                comp_h,
-            )
         } else {
-            rect(pos2(left, area.bottom() - 18. - comp_h), col_w, comp_h)
+            rect(pos2(left, area.bottom() - 16. - comp_h), col_w, comp_h)
         };
         let mut transcript_bottom = composer.top()
             - if slash_menu::draft_slash_token(&self.draft).is_some()

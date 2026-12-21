@@ -63,6 +63,9 @@ impl Tab {
     }
 }
 
+const TAB_IN_USE: &str =
+    "This tab is still working or has unsent content. Stop it or clear the draft, then close it.";
+
 pub struct Alert {
     tab_id: u64,
     title: String,
@@ -717,7 +720,7 @@ impl App {
                 .iter()
                 .any(|tab| tab.chat.parent == Some(self.chat.tab_id))
         {
-            self.notice = "This tab still has active work or unsent content.".into();
+            self.notice = TAB_IN_USE.into();
             return;
         }
         if self.chatting && self.selected.is_none() {
@@ -738,6 +741,37 @@ impl App {
         } else {
             self.goto_view(View::Sessions);
         }
+    }
+
+    /// Close a tab that is not in front, with the same protection as the active one.
+    pub(super) fn close_background_tab(&mut self, index: usize) {
+        let Some(tab) = self.background.get(index) else {
+            return;
+        };
+        let id = tab.chat.tab_id;
+        if tab.chat.waiting
+            || tab.has_unsent()
+            || tab.terminal.active()
+            || !tab.terminal.input.is_empty()
+            || self.chat.parent == Some(id)
+            || self.background.iter().any(|t| t.chat.parent == Some(id))
+        {
+            self.notice = TAB_IN_USE.into();
+            return;
+        }
+        if tab.chatting && tab.selected.is_none() {
+            self.notice = "This session cannot be reopened yet.".into();
+            return;
+        }
+        let tab = self.background.remove(index);
+        self.desktop.closed_tab = Some(ClosedTab {
+            page: tab.page,
+            nav_history: tab.nav_history,
+            nav_pos: tab.nav_pos,
+            bot: tab.bot,
+            selected: tab.selected,
+            folder: tab.folder,
+        });
     }
 
     pub(super) fn reopen_window_tab(&mut self) {

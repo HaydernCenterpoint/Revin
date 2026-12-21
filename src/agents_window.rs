@@ -68,6 +68,10 @@ impl App {
             overflow_width
         };
         let width = (end - start - 34. - reserve).min(160.);
+        // An empty Home with no other tabs has nothing to close.
+        let home = matches!(self.view, View::Sessions | View::Split) && !self.chatting;
+        let closable = width >= 92. && (!home || !self.background.is_empty());
+        let mut close_active = false;
         if width >= 56. {
             let tab = rect(pos2(start, y - 14.), width, 28.);
             ui.painter().rect_filled(tab, 6, theme::tint(15));
@@ -92,8 +96,9 @@ impl App {
                 &heading,
                 FontId::proportional(13.),
                 theme::fg(),
-                width - 32.,
+                width - if closable { 54. } else { 32. },
             );
+            close_active = closable && tab_close(ui, tab, "active", true);
         }
         let mut plus_x = if width >= 56. {
             start + width + 18.
@@ -101,6 +106,7 @@ impl App {
             start + 12.
         };
         let mut select = None;
+        let mut close = None;
         for (index, tab) in self.background.iter().enumerate() {
             let reserve = if index + 1 == self.background.len() {
                 0.
@@ -140,14 +146,20 @@ impl App {
                 tab.title(),
                 FontId::proportional(13.),
                 theme::fg2(),
-                width - 20.,
+                width - 36.,
             );
-            if response.clicked() {
+            if tab_close(ui, bounds, &index.to_string(), response.hovered()) {
+                close = Some(index);
+            } else if response.clicked() {
                 select = Some(index);
             }
             plus_x += width + 4.;
         }
-        if let Some(index) = select {
+        if close_active {
+            self.close_window_tab();
+        } else if let Some(index) = close {
+            self.close_background_tab(index);
+        } else if let Some(index) = select {
             self.select_window_tab(index);
         }
         if plus_x + 12. <= end {
@@ -375,4 +387,20 @@ impl App {
         }
         y + 18.
     }
+}
+
+/// The close button at the right end of a tab. It is dim until the tab is active or hovered.
+fn tab_close(ui: &mut Ui, tab: Rect, salt: &str, strong: bool) -> bool {
+    let r = Rect::from_center_size(tab.right_center() - vec2(14., 0.), Vec2::splat(20.));
+    let resp = hit(ui, r, &format!("close_tab_{salt}")).on_hover_text(if salt == "active" { "Close tab (Ctrl+W)" } else { "Close tab" });
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close tab"));
+    let ink = if resp.hovered() {
+        theme::fg()
+    } else if strong {
+        theme::fg2()
+    } else {
+        theme::sub().gamma_multiply(0.6)
+    };
+    art::icon_resp(ui, r.center(), Icon::Close, 11., ink, &resp);
+    resp.clicked()
 }

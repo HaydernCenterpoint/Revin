@@ -1023,6 +1023,40 @@ impl App {
         out
     }
 
+    /// Home or a chat, with the split pane sliding in from the right edge.
+    fn sessions_screen(&mut self, ui: &mut Ui, frame: &mut gpui_kit::Window, area: Rect) {
+        let open = self.view == View::Split;
+        let t = motion::reveal(ui.ctx(), Id::unique("split_open"), open);
+        let mut left = area;
+        let mut pane = None;
+        if t > 0. {
+            let mid = self.split_divider(ui, area, self.chatting);
+            let edge = area.right() - (area.right() - mid) * t;
+            left.max.x = edge;
+            pane = Some(rect(pos2(edge + 1., area.top()), area.right() - mid - 1., area.height()));
+        }
+        if self.chatting {
+            self.conversation(ui, left);
+        } else {
+            self.home(ui, left);
+        }
+        let Some(pane) = pane else { return };
+        let mut side = ui.new_child(UiBuilder::new().id_salt("split_pane").max_rect(pane));
+        side.set_clip_rect(ui.clip_rect().intersect(pane));
+        if t < 1. {
+            side.painter().rect_filled(pane, 0, theme::solid_bg());
+        }
+        let before = self.view;
+        if !open && before == View::Sessions {
+            // Keep the pane's own layout until it has slid out.
+            self.view = View::Split;
+        }
+        self.right_pane(&mut side, frame, pane);
+        if !open && self.view == View::Split {
+            self.view = before;
+        }
+    }
+
     fn right_pane(&mut self, ui: &mut Ui, frame: &mut gpui_kit::Window, area: Rect) {
         let bar = rect(area.min, area.width(), 36.);
         let body = Rect::from_min_max(pos2(area.left(), bar.bottom()), area.max);
@@ -1886,7 +1920,9 @@ impl App {
         }
 
         // Each new screen fades in while rising into place.
-        let key = Id::unique((self.view, self.chatting, &self.chat.title, signed_in));
+        // Split view is the same screen with a pane beside it, and a title can change mid-session.
+        let screen_view = if self.view == View::Split { View::Sessions } else { self.view };
+        let key = Id::unique((screen_view, self.chatting, self.chat.tab_id, signed_in));
         let now = ctx.input(|i| i.time);
         if key != self.screen_key {
             self.screen_key = key;
@@ -1906,13 +1942,7 @@ impl App {
             match self.view {
                 _ if !signed_in => self.login_screen(ui, screen),
                 View::Board => self.session_board(ui, area),
-                View::Sessions => {
-                    if self.chatting {
-                        self.conversation(ui, area);
-                    } else {
-                        self.home(ui, area);
-                    }
-                }
+                View::Sessions | View::Split => self.sessions_screen(ui, frame, area),
                 View::Editor => self.ide_screen(ui, frame, area),
                 View::Browser => {
                     let mut page = area;
@@ -1936,17 +1966,6 @@ impl App {
                         self.goto_view(View::Sessions);
                         self.focus_prompt = true;
                     }
-                }
-                View::Split => {
-                    let mid = self.split_divider(ui, area, self.chatting);
-                    let left_r = Rect::from_min_max(area.min, pos2(mid, area.max.y));
-                    let right_r = Rect::from_min_max(pos2(mid + 1., area.min.y), area.max);
-                    if self.chatting {
-                        self.conversation(ui, left_r);
-                    } else {
-                        self.home(ui, left_r);
-                    }
-                    self.right_pane(ui, frame, right_r);
                 }
                 View::Bots => self.bots_screen(ui, area),
                 View::Tools => self.tools_screen(ui, area),
