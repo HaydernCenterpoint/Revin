@@ -46,6 +46,7 @@ mod ui;
 mod pages;
 mod pictures;
 mod plugins;
+mod presence;
 mod platform;
 mod pull_request;
 mod quotes;

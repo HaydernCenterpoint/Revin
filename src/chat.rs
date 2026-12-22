@@ -374,6 +374,7 @@ impl App {
 
         self.poll_tabs();
         self.poll_swarm();
+        self.poll_presence();
         self.poll_call();
         self.poll_bots_page();
     }

@@ -1989,7 +1989,7 @@ impl App {
     }
 
     /// The billing cycle, or the calendar month when it is unknown.
-    fn this_month(&self) -> std::ops::Range<NaiveDate> {
+    pub(super) fn this_month(&self) -> std::ops::Range<NaiveDate> {
         let (start, end) = self.cloud.snap.billing.cycle_window.unwrap_or_else(|| {
             let today = Local::now().date_naive();
             let first = today.with_day(1).unwrap_or(today);

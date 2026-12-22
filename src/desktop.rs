@@ -99,6 +99,7 @@ pub struct Preferences {
     pub chat_text: f32,
     pub auto_update: bool,
     pub look: appearance::Look,
+    pub presence: presence::Settings,
     pub instructions: String,
     pub servers: Vec<Server>,
     pub editor_size: f32,
@@ -142,6 +143,7 @@ impl Default for Preferences {
             chat_text: 13.,
             auto_update: true,
             look: Default::default(),
+            presence: Default::default(),
             instructions: String::new(),
             servers: vec![],
             editor_size: 13.,
@@ -207,6 +209,7 @@ pub struct Desktop {
     gallery: marketplace::Gallery,
     pub(super) plugins: plugins::Plugins,
     pub(super) tokens: tokens::Tokens,
+    pub(super) presence: presence::Presence,
     pub(crate) swarm: Option<sessions::swarm::Swarm>,
     pub(super) shortcut_filter: String,
     editor_settings: bool,
@@ -504,6 +507,7 @@ impl App {
         section(ui, "Extensions", |ui| self.marketplace_settings(ui));
         section(ui, "Notifications", |ui| self.alert_settings(ui));
         section(ui, "Chat", |ui| self.chat_settings(ui));
+        section(ui, "Discord", |ui| self.presence_settings(ui));
         section(ui, "Devin Local", |ui| self.devin_local_settings(ui));
         section(ui, "Agents", |ui| self.agents_settings(ui));
     }

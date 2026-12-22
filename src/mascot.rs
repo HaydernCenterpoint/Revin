@@ -3,6 +3,8 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+mod snow;
+
 const W: usize = 64;
 const H: usize = 64;
 const MIDDLE: f32 = 32.;
@@ -195,6 +197,12 @@ enum Act {
     Throw,
     /// Was hit by one.
     Snowed,
+    /// Rolls and pats snow for a snowman.
+    Build,
+    /// Slides on the belly.
+    Slide,
+    /// Catches a snowflake on the tongue.
+    Catch,
 }
 
 /// What the agents are doing, as far as the crew cares.
@@ -442,6 +450,35 @@ fn pose(act: Act, frame: u64, facing: f32, look: (f32, f32), sway: f32) -> Pose 
             pose.eyes = Eyes::Joy;
             pose.mouth = 1;
         }
+        Act::Build => {
+            let push = step(2, &[0., 2., 3., 1.]);
+            pose.turn = facing;
+            pose.head = (facing * (1. + push * 0.5), 1. + push * 0.4);
+            pose.arms = [
+                (facing * (11. + push), 47. - push),
+                (facing * (13. - push), 51. + push * 0.5),
+            ];
+            pose.look = (facing, 1.);
+            pose.tail = push;
+        }
+        Act::Slide => {
+            // Drawn upright here and laid down afterwards. The tail hides between the feet.
+            pose.arms = [(-9., 34.), (9., 34.)];
+            pose.feet = [(-4., 60.), (4., 60.)];
+            pose.eyes = Eyes::Joy;
+            pose.mouth = 1;
+            pose.cape = 6.;
+        }
+        Act::Catch => {
+            let caught = frame >= 24;
+            pose.head = (0., -1.);
+            pose.look = (0., -1.);
+            pose.mouth = if frame < 26 { 1 } else { 0 };
+            pose.arms = if caught { [(-15., 40.), (15., 40.)] } else { [(-13., 48.), (13., 48.)] };
+            if caught {
+                pose.eyes = Eyes::Joy;
+            }
+        }
         Act::Snowed => {
             pose.head = (step(1, &[-2., 2., -1., 1., 0., 0., 0., 0.]), 1.);
             pose.arms = [(-15., 47.), (15., 47.)];
@@ -476,6 +513,21 @@ fn draw_swaying(
     look: (f32, f32),
     sway: f32,
 ) -> Canvas {
+    if act == Act::Slide {
+        let standing = draw_upright(outfit, act, frame, facing, look, sway);
+        return snow::lay_down(&standing, facing, frame);
+    }
+    draw_upright(outfit, act, frame, facing, look, sway)
+}
+
+fn draw_upright(
+    outfit: Outfit,
+    act: Act,
+    frame: u64,
+    facing: f32,
+    look: (f32, f32),
+    sway: f32,
+) -> Canvas {
     let pose = pose(act, frame, facing, look, sway);
     let mut c = Canvas(vec![None; W * H]);
     let b = pose.body;
@@ -498,10 +550,12 @@ fn draw_swaying(
 
     let tip = (bx + back * (22. + pose.tail * 0.3), 48. + b - pose.tail);
     let knee = (bx + back * 18., 57. + b - pose.tail * 0.5);
-    c.part(
-        |x, y| limb(x, y, (bx + back * 6., 56. + b), knee, 3.) || limb(x, y, knee, tip, 2.4),
-        |_, y| if y < tip.1 + 1. { FUR_DARK } else { FUR },
-    );
+    if act != Act::Slide {
+        c.part(
+            |x, y| limb(x, y, (bx + back * 6., 56. + b), knee, 3.) || limb(x, y, knee, tip, 2.4),
+            |_, y| if y < tip.1 + 1. { FUR_DARK } else { FUR },
+        );
+    }
 
     // The leg on the far side, the body, then the near leg.
     let legs = |c: &mut Canvas, i: usize| {
@@ -1233,6 +1287,7 @@ fn extras(c: &mut Canvas, act: Act, frame: u64) {
                 c.rows(x - 1., y - 1., &[".#.", "###", ".#."], on([GOLD, WHITE, ORANGE][i]));
             }
         }
+        Act::Catch => snow::flake(c, frame),
         Act::Snowed => {
             // Snow on the head slides off and falls.
             for i in 0..14 {
@@ -1368,6 +1423,8 @@ struct Actor {
     since: u64,
     until: u64,
     lift: Option<Lift>,
+    /// Where it is going to build a snowman.
+    errand: Option<f32>,
 }
 
 impl Actor {
@@ -1393,22 +1450,6 @@ struct Ball {
     from: usize,
     /// Ticks since it burst.
     burst: Option<u64>,
-}
-
-/// Now and then someone who stands or walks throws a snowball at another.
-fn snow_fight(crew: &mut [Actor], mood: Mood, tick: u64, seed: &mut u64) {
-    if crew.len() < 2 || mood != Mood::Calm || dice(seed) % 70 > 0 {
-        return;
-    }
-    let i = dice(seed) as usize % crew.len();
-    let j = (i + 1 + dice(seed) as usize % (crew.len() - 1)) % crew.len();
-    let away = crew[j].x - crew[i].x;
-    let me = &mut crew[i];
-    let ready = matches!(me.act, Act::Stand | Act::Walk | Act::Wave) && me.lift.is_none();
-    if ready && (30. ..240.).contains(&away.abs()) {
-        me.facing = away.signum();
-        me.play(Act::Throw, tick, 14);
-    }
 }
 
 /// Lets go of thrown snowballs, moves them and finds out whom they hit.
@@ -1508,6 +1549,8 @@ fn advance(crew: &mut [Actor], mood: Mood, tick: u64, width: f32, seed: &mut u64
             Act::Walk => 1.,
             Act::Run => 3.,
             Act::Leap => 4.,
+            // Fast at first, then it runs out.
+            Act::Slide => (6. - (tick.saturating_sub(me.since)) as f32 * 0.27).max(0.).round(),
             _ => 0.,
         };
         me.x += speed * me.facing;
@@ -1534,6 +1577,8 @@ struct Stage {
     tick: u64,
     seed: u64,
     balls: Vec<Ball>,
+    man: Option<snow::Snowman>,
+    man_look: Option<(TextureHandle, (u32, u64, u64))>,
     snowy: bool,
     mood: Mood,
     active: f64,
@@ -1621,6 +1666,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
                 since: clock,
                 until: clock + 14 + i as u64 * 9,
                 lift: None,
+                errand: None,
             })
             .collect();
         let looks = crew.iter().map(|actor| {
@@ -1634,6 +1680,8 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
             tick: clock,
             seed,
             balls: Vec::new(),
+            man: None,
+            man_look: None,
             snowy: wanted.winter(),
             mood,
             active: now,
@@ -1689,15 +1737,41 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         stage.tick += 1;
         advance(&mut stage.crew, mood, stage.tick, width, &mut stage.seed);
         if stage.snowy {
-            snow_fight(&mut stage.crew, mood, stage.tick, &mut stage.seed);
+            snow::play(&mut stage.crew, &mut stage.man, mood, stage.tick, width, &mut stage.seed);
         }
         snowballs(&mut stage.crew, &mut stage.balls, stage.tick);
+        snow::hit_snowman(&mut stage.man, &mut stage.balls);
     }
 
     let snap = |v: f32| (v * scale).round() / scale;
     let size = vec2(W as f32, H as f32) * unit;
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
     let mut lifted = false;
+    if let Some(man) = &mut stage.man {
+        let foot = pos2(left + man.x * unit, y);
+        let corner = foot - vec2(MIDDLE, FLOOR - 1.) * unit;
+        let r = Rect::from_min_size(pos2(snap(corner.x), snap(corner.y)), size);
+        let target = Rect::from_center_size(foot - vec2(0., 20. * unit), vec2(18., 40.) * unit);
+        let resp = ui.interact(target, key.with("snowman"), Sense::click());
+        if resp.clicked() {
+            man.smash();
+        }
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+        let look = man.key(clock);
+        if stage.man_look.as_ref().is_none_or(|(_, shown)| *shown != look) {
+            let picture = image(&snow::draw_snowman(look));
+            match &mut stage.man_look {
+                Some((texture, shown)) => {
+                    texture.set(picture, TextureOptions::NEAREST);
+                    *shown = look;
+                }
+                empty => *empty = Some((ctx.load_texture("snowman", picture, TextureOptions::NEAREST), look)),
+            }
+        }
+        if let Some((texture, _)) = &stage.man_look {
+            ui.painter().image(texture.id(), r, uv, Color32::WHITE);
+        }
+    }
     for i in 0..stage.crew.len() {
         let actor = &mut stage.crew[i];
         // From the middle of the feet to the hand, when it hangs straight.
@@ -1819,6 +1893,36 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     }
 }
 
+/// An otter for a still picture: 0 is calm, 1 works, 2 has a question.
+fn still(mood: usize) -> Canvas {
+    match mood {
+        1 => draw(Outfit::Coder, Act::Type, 6, 1., (0., 0.)),
+        2 => draw(Outfit::Detective, Act::Ask, 4, 1., (0., 0.)),
+        _ => draw(Outfit::Beanie, Act::Wave, 4, 1., (0., 0.)),
+    }
+}
+
+/// The still as an image with square pixels, on Revin's blue.
+pub fn portrait(mood: usize, scale: u32) -> image::RgbaImage {
+    let art = still(mood);
+    image::RgbaImage::from_fn(W as u32 * scale, H as u32 * scale, |x, y| {
+        let ink = art.0[(y / scale) as usize * W + (x / scale) as usize];
+        let [r, g, b] = ink.unwrap_or([74, 108, 214]);
+        image::Rgba([r, g, b, 255])
+    })
+}
+
+pub fn stamp(ui: &Ui, r: Rect, mood: usize) {
+    let id = Id::unique(("mascot_stamp", mood));
+    let ctx = ui.ctx();
+    let texture = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        ctx.load_texture("mascot_stamp", image(&still(mood)), TextureOptions::NEAREST)
+    });
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    ui.painter().image(texture.id(), r.shrink(2.), uv, Color32::WHITE);
+    ctx.data_mut(|d| d.insert_temp(id, texture));
+}
+
 /// How much room the crew needs above the ground, in points.
 pub fn height(ctx: &Context) -> f32 {
     58. * unit(ctx)
@@ -1883,7 +1987,7 @@ pub fn wardrobe(ui: &mut Ui, crew: &mut Crew) {
 mod tests {
     use super::*;
 
-    const ACTS: [Act; 18] = [
+    const ACTS: [Act; 21] = [
         Act::Stand,
         Act::Walk,
         Act::Run,
@@ -1902,6 +2006,9 @@ mod tests {
         Act::Dizzy,
         Act::Throw,
         Act::Snowed,
+        Act::Build,
+        Act::Slide,
+        Act::Catch,
     ];
 
     #[test]
@@ -1936,6 +2043,7 @@ mod tests {
             since: 0,
             until: 1000,
             lift: None,
+            errand: None,
         };
         let mut seed = 7;
         let mut crew = [actor(60., Act::Run), actor(100., Act::Stand)];
@@ -1972,6 +2080,7 @@ mod tests {
                 since: 0,
                 until: 1000,
                 lift: None,
+                errand: None,
             };
             let mut crew = [actor(from, Act::Throw), actor(to, Act::Stand)];
             let mut balls = Vec::new();
