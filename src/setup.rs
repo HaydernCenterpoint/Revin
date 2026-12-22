@@ -22,8 +22,13 @@ pub struct Setup {
 }
 
 pub const SIZE: [f32; 2] = [720., 440.];
-const FILES: [&str; 4] =
-    ["Revin.exe", "WebView2Loader.dll", "LICENSE-models.txt", "LICENSE-freefall.txt"];
+const FILES: [&str; 5] = [
+    "Revin.exe",
+    "WebView2Loader.dll",
+    "LICENSE-models.txt",
+    "LICENSE-freefall.txt",
+    "LICENSE-lucide-animated.txt",
+];
 const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Revin";
 
 pub fn requested() -> bool {
@@ -137,7 +142,7 @@ fn install(desktop: bool, update: bool, report: impl Fn(f32, &'static str)) -> R
         if from.is_file() {
             place(&from, &target.join(name)).map_err(|e| format!("Could not copy {name}: {e}"))?;
         }
-        report(0.6 - i as f32 * 0.15, "Copying Revin");
+        report(0.6 - i as f32 * 0.12, "Copying Revin");
     }
     let exe = target.join(FILES[0]);
     if !update {

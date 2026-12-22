@@ -565,7 +565,7 @@ impl App {
         });
         if let Some((id, enable)) = toggle {
             self.notice = format!("{} MCP server {id}...", if enable { "Enabling" } else { "Disabling" });
-            self.hub.toggle_mcp(self.ctx.clone(), id, enable);
+            self.hub.toggle_mcp(self.ctx.clone(), self.folder.clone(), id, enable);
         }
         if let Some(path) = open_path {
             self.open_file_in_editor(path);

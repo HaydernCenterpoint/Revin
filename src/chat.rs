@@ -102,6 +102,8 @@ fn tool_summary(tool: &agent::ToolCallState) -> (&'static str, String) {
         })
     };
     match tool.kind.as_str() {
+        // Some shell calls are named after what they read.
+        "execute" if title.starts_with("Read ") => ("Read", subject(&["Read "])),
         "execute" => (if done { "Ran" } else { "Running" }, subject(&["Run ", "Ran ", "Running "])),
         "read" => (
             if done { "Read" } else { "Reading" },
@@ -2675,6 +2677,8 @@ mod tests {
         };
         let run = tool("execute", "Run `cargo test`", "in_progress");
         assert_eq!(tool_summary(&run), ("Running", "cargo test".into()));
+        let lines = tool("execute", "Read lines 1-9 in a.rs", "completed");
+        assert_eq!(tool_summary(&lines), ("Read", "lines 1-9 in a.rs".into()));
         let read = tool("read", "Read src/main.rs", "completed");
         assert_eq!(tool_summary(&read), ("Read", "src/main.rs".into()));
         let search = tool("search", "Search for `fn step` in src", "completed");

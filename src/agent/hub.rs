@@ -418,24 +418,35 @@ impl Hub {
         }
     }
 
-    pub fn toggle_mcp(&mut self, ctx: Context, server_id: String, enable: bool) {
+    pub fn toggle_mcp(&mut self, ctx: Context, folder: PathBuf, server_id: String, enable: bool) {
         let (tx, rx) = mpsc::channel();
         self.mcp_toggle_rx = Some(rx);
         thread::spawn(move || {
             let sub = if enable { "enable" } else { "disable" };
-            let res = devin_cmd()
-                .args(["mcp", sub, &server_id])
-                .output()
-                .map(|o| {
-                    if o.status.success() {
-                        format!(
-                            "MCP server '{server_id}' {}",
-                            if enable { "enabled" } else { "disabled" }
-                        )
-                    } else {
-                        String::from_utf8_lossy(&o.stderr).trim().to_string()
+            // The CLI only looks in one place at a time, and the project's own settings come first.
+            let mut error = String::new();
+            let mut res = Ok(String::new());
+            for scope in ["local", "project", "user"] {
+                let out = devin_cmd()
+                    .args(["mcp", sub, "--scope", scope, &server_id])
+                    .current_dir(&folder)
+                    .output();
+                match out {
+                    Ok(o) if o.status.success() => {
+                        error.clear();
+                        res = Ok(format!("MCP server '{server_id}' {sub}d"));
+                        break;
                     }
-                });
+                    Ok(o) => error = String::from_utf8_lossy(&o.stderr).trim().to_string(),
+                    Err(e) => {
+                        res = Err(e);
+                        break;
+                    }
+                }
+            }
+            if !error.is_empty() {
+                res = Ok(error);
+            }
             let _ = tx.send(res);
             ctx.request_repaint();
         });
