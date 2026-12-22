@@ -100,6 +100,7 @@ pub(crate) fn run() {
                         images: Images::default(),
                         timer: None,
                         anim_timer: None,
+                        drawn: std::time::Instant::now(),
                         icon,
                         glass: None,
                     };
@@ -124,7 +125,8 @@ pub(crate) fn run() {
                         return;
                     }
                 };
-                // A minimized window draws nothing, so sessions are looked after from here.
+                // A minimized window draws nothing, and neither does any window while the screen is
+                // off, which Windows does not report. Sessions are looked after from here then.
                 let hidden = view.clone();
                 cx.spawn(async move |cx| {
                     loop {
@@ -132,9 +134,11 @@ pub(crate) fn run() {
                             .timer(std::time::Duration::from_millis(500))
                             .await;
                         let done = window.update(cx, |_, window, cx| {
-                            if !window.is_visible() {
-                                hidden.update(cx, |view, _| view.work_hidden(window));
-                            }
+                            hidden.update(cx, |view, _| {
+                                if !window.is_visible() || view.runtime.drawn.elapsed().as_secs() >= 2 {
+                                    view.work_hidden(window);
+                                }
+                            });
                         });
                         if done.is_err() {
                             break;
@@ -146,7 +150,7 @@ pub(crate) fn run() {
                     if window
                         .update(cx, |_, window, cx| {
                             view.update(cx, |view, cx| {
-                                if !window.is_visible() {
+                                if !window.is_visible() || view.runtime.drawn.elapsed().as_secs() >= 2 {
                                     view.work_hidden(window);
                                 }
                                 wake_window(window, cx);
@@ -177,6 +181,7 @@ pub(super) struct Runtime {
     images: Images,
     timer: Option<Task<()>>,
     anim_timer: Option<Task<()>>,
+    drawn: std::time::Instant,
     icon: WindowIcon,
     glass: Option<crate::theme::Glass>,
 }
@@ -196,7 +201,9 @@ fn modifiers(m: Modifiers) -> ui::Modifiers {
 impl Surface {
     /// Agents, queued prompts and alerts keep going while the window is minimized.
     fn work_hidden(&mut self, window: &Window) {
-        self.output.ctx.input_mut(|input| input.focused = false);
+        if !window.is_visible() {
+            self.output.ctx.input_mut(|input| input.focused = false);
+        }
         self.runtime.workspace.poll_background();
         if self.output.ctx.take_attention() {
             window.request_attention();
@@ -677,6 +684,7 @@ impl Surface {
 }
 impl Render for Surface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.runtime.drawn = std::time::Instant::now();
         let ctx = self.output.ctx.clone();
         let mut input = std::mem::take(&mut self.runtime.input);
         let size = window.viewport_size();

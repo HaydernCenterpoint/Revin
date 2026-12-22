@@ -238,8 +238,33 @@ fn prepare(folder: &Path, root: &Path, branch: &str) -> Result<(PathBuf, String,
     Ok((repo, base, dirty))
 }
 
+/// Tool servers set up for other programs can take 700 MB in every session. Workers go without.
+const LIGHT: &str = r#"{"read_config_from":{"claude":false,"cursor":false,"windsurf":false}}"#;
+
+fn light_config(dir: &Path) -> PathBuf {
+    dir.join(".devin").join("config.local.json")
+}
+
+fn make_light(dir: &Path) {
+    let file = light_config(dir);
+    if !file.exists() && fs::create_dir_all(dir.join(".devin")).is_ok() {
+        let _ = fs::write(file, LIGHT);
+    }
+}
+
+/// The setting is only for the worker and must not end up in the user's project.
+fn drop_light(dir: &Path) {
+    let file = light_config(dir);
+    if fs::read_to_string(&file).is_ok_and(|text| text == LIGHT) {
+        let _ = fs::remove_file(file);
+        // Only goes when it is empty.
+        let _ = fs::remove_dir(dir.join(".devin"));
+    }
+}
+
 /// Saves a task and merges it into the lead's branch. `false` means the merge has conflicts.
 fn finish(dir: &Path, lead: &Path, branch: &str, title: &str) -> Result<bool, String> {
+    drop_light(dir);
     save(dir, &format!("swarm: {title}"))?;
     let message = format!("swarm: merge {title}");
     let args = ["merge", "--no-ff", "--no-verify", "-q", "-m", &message, branch];
@@ -428,7 +453,7 @@ pub(crate) fn readable_plan(body: &str) -> Option<String> {
 fn plan_prompt(goal: &str) -> String {
     format!(
         "{PLAN_HEAD} Look at this repository and split the goal below into tasks that \
-         can be done side by side. Only read for now: change nothing.\n\nGoal:\n{goal}\n\nRules:\n\
+         can be done side by side. Only read for now: change nothing.          Plan quickly: file lists, a few searches and the main files are enough. The workers read the code they need.\n\nGoal:\n{goal}\n\nRules:\n\
          - 1 to {MAX_TASKS} tasks. Use one task when the goal is small. Never invent extra work.\n\
          - Each task is worked on alone, in its own copy of the repository, by an agent that sees only its prompt. Write \
          prompts that stand on their own: what to change, where, and how to check it.\n\
@@ -466,7 +491,7 @@ fn task_prompt(goal: &str, tasks: &[Task], index: usize) -> String {
         ));
     }
     text.push_str(
-        "\nYou are in a fresh Git worktree, so dependencies may need installing. Do not commit, push, switch branches or \
+        "\nIf the project has a CLAUDE.md or AGENTS.md, follow it. You are in a fresh Git worktree, so dependencies may need installing. Do not commit, push, switch branches or \
          edit files outside this folder. Check your work if you can.\n",
     );
     if task.engine == Engine::Flash {
@@ -888,9 +913,10 @@ impl App {
             let (repo, dir) = (swarm.repo.clone(), swarm.dir(i));
             let (branch, from) = (swarm.branch(&format!("t{}", i + 1)), swarm.branch("lead"));
             swarm.job(&self.ctx, move || {
-                let dir = dir.to_string_lossy();
-                let args = ["worktree", "add", "-q", "-b", &branch, &dir, &from];
-                Job::Worktree(i, git(&repo, &args).map(|_| ()))
+                let path = dir.to_string_lossy();
+                let args = ["worktree", "add", "-q", "-b", &branch, &path, &from];
+                let made = git(&repo, &args).map(|_| make_light(&dir));
+                Job::Worktree(i, made)
             });
         }
         if swarm.tasks.iter().all(|task| !task.enabled || task.state.ended()) {
@@ -1249,6 +1275,8 @@ mod tests {
             let branch = format!("swarm/x/{name}");
             git(&repo, &["worktree", "add", "-q", "-b", &branch, &at.to_string_lossy(), &base]).unwrap();
             fs::write(at.join(file), text).unwrap();
+            make_light(&at);
+            assert!(light_config(&at).is_file());
             assert_eq!(finish(&at, &lead, &branch, name), Ok(name != "t3"), "{name}");
         }
         fs::write(repo.join("a"), "mine\n").unwrap();
@@ -1257,7 +1285,7 @@ mod tests {
         git(&repo, &["checkout", "-q", "a"]).unwrap();
         apply(&repo, &lead, "swarm/x/lead").unwrap();
         assert_eq!(fs::read_to_string(repo.join("a")).unwrap().trim(), "two");
-        assert!(repo.join("b").is_file());
+        assert!(repo.join("b").is_file() && !repo.join(".devin").exists());
         assert_eq!(git(&repo, &["rev-parse", "HEAD"]).unwrap(), base);
         clean_up(&repo, &root, "x");
         assert!(!root.exists());
