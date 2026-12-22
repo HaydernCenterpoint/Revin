@@ -249,7 +249,7 @@ impl App {
                 let composer = rect(
                     pos2(
                         col_left,
-                        content.top() + top_margin + activity_block + bots_extra + 52.,
+                        content.top() + top_margin + activity_block + 52.,
                     ),
                     grid.width,
                     comp_h,
@@ -262,20 +262,20 @@ impl App {
                     let r = rect(pos2(col_left, agents_top), grid.width, agents_h);
                     self.agents_card(ui, r, agents);
                 }
-                // Activity and bots come first, then the prompt.
+                // Activity comes first, then the prompt.
                 let activity_top = content.top() + top_margin;
                 if activity_h > 0. {
                     let activity = rect(pos2(col_left, activity_top), grid.width, activity_h);
                     self.activity_card(ui, activity);
                 }
-                let bots_top = activity_top + activity_block;
+                let bots_top = agents_top + agents_block;
                 if !home_bots.is_empty() {
                     let r = rect(pos2(col_left, bots_top), grid.width, harness::BOTS_H);
                     motion::card_enter(ui, Id::unique("home_bots_enter"), 0.03, r, |ui, r| {
                         self.home_bots(ui, r, &home_bots);
                     });
                 }
-                let grid_top = agents_top + agents_block;
+                let grid_top = bots_top + bots_extra;
                 let offset = vec2(col_left, grid_top);
                 if grid.recent.is_positive() {
                     let r = grid.recent.translate(offset);
