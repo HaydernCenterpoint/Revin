@@ -1,6 +1,6 @@
 use super::config::SessionConfig;
 use serde_json::{Value, json};
-use std::{io, path::Path};
+use std::{collections::HashMap, io, path::Path};
 
 #[derive(Clone, Debug)]
 pub struct ToolCallState {
@@ -266,6 +266,10 @@ pub struct Chat {
     pub web_url: String,
     pub reconnecting: Option<String>,
     pub items: Vec<ChatItem>,
+    /// When a message came, in milliseconds, by its place in `items`.
+    pub times: HashMap<usize, i64>,
+    /// The message the last text belongs to. Devin sends several in a row.
+    message: Option<String>,
     pub transcript_layout: crate::chat::TranscriptLayout,
     pub plan: Vec<PlanStep>,
     pub usage: UsageStats,
@@ -489,6 +493,24 @@ impl Chat {
         }
     }
 
+    /// Whether this text starts another message right after one of the same side.
+    fn new_message(&mut self, u: &Value) -> bool {
+        let meta = &u["_meta"];
+        let id = [&meta["cognition.ai/streamingMessageId"], &meta["cognition.ai/eventId"], &u["messageId"]];
+        let Some(id) = id.into_iter().find_map(Value::as_str) else {
+            return false;
+        };
+        let new = self.message.as_deref().is_some_and(|last| last != id);
+        self.message = Some(id.to_owned());
+        new && matches!(self.items.last(), Some(ChatItem::Assistant(_) | ChatItem::User(_)))
+    }
+
+    fn note_time(&mut self, u: &Value) {
+        if let Some(at) = u["_meta"]["cognition.ai/createdAtMs"].as_i64() {
+            self.times.entry(self.items.len() - 1).or_insert(at);
+        }
+    }
+
     fn push_assistant(&mut self, text: &str) {
         if let Some(ChatItem::Assistant(body)) = self.items.last_mut() {
             body.push_str(text);
@@ -599,6 +621,8 @@ impl Chat {
         if self.reconnecting.is_some() && self.id.is_some() {
             // Server replays session transcript on session/load; clear to prevent duplicate rows.
             self.items.clear();
+            self.times.clear();
+            self.message = None;
             self.pending_user_echo = None;
             self.transcript_layout = Default::default();
         }
@@ -941,11 +965,16 @@ impl Chat {
         match kind {
             "agent_message_chunk" | "agent_message" => {
                 if let Some(text) = u["content"]["text"].as_str() {
-                    let starts_new = !matches!(self.items.last(), Some(ChatItem::Assistant(_)));
+                    let fresh = self.new_message(u);
+                    let starts_new = fresh || !matches!(self.items.last(), Some(ChatItem::Assistant(_)));
                     if !((kind == "agent_message" || starts_new)
                         && self.matches_last_turn_item(false, text))
                     {
+                        if fresh {
+                            self.items.push(ChatItem::Assistant(String::new()));
+                        }
                         self.push_assistant(text);
+                        self.note_time(u);
                     }
                 }
             }
@@ -954,7 +983,11 @@ impl Chat {
                     && !self.consume_user_echo(text)
                     && !(kind == "user_message" && self.matches_last_turn_item(true, text))
                 {
+                    if self.new_message(u) {
+                        self.items.push(ChatItem::User(String::new()));
+                    }
                     self.push_user(text);
+                    self.note_time(u);
                 }
             }
             "agent_thought_chunk" | "agent_thought" => {
@@ -1315,6 +1348,32 @@ mod tests {
                 .is_empty()
         );
         assert!(chat.connected && !chat.waiting);
+    }
+
+    #[test]
+    fn messages_in_a_row_stay_apart() {
+        let mut chat = Chat::new(Backend::Cloud, Some("devin-1".into()), "Bot".into());
+        let mut say = |kind: &str, id: &str, text: &str| {
+            let meta = json!({"cognition.ai/streamingMessageId": id, "cognition.ai/createdAtMs": 5});
+            let update = json!({"sessionUpdate": kind, "content": {"text": text}, "_meta": meta});
+            chat.handle(json!({"method": "session/update", "params": {"update": update}}), Path::new("/")).unwrap();
+        };
+        say("agent_message_chunk", "a", "Hi, I'm Vera.");
+        say("agent_message_chunk", "b", "I take ");
+        say("agent_message_chunk", "b", "work.");
+        say("user_message_chunk", "c", "one");
+        say("user_message_chunk", "d", "two");
+        let texts: Vec<_> = chat
+            .items
+            .iter()
+            .map(|item| match item {
+                ChatItem::Assistant(text) => format!("bot {text}"),
+                ChatItem::User(text) => format!("me {text}"),
+                _ => "?".into(),
+            })
+            .collect();
+        assert_eq!(texts, ["bot Hi, I'm Vera.", "bot I take work.", "me one", "me two"]);
+        assert_eq!(chat.times.len(), 4);
     }
 
     #[test]

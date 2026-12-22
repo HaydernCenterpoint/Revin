@@ -179,6 +179,7 @@ pub enum BotAsyncResult {
     },
     Detail { bot_id: String, result: Result<cloud::BotDetail, String> },
     Templates(Result<Vec<cloud::BotTemplate>, String>),
+    Modes(Result<bot_modes::Catalog, String>),
     CreatedBot(Result<cloud::Bot, String>),
     EnsuredSession { bot_id: String, result: Result<String, String> },
     Mutation { bot_id: String, notice: Result<String, String>, refresh_detail: bool, refresh_snapshot: bool },
@@ -214,6 +215,8 @@ pub struct BotsPageState {
     pub avatars: HashMap<String, AvatarState>,
     pub templates: Vec<cloud::BotTemplate>,
     pub loading_templates: bool,
+    pub modes: bot_modes::Catalog,
+    modes_asked: Option<std::time::Instant>,
     pub templates_modal: bool,
     pub create_modal: bool,
     pub create_local: bool,
@@ -282,6 +285,8 @@ impl Default for BotsPageState {
             avatars: HashMap::new(),
             templates: Vec::new(),
             loading_templates: false,
+            modes: Default::default(),
+            modes_asked: None,
             templates_modal: false,
             create_modal: false,
             create_local: false,
@@ -386,6 +391,16 @@ impl BotsPageState {
             bot_id: id.clone(),
             result: cloud::fetch_bot_detail(&id, &org, &board),
         });
+    }
+
+    /// Devin changes its previews often, so the list is asked again every few minutes.
+    pub fn request_modes(&mut self, ctx: &Context, org_id: String) {
+        let wait = if self.modes.is_empty() { 20 } else { 300 };
+        if self.modes_asked.is_some_and(|at| at.elapsed().as_secs() < wait) {
+            return;
+        }
+        self.modes_asked = Some(std::time::Instant::now());
+        self.spawn(ctx, move || BotAsyncResult::Modes(cloud::fetch_bot_modes(&org_id)));
     }
 
     pub fn request_templates(&mut self, ctx: &Context, org_id: String) {
@@ -586,6 +601,11 @@ impl BotsPageState {
                     }
                     Err(e) => *notice = format!("Could not update the bot picture: {e}"),
                 },
+                BotAsyncResult::Modes(result) => {
+                    if let Ok(modes) = result {
+                        self.modes = modes;
+                    }
+                }
                 BotAsyncResult::Templates(result) => {
                     self.loading_templates = false;
                     match result {
@@ -770,17 +790,6 @@ fn group_bot_sessions(
     (groups, done)
 }
 
-fn bot_mode_summary(modes: &cloud::BotModes) -> String {
-    let orch_raw = modes.orchestrator_devin_mode.as_deref().unwrap_or("normal");
-    let orch = cloud::format_devin_mode(orch_raw);
-    let default = cloud::format_devin_mode(&modes.default_devin_mode);
-    if default.is_empty() || default.eq_ignore_ascii_case(&orch) {
-        orch
-    } else {
-        format!("{orch} / {default}")
-    }
-}
-
 fn paint_grid_icon(p: &Painter, c: Pos2, size: f32, color: Color32) {
     let gap = size * 0.16;
     let cell = (size - gap) * 0.5;
@@ -806,50 +815,6 @@ fn paint_star_icon(p: &Painter, c: Pos2, r: f32, color: Color32) {
         pts.push(c + vec2(angle.cos() * rad, angle.sin() * rad));
     }
     p.add(Shape::closed_line(pts, Stroke::new(1.2, color)));
-}
-
-fn paint_signal_bars(p: &Painter, c: Pos2, filled: usize, color: Color32, dim: Color32) {
-    let heights = [4.0_f32, 7.2, 10.5];
-    let bottom = c.y + 5.2;
-    for (i, h) in heights.iter().enumerate() {
-        let x = c.x - 4. + i as f32 * 4.;
-        let ink = if i < filled { color } else { dim };
-        p.line_segment([pos2(x, bottom), pos2(x, bottom - h)], Stroke::new(1.6, ink));
-    }
-}
-
-fn orchestrator_row(
-    ui: &mut Ui,
-    label: &str,
-    selected: bool,
-    chevron: bool,
-    draw_icon: impl FnOnce(&Painter, Pos2, Color32),
-) -> Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
-    let fill = if selected {
-        theme::tint(14)
-    } else {
-        motion::hover_fill(ui.ctx(), &resp, 14)
-    };
-    if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(r, 7, fill);
-    }
-    let icon_color = if selected { theme::fg() } else { theme::sub() };
-    draw_icon(ui.painter(), pos2(r.left() + 14., r.center().y), icon_color);
-    text_fit(
-        ui,
-        pos2(r.left() + 29., r.center().y - 7.5),
-        label,
-        12.5,
-        if selected { theme::fg() } else { theme::fg2() },
-        r.width() - 56.,
-    );
-    if selected {
-        snapicon::paint(ui.painter(), pos2(r.right() - 14., r.center().y), Icon::Check, 12., theme::fg2(), 0.);
-    } else if chevron {
-        art::chevron(ui.painter(), pos2(r.right() - 12., r.center().y), vec2(1., 0.), theme::sub());
-    }
-    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub(super) fn bot_accent(bot: Option<&cloud::Bot>) -> Color32 {
@@ -2001,7 +1966,10 @@ impl App {
     }
 
     fn bot_chat_area(&mut self, ui: &mut Ui, area: Rect, narrow: bool) {
-        ui.painter().rect_filled(area, 0, theme::bg());
+        self.backdrop(ui, area);
+        if let Some(bot) = self.active_cloud_bot() {
+            self.bots_page.request_modes(&self.ctx.clone(), bot.org_id);
+        }
         let (bot_name, avatar_url, accent, _is_cloud) = self.active_bot_display();
         if !avatar_url.is_empty() {
             self.bots_page.request_avatar(&self.ctx.clone(), &avatar_url);
@@ -2114,6 +2082,25 @@ impl App {
                 .and_then(|d| d.working_summary.clone())
                 .filter(|s| !is_internal_bot_tool(s))
         });
+        // A line with the time goes above a message that comes long after the one before it.
+        let mut breaks: HashMap<usize, String> = HashMap::new();
+        if !use_cache {
+            let mut last = 0;
+            let mut times: Vec<_> = self.chat.times.iter().map(|(i, at)| (*i, *at)).collect();
+            times.sort();
+            for (i, at) in times {
+                let hidden = matches!(self.chat.items.get(i), Some(ChatItem::User(body)) if is_internal_bot_prompt(body));
+                if hidden {
+                    continue;
+                }
+                if at - last > 3_600_000
+                    && let Some(time) = chrono::DateTime::from_timestamp_millis(at)
+                {
+                    breaks.insert(i, format_chat_timestamp(&time.to_rfc3339()));
+                }
+                last = at;
+            }
+        }
         let display_items = if use_cache {
             &mut self.bots_page.cached_messages
         } else {
@@ -2157,7 +2144,7 @@ impl App {
                 _ => None,
             })
             .collect();
-        let ts_anchor_idx = if chat_timestamp.is_empty() {
+        let ts_anchor_idx = if chat_timestamp.is_empty() || !breaks.is_empty() {
             None
         } else {
             speakers
@@ -2268,10 +2255,11 @@ impl App {
                         {
                             continue;
                         }
-                        if ts_anchor_idx == Some(idx) {
+                        let time = breaks.get(&idx).or((ts_anchor_idx == Some(idx)).then_some(&chat_timestamp));
+                        if let Some(time) = time {
                             ui.add_space(6.);
                             ui.vertical_centered(|ui| {
-                                ui.label(RichText::new(&chat_timestamp).size(11.5).color(theme::sub()));
+                                ui.label(RichText::new(time).size(11.5).color(theme::sub()));
                             });
                             ui.add_space(10.);
                         }
@@ -2929,10 +2917,7 @@ impl App {
                 i.consume_key(Modifiers::COMMAND, Key::Enter)
                     || i.consume_key(Modifiers::NONE, Key::Enter)
             });
-        let hint = format!(
-            "Tip: Search sessions and commands ( {} K )",
-            platform::SHORTCUT.trim_end_matches('+')
-        );
+        let hint = format!("Message {bot_name}");
         let enter_send = {
             let enter = self.native_prompt(ui, input_rect, &hint, !self.chat.waiting, true);
             enter_send || (enter && !self.chat.waiting && !Popup::is_any_open(ui.ctx()))
@@ -3046,10 +3031,7 @@ impl App {
             .and_then(|bot| self.bots_page.details.get(&bot.id))
             .and_then(|d| d.modes.clone())
             .unwrap_or_default();
-        let current_mode = &modes.default_devin_mode;
-        let orch_mode = modes.orchestrator_devin_mode.as_deref().unwrap_or("normal");
-        let mode_label = bot_mode_summary(&modes);
-        let session_model_label = cloud::format_devin_mode(current_mode);
+        let mode_label = self.bots_page.modes.summary(&modes);
         let mode_font = FontId::proportional(13.);
         let mw = (text_width(ui, &mode_label, mode_font.clone()) + 18.)
             .min((x - slash_r.right() - 6.).max(0.));
@@ -3068,143 +3050,39 @@ impl App {
                 mw - 14.,
             );
         }
-        let mut next_mode: Option<String> = None;
-        let mut next_orch: Option<String> = None;
+        let mut picked = None;
         let mut open_harness = false;
-        let preview_open_id = Id::unique("bot_orch_previews_open");
-        let sessions_open_id = Id::unique("bot_orch_sessions_open");
+        let editable = self
+            .bots_page
+            .active_cloud_bot_id()
+            .and_then(|id| self.bots_page.details.get(id))
+            .is_some_and(|detail| detail.can_configure);
         Popup::menu(&mode_resp)
-            .width(238.)
+            .width(318.)
             .align(RectAlign::BOTTOM_END)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 motion::popup_enter(ui, ui.scope_id().with("bot_mode_anim"), 0.95, 6.);
-                ui.set_min_width(220.);
-                let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
-                ui.painter().text(pos2(hr.left() + 8., hr.center().y), Align2::LEFT_CENTER, "Orchestrator", semi(12.), theme::sub());
-                art::chevron(ui.painter(), pos2(hr.right() - 12., hr.center().y), vec2(0., 1.), theme::sub());
-                ui.add_space(2.);
-                let dim = theme::tint(60);
-                for (id, label, icon_kind) in [
-                    ("fusion", "Fusion", 0u8),
-                    ("ultra", "Ultra", 1u8),
-                    ("normal", "Normal", 2u8),
-                ] {
-                    if modes.unavailable_modes.iter().any(|v| v == id) {
-                        continue;
-                    }
-                    let selected = orch_mode.eq_ignore_ascii_case(id);
-                    let resp = orchestrator_row(ui, label, selected, false, |p, c, color| match icon_kind {
-                        0 => snapicon::paint(p, c, Icon::Link, 12., color, 0.),
-                        1 => paint_signal_bars(p, c, 3, color, dim),
-                        _ => paint_signal_bars(p, c, 2, color, dim),
-                    });
-                    if resp.clicked() {
-                        next_orch = Some(id.to_string());
-                        ui.close();
-                    }
-                }
-                let mut previews_open = ui.data(|d| d.get_temp::<bool>(preview_open_id).unwrap_or(false));
-                let prev_resp = orchestrator_row(ui, "Previews", false, !previews_open, |p, c, color| {
-                    snapicon::paint(p, c, Icon::More, 12.5, color, 0.);
+                ui.set_min_width(300.);
+                let tall = (ui.ctx().content_rect().height() - 190.).clamp(200., 520.);
+                ScrollArea::vertical().max_height(tall).show(ui, |ui| {
+                    picked = bot_modes::menu(ui, &self.bots_page.modes, &modes, editable);
                 });
-                let prev_clicked = prev_resp.clicked();
-                if prev_clicked {
-                    previews_open = !previews_open;
-                    ui.data_mut(|d| d.insert_temp(preview_open_id, previews_open));
-                }
-                let prev_t = motion::reveal(ui.ctx(), preview_open_id.with("anim"), previews_open);
-                if prev_t > 0.01 {
-                    ui.scope(|ui| {
-                        ui.multiply_opacity(prev_t);
-                    for mode in ["fast", "max", "lite"] {
-                        if modes.unavailable_modes.iter().any(|v| v == mode) {
-                            continue;
-                        }
-                        let selected = orch_mode.eq_ignore_ascii_case(mode);
-                        let label = format!("    {}", cloud::format_devin_mode(mode));
-                        let row_resp = ui.selectable_label(selected, label);
-                        if row_resp.clicked() {
-                            next_orch = Some(mode.to_string());
-                            ui.close();
-                        }
-                    }
-                    });
-                }
-                ui.add_space(4.);
                 ui.separator();
-                ui.add_space(4.);
-                let connect_resp = ui
-                    .add(
-                        Label::new(
-                            RichText::new("Connect your own model to use your API plan.")
-                                .size(11.5)
-                                .color(theme::sub()),
-                        )
-                        .wrap()
-                        .sense(Sense::click()),
-                    )
-                    .on_hover_cursor(CursorIcon::PointingHand);
-                if connect_resp.clicked() {
+                let own = RichText::new("Connect your own model to use your API plan.").size(11.5);
+                let own = Label::new(own.color(theme::sub())).wrap().sense(Sense::click());
+                if ui.add(own).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     open_harness = true;
                     ui.close();
-                }
-                ui.add_space(4.);
-                ui.separator();
-                ui.add_space(2.);
-                let mut sessions_open = ui.data(|d| d.get_temp::<bool>(sessions_open_id).unwrap_or(false));
-                let (sr, sresp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-                ui.painter().rect_filled(sr, 7, motion::hover_fill(ui.ctx(), &sresp, 14));
-                ui.painter().text(pos2(sr.left() + 8., sr.center().y), Align2::LEFT_CENTER, "Sessions", FontId::proportional(12.), theme::sub());
-                let right_text = format!("{session_model_label} ");
-                let rt_rect = ui.painter().text(pos2(sr.right() - 18., sr.center().y), Align2::RIGHT_CENTER, &right_text, semi(12.), theme::fg());
-                let _ = rt_rect;
-                let sdir = chat::chevron_dir(ui, &sresp, sessions_open);
-                art::chevron(ui.painter(), pos2(sr.right() - 10., sr.center().y), sdir, theme::sub());
-                let sclicked = sresp.on_hover_cursor(CursorIcon::PointingHand).clicked();
-                if sclicked {
-                    sessions_open = !sessions_open;
-                    ui.data_mut(|d| d.insert_temp(sessions_open_id, sessions_open));
-                }
-                let sess_t = motion::reveal(ui.ctx(), sessions_open_id.with("anim"), sessions_open);
-                if sess_t > 0.01 {
-                    ui.scope(|ui| {
-                        ui.multiply_opacity(sess_t);
-                    for mode in ["gpt-6-3-astra", "normal", "fast", "max", "lite"] {
-                        if modes.unavailable_modes.iter().any(|value| value == mode) {
-                            continue;
-                        }
-                        let label = cloud::format_devin_mode(mode);
-                        let selected = current_mode == mode || (current_mode.is_empty() && mode == "normal");
-                        let text = if selected { format!("✓ {label}") } else { format!("   {label}") };
-                        if ui.selectable_label(selected, text).clicked() {
-                            next_mode = Some(mode.to_string());
-                            ui.close();
-                        }
-                    }
-                    });
                 }
             });
         if open_harness {
             self.open_settings(account::SettingsTab::Harness);
         }
-        if let Some(orch) = next_orch
+        if let Some((role, mode)) = picked
             && let Some(bot) = self.active_cloud_bot()
         {
-            let id = bot.id.clone();
-            let org = bot.org_id.clone();
-            self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
-                cloud::set_bot_orchestrator_mode(&id, &org, Some(&orch)).map(|_| "Orchestrator mode updated".into())
-            });
-        }
-        if let Some(mode) = next_mode
-            && let Some(bot) = self.active_cloud_bot()
-        {
-            let id = bot.id.clone();
-            let org = bot.org_id.clone();
-            self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
-                cloud::set_bot_default_mode(&id, &org, &mode).map(|_| "Default mode updated".into())
-            });
+            self.set_bot_mode(&bot, role, mode);
         }
     }
 }
@@ -3318,36 +3196,12 @@ impl App {
 
                 if let Some(detail) = detail.clone() {
                     ui.label(RichText::new("Modes").font(semi(12.5)).color(theme::fg()));
-                    ui.label(RichText::new(format!("Default: {}", cloud::format_devin_mode(&detail.modes.clone().unwrap_or_default().default_devin_mode))).size(12.).color(theme::sub()));
-                    ui.horizontal_wrapped(|ui| {
-                        for mode in ["normal", "fast", "max", "lite"] {
-                            if detail.modes.as_ref().is_some_and(|m| m.unavailable_modes.iter().any(|value| value == mode)) {
-                                continue;
-                            }
-                            if ui.small_button(cloud::format_devin_mode(mode)).clicked() {
-                                let id = bot.id.clone();
-                                let org = bot.org_id.clone();
-                                self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
-                                    cloud::set_bot_default_mode(&id, &org, mode).map(|_| "Default mode updated".into())
-                                });
-                            }
-                        }
-                    });
                     ui.add_space(4.);
-                    let orch = detail.modes.as_ref().and_then(|m| m.orchestrator_devin_mode.clone()).unwrap_or_else(|| "inherit".into());
-                    ui.label(RichText::new(format!("Orchestrator: {}", if orch.is_empty() { "inherit" } else { &orch })).size(12.).color(theme::sub()));
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, mode) in [("Inherit", ""), ("Normal", "normal"), ("Fast", "fast"), ("Max", "max")] {
-                            if ui.small_button(label).clicked() {
-                                let id = bot.id.clone();
-                                let org = bot.org_id.clone();
-                                let mode = if mode.is_empty() { None } else { Some(mode) };
-                                self.bots_page.mutate(&self.ctx.clone(), id.clone(), true, false, move || {
-                                    cloud::set_bot_orchestrator_mode(&id, &org, mode).map(|_| "Orchestrator mode updated".into())
-                                });
-                            }
-                        }
-                    });
+                    let modes = detail.modes.clone().unwrap_or_default();
+                    let picked = bot_modes::menu(ui, &self.bots_page.modes, &modes, detail.can_configure);
+                    if let Some((role, mode)) = picked {
+                        self.set_bot_mode(&bot, role, mode);
+                    }
                     ui.add_space(14.);
                     ui.separator();
                     ui.add_space(10.);
@@ -4156,18 +4010,6 @@ mod tests {
             avatar_url: String::new(),
         };
         assert_eq!(template_tagline(&tpl), "Removes dead code");
-    }
-
-    #[test]
-    fn bot_mode_summary_joins_orchestrator_and_default_model() {
-        let mut modes = cloud::BotModes {
-            default_devin_mode: "gpt-6-3-astra".into(),
-            orchestrator_devin_mode: Some("normal".into()),
-            ..Default::default()
-        };
-        assert_eq!(bot_mode_summary(&modes), "Normal / GPT-6.3 Astra");
-        modes.default_devin_mode = "normal".into();
-        assert_eq!(bot_mode_summary(&modes), "Normal");
     }
 
     #[test]

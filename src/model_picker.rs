@@ -49,6 +49,14 @@ impl Logo {
     }
 }
 
+/// The logo of a company or model family, by name.
+pub fn paint_brand(ui: &Ui, center: Pos2, size: f32, name: &str) {
+    match identify(name, "", "") {
+        Some(brand) => brand.model.paint(ui, center, size),
+        None => snapicon::paint(ui.painter(), center, snapicon::Icon::Sparkles, size - 1., theme::fg2(), 0.),
+    }
+}
+
 struct Brand {
     provider: &'static str,
     model: Logo,

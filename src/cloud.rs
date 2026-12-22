@@ -206,6 +206,8 @@ pub struct BotModes {
     pub default_devin_mode: String,
     pub orchestrator_devin_mode: Option<String>,
     pub unset_devin_mode: String,
+    /// What the bot itself uses while nothing is chosen.
+    pub unset_orchestrator: String,
     pub unavailable_modes: Vec<String>,
 }
 
@@ -942,18 +944,35 @@ pub fn parse_bot_budget(v: &Value) -> BotBudget {
     }
 }
 
+impl BotModes {
+    /// The mode the bot talks with.
+    pub fn orchestrator(&self) -> &str {
+        let chosen = self.orchestrator_devin_mode.as_deref().filter(|mode| !mode.is_empty());
+        chosen.or(Some(self.unset_orchestrator.as_str())).filter(|mode| !mode.is_empty()).unwrap_or("normal")
+    }
+
+    /// The mode of the sessions it starts.
+    pub fn sessions(&self) -> &str {
+        [&self.default_devin_mode, &self.unset_devin_mode]
+            .into_iter()
+            .find(|mode| !mode.is_empty())
+            .map_or("normal", String::as_str)
+    }
+}
+
 pub fn parse_bot_modes(default_val: Option<&Value>, orch_val: Option<&Value>) -> BotModes {
     let mode_from = |v: Option<&Value>, keys: &[&str]| -> String {
         v.and_then(|v| keys.iter().find_map(|k| v[k].as_str()).or_else(|| v.as_str())).unwrap_or_default().to_string()
     };
     let modes_from = |v: Option<&Value>| -> Vec<String> {
-        v.and_then(|v| v["unavailable_modes"].as_array().or_else(|| v["unavailableModes"].as_array()))
+        v.and_then(|v| v["unavailable_devin_modes"].as_array().or_else(|| v["unavailable_modes"].as_array()).or_else(|| v["unavailableModes"].as_array()))
             .into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect()
     };
     BotModes {
         default_devin_mode: mode_from(default_val, &["default_devin_mode", "mode"]),
         orchestrator_devin_mode: orch_val.and_then(|v| v["orchestrator_devin_mode"].as_str().or_else(|| v.as_str()).filter(|s| !s.is_empty()).map(str::to_owned)),
-        unset_devin_mode: mode_from(orch_val.or(default_val), &["unset_devin_mode"]),
+        unset_devin_mode: mode_from(default_val, &["unset_devin_mode"]),
+        unset_orchestrator: mode_from(orch_val, &["unset_devin_mode"]),
         unavailable_modes: modes_from(orch_val).into_iter().chain(modes_from(default_val)).collect(),
     }
 }
@@ -1269,8 +1288,15 @@ pub fn set_bot_archived(bot_id: &str, org_id: &str, archived: bool) -> Result<()
     api_json("PUT", &format!("/poke/bots/{bot_id}/archived"), org_id, Some(&json!({"archived": archived}))).map(|_| ())
 }
 
-pub fn set_bot_default_mode(bot_id: &str, org_id: &str, mode: &str) -> Result<(), String> {
-    api_json("PUT", &format!("/poke/bots/{bot_id}/default-devin-mode"), org_id, Some(&json!({"default_devin_mode": mode}))).map(|_| ())
+pub fn set_bot_default_mode(bot_id: &str, org_id: &str, mode: Option<&str>) -> Result<(), String> {
+    api_json("PUT", &format!("/poke/bots/{bot_id}/default-devin-mode"), org_id, Some(&json!({"default_devin_mode": mode, "internal_model": null}))).map(|_| ())
+}
+
+/// The modes and models Devin offers now.
+pub fn fetch_bot_modes(org_id: &str) -> Result<crate::bot_modes::Catalog, String> {
+    let v = api_json("GET", "/toggleable-agent-versions?locale=en", org_id, None)?;
+    let catalog = crate::bot_modes::Catalog::parse(&v);
+    if catalog.is_empty() { Err("Devin sent no modes".into()) } else { Ok(catalog) }
 }
 
 pub fn set_bot_orchestrator_mode(bot_id: &str, org_id: &str, mode: Option<&str>) -> Result<(), String> {

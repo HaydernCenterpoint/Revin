@@ -13,6 +13,7 @@ mod audio;
 mod automations;
 mod board;
 mod bots;
+mod bot_modes;
 mod bots_page;
 #[cfg_attr(target_os = "linux", path = "browser_linux.rs")]
 mod browser;
