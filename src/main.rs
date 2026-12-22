@@ -1061,6 +1061,9 @@ impl App {
             left.max.x = edge;
             pane = Some(rect(pos2(edge + 1., area.top()), area.right() - mid - 1., area.height()));
         }
+        if self.chatting && t == 0. && self.show_panes(ui, left) {
+            return;
+        }
         if self.chatting {
             self.conversation(ui, left);
         } else {
@@ -1631,7 +1634,12 @@ impl App {
         );
         if drag.double_clicked() {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        } else if drag.drag_started_by(PointerButton::Primary) {
+        } else if drag.drag_started_by(PointerButton::Primary)
+            && !ctx.input(|i| {
+                let on_tab = |at: Pos2| self.desktop.tab_strip.grips.iter().any(|tab| tab.contains(at));
+                i.pointer.start.is_some_and(on_tab)
+            })
+        {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
 

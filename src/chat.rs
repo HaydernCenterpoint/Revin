@@ -962,6 +962,11 @@ enum ResponseAction {
 }
 
 impl Chat {
+    /// The messages alone, for a session that is shown but does not have the keyboard.
+    pub(crate) fn watch(&mut self, ui: &mut Ui, r: Rect, width: f32, hide_thoughts: bool) {
+        self.transcript(ui, r, width, hide_thoughts);
+    }
+
     fn transcript(
         &mut self,
         ui: &mut Ui,

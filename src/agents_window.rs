@@ -12,6 +12,8 @@ pub(super) struct TabStrip {
     since: f64,
     from: std::collections::HashMap<u64, f32>,
     shown: std::collections::HashMap<u64, f32>,
+    /// Tabs that can be dragged. Pressing one must not move the window.
+    pub(super) grips: Vec<Rect>,
 }
 
 impl TabStrip {
@@ -73,6 +75,22 @@ impl TabStrip {
         Some(self.order[next])
     }
 
+    /// Lets a dragged tab trade places with the one under the pointer.
+    fn drag_over(&mut self, id: u64, other: u64, now: f64) {
+        let at = |id| self.order.iter().position(|tab| *tab == id);
+        if let (Some(from), Some(to)) = (at(id), at(other)) {
+            let tab = self.order.remove(from);
+            self.order.insert(to, tab);
+            self.since = now;
+            self.born.clear();
+            self.from.clone_from(&self.shown);
+        }
+    }
+
+    fn after(&self, id: u64) -> Vec<u64> {
+        self.order.iter().copied().skip_while(|tab| *tab != id).skip(1).collect()
+    }
+
     /// The tabs that fit, always including the active one, and the ones left for the menu.
     fn split(&self, room: usize) -> (Vec<u64>, Vec<u64>) {
         let mut shown = self.order.clone();
@@ -84,6 +102,17 @@ impl TabStrip {
         }
         (shown, hidden)
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TabAction {
+    Beside,
+    Alone,
+    Rename,
+    Close,
+    CloseOthers,
+    CloseRight,
+    Reopen,
 }
 
 impl App {
@@ -172,6 +201,9 @@ impl App {
         let home = matches!(self.view, View::Sessions | View::Split) && !self.chatting;
         let mut select = None;
         let mut close = None;
+        let mut action = None;
+        let mut dragged = None;
+        let mut slots = Vec::new();
         let mut x = start;
         for id in shown {
             let (left, open) = strip.place(id, x, strip_t);
@@ -182,7 +214,26 @@ impl App {
             let other = self.background.iter().find(|tab| tab.chat.tab_id == id);
             let title = other.map_or(heading.as_str(), |tab| tab.title());
             let resp = hit(ui, bounds, &format!("window_tab_{id}")).on_hover_text(title);
+            slots.push((id, bounds));
+            let drag = ui.interact(bounds, resp.id.with("drag"), Sense::click_and_drag());
+            if drag.dragged() || drag.drag_stopped() {
+                dragged = drag.interact_pointer_pos().or(ui.input(|i| i.pointer.pos)).map(|at| (id, at, drag.drag_stopped()));
+            }
+            resp.context_menu(|ui| {
+                if let Some(picked) = self.tab_menu(ui, id, active, strip.order.len(), !strip.after(id).is_empty()) {
+                    action = Some((id, picked));
+                    ui.close();
+                }
+            });
             selection_fill(ui, bounds, &resp, active);
+            if !active && self.beside(id) && self.beside(active_id) {
+                // Tabs that share the screen carry the same mark.
+                ui.painter().hline(
+                    bounds.left() + 10.0..=bounds.right() - 10.,
+                    bounds.bottom() - 1.,
+                    Stroke::new(1.5, theme::primary().gamma_multiply(0.7)),
+                );
+            }
             let mut text_x = 11.;
             if active {
                 text_x = 27.;
@@ -245,6 +296,30 @@ impl App {
             });
             x += 28.;
         }
+        strip.grips = slots.iter().map(|(_, slot)| *slot).filter(|_| slots.len() > 1).collect();
+        let mut beside = None;
+        if let Some((id, at, dropped)) = dragged {
+            let below = at.y > y + 46.;
+            if below && id != active_id {
+                beside = Some(id).filter(|_| dropped);
+                let area = Rect::from_min_max(pos2(start, y + 24.), ui.ctx().content_rect().max);
+                let half = Rect::from_min_max(pos2(area.center().x, area.top()), area.max).shrink(10.);
+                let top = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("tab_drop")));
+                top.rect_filled(half, 12, theme::primary().gamma_multiply(0.14));
+                top.rect_stroke(half, 12, Stroke::new(1.5, theme::primary()), StrokeKind::Inside);
+                let font = semi(14.);
+                top.text(half.center(), Align2::CENTER_CENTER, "Open to the side", font, theme::fg());
+            } else if !below
+                && let Some((other, _)) = slots.iter().find(|(other, slot)| {
+                    *other != id && (slot.center().x - at.x).abs() < slot.width() * 0.3
+                })
+                && strip_t >= 1.
+            {
+                strip.drag_over(id, *other, now);
+            }
+            ui.ctx().request_repaint();
+        }
+        let right = action.map(|(id, _)| strip.after(id)).unwrap_or_default();
         // Tab ids start at 1, so 0 is free for the button after the last tab.
         let (plus_x, _) = strip.place(0, x + 14., strip_t);
         self.desktop.tab_strip = strip;
@@ -255,11 +330,80 @@ impl App {
         } else if let Some(index) = self.background_index(select) {
             self.select_window_tab(index);
         }
+        if let Some(id) = beside {
+            self.open_beside(id);
+        }
+        if let Some((id, picked)) = action {
+            self.tab_action(id, picked, &right);
+        }
         let bounds = Rect::from_center_size(pos2(plus_x, y), vec2(24., 24.));
         let plus = hit(ui, bounds, "desktop_new").on_hover_text("New session");
         art::icon_resp(ui, bounds.center(), Icon::Plus, 14., theme::fg2(), &plus);
         if plus.clicked() {
             self.new_window_tab();
+        }
+    }
+
+    fn tab_menu(&self, ui: &mut Ui, id: u64, active: bool, count: usize, more: bool) -> Option<TabAction> {
+        let session = self
+            .background
+            .iter()
+            .find(|tab| tab.chat.tab_id == id)
+            .map_or(self.chatting, |tab| tab.is_session());
+        let mut picked = None;
+        let mut item = |ui: &mut Ui, on: bool, label: &str, action: TabAction| {
+            if ui.add_enabled(on, Button::new(label).frame(false)).clicked() {
+                picked = Some(action);
+            }
+        };
+        ui.set_min_width(190.);
+        if self.beside(id) {
+            item(ui, true, "Remove from side by side", TabAction::Alone);
+        } else if !active {
+            item(ui, session, "Open to the side", TabAction::Beside);
+        }
+        item(ui, session, "Rename", TabAction::Rename);
+        ui.separator();
+        item(ui, true, "Close", TabAction::Close);
+        item(ui, count > 1, "Close others", TabAction::CloseOthers);
+        item(ui, more, "Close to the right", TabAction::CloseRight);
+        ui.separator();
+        item(ui, self.desktop.closed_tab.is_some(), "Reopen closed tab", TabAction::Reopen);
+        picked
+    }
+
+    fn tab_action(&mut self, id: u64, action: TabAction, right: &[u64]) {
+        let front = |app: &mut Self| {
+            if let Some(index) = app.background_index(Some(id)) {
+                app.select_window_tab(index);
+            }
+        };
+        match action {
+            TabAction::Beside => self.open_beside(id),
+            TabAction::Alone => self.desktop.panes.remove(id),
+            TabAction::Rename => {
+                front(self);
+                self.renaming = true;
+            }
+            TabAction::Close if id == self.chat.tab_id => self.close_window_tab(),
+            TabAction::Close => {
+                if let Some(index) = self.background_index(Some(id)) {
+                    self.close_background_tab(index);
+                }
+            }
+            TabAction::CloseOthers | TabAction::CloseRight => {
+                front(self);
+                let all: Vec<u64> = self.background.iter().map(|tab| tab.chat.tab_id).collect();
+                for other in all {
+                    if (action == TabAction::CloseOthers || right.contains(&other))
+                        && let Some(index) = self.background_index(Some(other))
+                    {
+                        // Tabs that still work or hold a draft stay, and the notice says why.
+                        self.close_background_tab(index);
+                    }
+                }
+            }
+            TabAction::Reopen => self.reopen_window_tab(),
         }
     }
 
@@ -535,6 +679,23 @@ mod tests {
         strip.update(9, &[2], 12.);
         assert_eq!(strip.order, [2, 9]);
         assert_eq!(strip.place(2, 10., 0.), (110., 1.));
+    }
+
+    #[test]
+    fn a_dragged_tab_trades_places() {
+        let mut strip = TabStrip::default();
+        strip.update(1, &[2, 3, 4], 0.);
+        assert_eq!(strip.order, [2, 3, 4, 1]);
+        strip.drag_over(2, 4, 3.);
+        assert_eq!((strip.order.as_slice(), strip.since), ([3, 4, 2, 1].as_slice(), 3.));
+        strip.drag_over(1, 3, 4.);
+        assert_eq!(strip.order, [1, 3, 4, 2]);
+        strip.drag_over(1, 9, 5.);
+        assert_eq!(strip.since, 4.);
+        assert_eq!(strip.after(3), [4, 2]);
+        // The order survives another tab coming to the front.
+        strip.update(3, &[1, 2, 4], 6.);
+        assert_eq!(strip.order, [1, 3, 4, 2]);
     }
 
     #[test]

@@ -199,6 +199,7 @@ pub struct Desktop {
     pub palette: bool,
     pub(super) closed_tab: Option<sessions::ClosedTab>,
     pub(super) tab_strip: agents_window::TabStrip,
+    pub(super) panes: sessions::panes::Panes,
     pub analysis: Option<analysis::Request>,
     pub query: String,
     cursor: usize,

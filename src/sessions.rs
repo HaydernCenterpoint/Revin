@@ -1,5 +1,6 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
 mod connection;
+pub(super) mod panes;
 pub(crate) mod swarm;
 mod queue;
 pub use queue::QueueManager;
@@ -53,6 +54,10 @@ impl Tab {
             }
             _ => &self.chat.title,
         }
+    }
+
+    pub(super) fn is_session(&self) -> bool {
+        self.chatting && matches!(self.page.view(), View::Sessions | View::Split)
     }
 
     pub fn has_unsent(&self) -> bool {
