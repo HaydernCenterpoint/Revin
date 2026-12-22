@@ -1,4 +1,7 @@
-# Devin Rust
+# Revin
+
+Revin is a native desktop client for Devin and other coding agents. It was called Devin Rust
+before; an existing `DevinRust` data folder stays in use, so nothing is lost when updating.
 
 Windows first milestone: double-click `build.cmd` or run `.\build.cmd` here.
 It puts rustup first for this process only and uses the local Zig installation
@@ -6,7 +9,7 @@ for DLL import libraries if present. With a working MSVC linker and Windows SDK,
 `cargo run --locked` also targets the same source.
 
 Create an optimized build with `.\build.cmd build --release --locked`, then
-run `.\install.cmd` to install Devin Rust for the current Windows user and add
+run `.\install.cmd` to install Revin for the current Windows user and add
 it to the Start menu. If you have both builds, choose `install.cmd gnu` or
 `install.cmd msvc`. For a packaged release, extract the full Windows ZIP
 and run `install.cmd` in the extracted folder.
@@ -36,7 +39,7 @@ The same app builds on macOS and Linux with `./build.sh` (`./build.sh build --re
 `./build.sh test`). Linux needs `pkg-config libasound2-dev libssl-dev libgtk-3-dev
 libxkbcommon-dev libwayland-dev`. GitHub Actions (`.github/workflows/build.yml`) builds and
 tests all three systems on every push and uploads a Windows installer ZIP,
-`devin-rust.exe`, `Devin Rust.app` (zipped,
+`revin.exe`, `Revin.app` (zipped,
 ad-hoc signed, not notarized) and a Linux tarball as artifacts.
 
 What differs per system lives in `src/platform.rs`:
@@ -92,7 +95,7 @@ $env:AICORE_TEST_BASE_URL="http://127.0.0.1:10100"; $env:AICORE_TEST_MODEL="devi
 ## Recovering local history
 
 If the app reports that local history is read-only, it could not read
-`DevinRust/sessions.json` in the local data folder (`%LOCALAPPDATA%` on Windows,
+`Revin/sessions.json` in the local data folder (`%LOCALAPPDATA%` on Windows,
 `~/Library/Application Support` on macOS, `~/.local/share` on Linux). The app opens without local history
 and won't overwrite that file or save local draft changes in that run.
 Close the app and make a backup first. Restore a known-good copy if you have one.
@@ -108,7 +111,7 @@ start with an empty local history. This doesn't delete sessions hosted by Devin.
 - [JSON](https://docs.rs/serde_json/latest/serde_json/) with
   [temporary file replacement](https://docs.rs/tempfile/latest/tempfile/struct.NamedTempFile.html#method.persist)
   in `src/store.rs` keeps prompts, folder paths, creation times and completion
-  flags in `%LOCALAPPDATA%\DevinRust\sessions.json` (plaintext). Check round trips
+  flags in `%LOCALAPPDATA%\Revin\sessions.json` (plaintext). Check round trips
   with `cargo test`. The example dashboard is separate from these records.
 - `src/agent/transport.rs` starts `%LOCALAPPDATA%\devin\cli\bin\devin.exe acp` over stdio.
   See [session setup](https://agentclientprotocol.com/protocol/session-setup),

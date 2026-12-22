@@ -9,7 +9,8 @@ rustc -vV | findstr /c:"-windows-msvc" >nul
 if not errorlevel 1 goto cargo
 set "CARGO_TARGET_DIR=%~dp0target\gnu"
 rem The GNU build of GPUI needs a Windows resource compiler and the SDK shader compiler.
-set "GPUI_TOOLS=%LOCALAPPDATA%\DevinRust\tools"
+set "GPUI_TOOLS=%LOCALAPPDATA%\Revin\tools"
+if not exist "%GPUI_TOOLS%" set "GPUI_TOOLS=%LOCALAPPDATA%\DevinRust\tools"
 if not defined GPUI_FXC_PATH if exist "%GPUI_TOOLS%\c\bin\10.0.26100.0\x64\fxc.exe" set "GPUI_FXC_PATH=%GPUI_TOOLS%\c\bin\10.0.26100.0\x64\fxc.exe"
 for /d %%d in ("%GPUI_TOOLS%\llvm-mingw-*-ucrt-x86_64") do if exist "%%d\bin\windres.exe" set "PATH=%PATH%;%%d\bin"
 if exist "%ZIG_EXE%" (

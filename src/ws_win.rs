@@ -168,7 +168,7 @@ impl Drop for WsTransport {
 impl WsTransport {
     pub fn connect(ctx: Context, host: &str, path: &str, origin: &str) -> io::Result<Self> {
         let a = api()?;
-        let ua = wide("DevinRust/0.2");
+        let ua = wide("Revin/0.2");
         let host_w = wide(host);
         let path_w = wide(path);
         let get_w = wide("GET");

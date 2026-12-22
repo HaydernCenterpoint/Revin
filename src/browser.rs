@@ -141,7 +141,7 @@ impl Browser {
         let (tx, rx) = mpsc::channel();
         let repaint = ctx.clone();
         let mut profile =
-            wry::WebContext::new(Some(platform::data_dir().join("DevinRust").join("Browser")));
+            wry::WebContext::new(Some(platform::app_dir().join("Browser")));
         let view = WebViewBuilder::new_with_web_context(&mut profile)
             .with_url(&self.address)
             .with_bounds(bounds)

@@ -736,7 +736,7 @@ impl Chat {
         if let Some(method) = msg["method"].as_str() {
             let params = &msg["params"];
             match method {
-                "_devin_rust/reconnecting" => {
+                "_revin/reconnecting" => {
                     self.platform_request = None;
                     let attempt = params["attempt"].as_u64().unwrap_or(1);
                     let delay = params["delaySecs"].as_u64().unwrap_or(1);
@@ -1130,7 +1130,7 @@ mod tests {
         chat.items.push(ChatItem::Assistant("first".into()));
 
         chat.handle(
-            json!({"method":"_devin_rust/reconnecting","params":{"attempt":1,"delaySecs":1}}),
+            json!({"method":"_revin/reconnecting","params":{"attempt":1,"delaySecs":1}}),
             dir,
         )
         .unwrap();

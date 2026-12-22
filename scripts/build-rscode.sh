@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds RSCode (https://github.com/rokartur/rscode) from source into Devin Rust's IDE runtime folder.
+# Builds RSCode (https://github.com/rokartur/rscode) from source into Revin's IDE runtime folder.
 set -euo pipefail
 
 SOURCE_DIR="${1:-${TMPDIR:-/tmp}/rscode-source}"
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  OUT_DIR="${2:-$HOME/Library/Application Support/DevinRust/rscode}"
+  OUT_DIR="${2:-$HOME/Library/Application Support/Revin/rscode}"
 else
-  OUT_DIR="${2:-${XDG_DATA_HOME:-$HOME/.local/share}/DevinRust/rscode}"
+  OUT_DIR="${2:-${XDG_DATA_HOME:-$HOME/.local/share}/Revin/rscode}"
 fi
 
 if [[ ! -d "$SOURCE_DIR/.git" ]]; then

@@ -31,13 +31,13 @@ fn drive(t: &Transport, chat: &mut Chat, folder: &Path, deny: bool, done: impl F
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("devin-rust-aicore-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("revin-aicore-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // Keep test transcripts out of the user's real session list.
     unsafe {
         std::env::set_var(
             "AICORE_HOME",
-            std::env::temp_dir().join("devin-rust-aicore-home"),
+            std::env::temp_dir().join("revin-aicore-home"),
         )
     };
     dir

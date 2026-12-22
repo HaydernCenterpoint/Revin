@@ -99,8 +99,7 @@ fn create_worktree(repo: PathBuf, remote: Remote, branch: String) -> Result<Dest
     let (mut cmd, destination) = if remote.host == Host::Local {
         let mut hash = DefaultHasher::new();
         repo.canonicalize().map_err(|e| e.to_string())?.hash(&mut hash);
-        let root = platform::data_dir()
-            .join("DevinRust")
+        let root = platform::app_dir()
             .join("worktrees")
             .join(format!("{:016x}", hash.finish()));
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -203,7 +202,7 @@ impl App {
                 ui.label("New branch from HEAD");
                 ui.text_edit_singleline(&mut state.branch);
                 if local {
-                    ui.small(format!("Stored under {}", platform::data_dir().join("DevinRust/worktrees").display()));
+                    ui.small(format!("Stored under {}", platform::app_dir().join("worktrees").display()));
                 } else {
                     ui.small("Created beside the remote project directory.");
                 }

@@ -1,8 +1,8 @@
-# Builds RSCode (https://github.com/rokartur/rscode) from source and installs it into Devin Rust's IDE runtime folder.
+# Builds RSCode (https://github.com/rokartur/rscode) from source and installs it into Revin's IDE runtime folder.
 # Requires: git, bun 1.4+, node 24+, pnpm, zig 0.17+, rustc 1.100+ (MSVC toolchain on Windows), cargo-gc.
 param(
     [string]$SourceDir = (Join-Path $env:TEMP 'rscode-source'),
-    [string]$OutDir = (Join-Path $env:LOCALAPPDATA 'DevinRust\rscode')
+    [string]$OutDir = (Join-Path $env:LOCALAPPDATA 'Revin\rscode')
 )
 $ErrorActionPreference = 'Stop'
 

@@ -597,7 +597,7 @@ fn fetch_activity(target: Option<&str>) -> Result<GithubActivity, String> {
             ("Authorization", &auth),
             ("Content-Type", "application/json"),
             ("Accept", "application/vnd.github+json"),
-            ("User-Agent", "devin-rust"),
+            ("User-Agent", "revin"),
         ],
         Some(&body),
     )?;
@@ -619,7 +619,7 @@ impl Api {
             &[
                 ("Authorization", &self.0),
                 ("Accept", "application/vnd.github+json"),
-                ("User-Agent", "devin-rust"),
+                ("User-Agent", "revin"),
             ],
             None,
         )
@@ -857,7 +857,7 @@ mod tests {
                         },
                         "commitContributionsByRepository": [{
                             "repository": {
-                                "nameWithOwner": "HaydernCenterpoint/Devin-Rust",
+                                "nameWithOwner": "HaydernCenterpoint/Revin",
                                 "isPrivate": true,
                                 "primaryLanguage": {"name": "Rust"}
                             },
@@ -878,7 +878,7 @@ mod tests {
                                 "createdAt": "2026-12-18T12:30:00Z",
                                 "merged": true,
                                 "mergedAt": "2026-12-18T13:00:00Z",
-                                "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"}
+                                "repository": {"nameWithOwner": "HaydernCenterpoint/Revin"}
                             }
                         }]},
                         "totalPullRequestReviewContributions": 1,
@@ -890,7 +890,7 @@ mod tests {
                             "pullRequest": {
                                 "number": 14,
                                 "title": "Desktop views",
-                                "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"}
+                                "repository": {"nameWithOwner": "HaydernCenterpoint/Revin"}
                             }
                         }]},
                         "issueContributions": {"nodes": [{
@@ -899,7 +899,7 @@ mod tests {
                                 "number": 3,
                                 "title": "Polish hover popup",
                                 "state": "OPEN",
-                                "repository": {"nameWithOwner": "HaydernCenterpoint/Devin-Rust"}
+                                "repository": {"nameWithOwner": "HaydernCenterpoint/Revin"}
                             }
                         }]},
                         "repositoryContributions": {"nodes": [{

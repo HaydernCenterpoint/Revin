@@ -3,8 +3,8 @@
 const vscode = require('vscode');
 const http = require('http');
 
-const port = parseInt(process.env.DEVIN_RUST_BRIDGE_PORT || '0', 10);
-const token = process.env.DEVIN_RUST_BRIDGE_TOKEN || '';
+const port = parseInt(process.env.REVIN_BRIDGE_PORT || '0', 10);
+const token = process.env.REVIN_BRIDGE_TOKEN || '';
 
 function postJson(path, payload) {
   if (!port || !token) return;

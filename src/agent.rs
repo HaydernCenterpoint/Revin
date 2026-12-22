@@ -84,7 +84,7 @@ fn init_request(id: u64) -> Value {
             "terminal": false,
             "_meta": client_capabilities_meta()
         },
-        "clientInfo": { "name": "devin-rust", "version": "0.2.0" }
+        "clientInfo": { "name": "revin", "version": "0.2.0" }
     });
     if let Some(creds) = crate::cloud::Credentials::load() {
         params["_meta"] = json!({

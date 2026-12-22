@@ -1852,7 +1852,7 @@ mod tests {
             files: vec![("notes".into(), "attached text".into())],
         });
         for event in [
-            json!({"method":"_devin_rust/reconnecting"}),
+            json!({"method":"_revin/reconnecting"}),
             json!({"id":1,"result":{}}),
             json!({"id":2,"result":{}}),
         ] {

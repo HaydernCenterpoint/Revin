@@ -21,7 +21,7 @@ COMMANDS:
   chat              Interactive terminal session (default)
   run <prompt...>   One-shot: answer a single prompt, then exit
   serve             NDJSON protocol on stdin/stdout for GUIs (see README)
-  acp               Agent Client Protocol agent on stdin/stdout (Zed, Devin Rust, ...)
+  acp               Agent Client Protocol agent on stdin/stdout (Zed, Revin, ...)
   models            List models the provider advertises
   mcp               Start configured MCP servers and list their tools
   sessions          List saved sessions

@@ -135,7 +135,7 @@ impl App {
         );
         if changed {
             if p.system_alerts {
-                platform::notify("Devin Rust", "Notifications are on.", p.alert_sound);
+                platform::notify("Revin", "Notifications are on.", p.alert_sound);
             }
             self.save_prefs();
         }

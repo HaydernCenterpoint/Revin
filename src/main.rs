@@ -2176,7 +2176,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         .insert(FontFamily::Name("code".into()), code_family);
     ctx.set_fonts(fonts);
 
-    let dir = platform::data_dir().join("DevinRust");
+    let dir = platform::app_dir();
     let path = dir.join("sessions.json");
     let prefs_path = dir.join("prefs.json");
     let history = store::load_for_startup(&path);

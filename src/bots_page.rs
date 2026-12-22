@@ -86,8 +86,7 @@ fn bot_cache_path(bot_id: &str) -> Option<PathBuf> {
         return None;
     }
     Some(
-        platform::data_dir()
-            .join("DevinRust")
+        platform::app_dir()
             .join("bot-chats")
             .join(format!("{safe}.json")),
     )

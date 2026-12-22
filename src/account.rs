@@ -508,7 +508,7 @@ impl App {
         let logo = pos2(cx, center - 141.);
         let ink = theme::fg();
         art::devin_logo_sized(&p, logo, 54., ink);
-        p.text(pos2(cx, center - 77.), Align2::CENTER_CENTER, "Welcome to Devin", semi(17.), ink);
+        p.text(pos2(cx, center - 77.), Align2::CENTER_CENTER, "Welcome to Revin", semi(17.), ink);
         p.text(pos2(cx, center - 55.), Align2::CENTER_CENTER, "Sign in or create an account",
             FontId::proportional(14.), theme::fg2());
 
@@ -587,7 +587,7 @@ impl App {
             _ => {}
         }
         if area.height() > 430. {
-            p.text(pos2(cx, area.bottom() - 62.), Align2::CENTER_CENTER, "Devin Rust",
+            p.text(pos2(cx, area.bottom() - 62.), Align2::CENTER_CENTER, "Revin",
                 semi(15.), theme::fg2());
         }
     }
@@ -769,7 +769,7 @@ impl App {
                         let group = match tab {
                             SettingsTab::Account => Some("Personal"),
                             SettingsTab::Organization => Some("Organization"),
-                            SettingsTab::Bots => Some("Devin Rust"),
+                            SettingsTab::Bots => Some("Revin"),
                             _ => None,
                         };
                         if let Some(group) = group {
@@ -1339,7 +1339,7 @@ impl App {
         }
         if !metrics.is_empty() && !has_history && billing.cycle_window.is_some() {
             ui.label(
-                RichText::new("Daily observations since opening Devin Rust")
+                RichText::new("Daily observations since opening Revin")
                     .size(12.)
                     .color(theme::fg2()),
             );
@@ -2163,7 +2163,7 @@ impl App {
 
     fn settings_about(&mut self, ui: &mut Ui) {
         let desktop = platform::devin_desktop_app();
-        section(ui, "Devin Rust", |ui| {
+        section(ui, "Revin", |ui| {
             Grid::new("about_paths")
                 .num_columns(2)
                 .spacing([28., 8.])
@@ -2178,7 +2178,7 @@ impl App {
                     kv(
                         ui,
                         "Data folder",
-                        &platform::data_dir().join("DevinRust").display().to_string(),
+                        &platform::app_dir().display().to_string(),
                     );
                 });
             ui.add_space(8.);
@@ -2197,7 +2197,7 @@ impl App {
                 }
             });
             ui.collapsing("GPUI Kit theme credits and license", |ui| {
-                ui.label("Flexoki Light by kepano and Tokyo Night by Folke Lemaitre, adapted for Devin Rust.");
+                ui.label("Flexoki Light by kepano and Tokyo Night by Folke Lemaitre, adapted for Revin.");
                 ui.hyperlink_to("GPUI Kit themes", "https://github.com/longbridge/gpui-kit/tree/813b630/themes");
                 ui.label(include_str!("../assets/GPUI-KIT-LICENSE"));
             });

@@ -1,4 +1,4 @@
-//! macOS and Linux RSCode process host (launches RSCode alongside Devin Rust with bridge IPC).
+//! macOS and Linux RSCode process host (launches RSCode alongside Revin with bridge IPC).
 use crate::ui;
 use std::{
     path::Path,
@@ -42,8 +42,8 @@ impl Host {
             .arg(extensions_dir)
             .arg("--reuse-window")
             .arg(folder)
-            .env("DEVIN_RUST_BRIDGE_PORT", bridge_port.to_string())
-            .env("DEVIN_RUST_BRIDGE_TOKEN", bridge_token)
+            .env("REVIN_BRIDGE_PORT", bridge_port.to_string())
+            .env("REVIN_BRIDGE_TOKEN", bridge_token)
             .spawn()
             .map_err(|e| format!("Failed to start Devin IDE: {e}"))?;
         self.child = Some(child);

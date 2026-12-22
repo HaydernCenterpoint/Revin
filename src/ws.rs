@@ -63,7 +63,7 @@ mod tests {
             "params": {
                 "protocolVersion": 1,
                 "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-                "clientInfo": { "name": "devin-rust", "version": "0.2.0" }
+                "clientInfo": { "name": "revin", "version": "0.2.0" }
             }
         }));
         let init = ws

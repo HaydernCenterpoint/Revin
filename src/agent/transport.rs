@@ -102,7 +102,7 @@ impl Transport {
                         attempt += 1;
                         let delay_secs = (1u64 << (attempt - 1)).min(15);
                         let _ = tx_ev.send(Ok(json!({
-                            "method": "_devin_rust/reconnecting",
+                            "method": "_revin/reconnecting",
                             "params": { "attempt": attempt, "delaySecs": delay_secs, "reason": e.to_string() }
                         })));
                         ctx.request_repaint();
@@ -132,7 +132,7 @@ impl Transport {
                                 "cognition.ai/groupedSessionConfigOptions": true
                             }
                         },
-                        "clientInfo": { "name": "devin-rust", "version": "0.2.0" }
+                        "clientInfo": { "name": "revin", "version": "0.2.0" }
                     }
                 }));
                 for msg in queued_out.drain(..) {
@@ -198,7 +198,7 @@ impl Transport {
                 };
                 if tx_ev
                     .send(Ok(json!({
-                        "method": "_devin_rust/reconnecting",
+                        "method": "_revin/reconnecting",
                         "params": { "attempt": attempt, "delaySecs": delay_secs, "reason": drop_reason }
                     })))
                     .is_err()
@@ -254,7 +254,7 @@ impl Transport {
             "params": {
                 "protocolVersion": 1,
                 "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-                "clientInfo": { "name": "devin-rust", "version": "0.2.0" }
+                "clientInfo": { "name": "revin", "version": "0.2.0" }
             }
         }));
         transport

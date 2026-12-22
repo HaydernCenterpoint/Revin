@@ -62,7 +62,7 @@ fn request(org: &str, action: Request) -> Result<Response, String> {
         return Err("Select a connected organization.".into());
     }
     let key =
-        env::var("DEVIN_API_KEY").map_err(|_| "Set DEVIN_API_KEY before launching Devin Rust.")?;
+        env::var("DEVIN_API_KEY").map_err(|_| "Set DEVIN_API_KEY before launching Revin.")?;
     if key.is_empty() || key.chars().any(char::is_whitespace) {
         return Err("Invalid DEVIN_API_KEY format.".into());
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the real app on an isolated desktop with no real credentials or project.
 set -euo pipefail
-binary="$(realpath "${1:?Pass the Devin Rust desktop binary}")"
+binary="$(realpath "${1:?Pass the Revin desktop binary}")"
 tmp="$(mktemp -d)"
 pid=
 cleanup() {
@@ -21,12 +21,12 @@ mkdir -p "$tmp/config" "$tmp/data" "$tmp/project" "$tmp/no-tools"
 pid=$!
 for ((i = 0; i < 100; i++)); do
     if ! kill -0 "$pid" 2>/dev/null; then cat "$tmp/app.log" >&2; exit 1; fi
-    if xwininfo -root -tree 2>/dev/null | grep -F '"Devin Rust"' >/dev/null; then
-        printf '%s\n' "Devin Rust opened its desktop window."
+    if xwininfo -root -tree 2>/dev/null | grep -F '"Revin"' >/dev/null; then
+        printf '%s\n' "Revin opened its desktop window."
         exit 0
     fi
     sleep 0.15
 done
 cat "$tmp/app.log" >&2
-printf '%s\n' "Devin Rust did not open its desktop window." >&2
+printf '%s\n' "Revin did not open its desktop window." >&2
 exit 1

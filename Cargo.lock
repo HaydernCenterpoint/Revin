@@ -1346,38 +1346,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "devin-rust"
-version = "0.1.0"
-dependencies = [
- "aicore",
- "async-channel",
- "chrono",
- "cpal",
- "epaint",
- "gpui-fast-platform",
- "gpui-kit",
- "image",
- "markdown",
- "native-tls",
- "objc2-app-kit 0.3.2",
- "portable-pty",
- "raw-window-handle",
- "resvg",
- "rfd",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "similar",
- "syntect",
- "tempfile",
- "tungstenite",
- "url",
- "vt100",
- "windows-sys 0.61.2",
- "wry",
-]
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5821,6 +5789,38 @@ dependencies = [
  "tiny-skia",
  "usvg",
  "zune-jpeg",
+]
+
+[[package]]
+name = "revin"
+version = "0.1.0"
+dependencies = [
+ "aicore",
+ "async-channel",
+ "chrono",
+ "cpal",
+ "epaint",
+ "gpui-fast-platform",
+ "gpui-kit",
+ "image",
+ "markdown",
+ "native-tls",
+ "objc2-app-kit 0.3.2",
+ "portable-pty",
+ "raw-window-handle",
+ "resvg",
+ "rfd",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "similar",
+ "syntect",
+ "tempfile",
+ "tungstenite",
+ "url",
+ "vt100",
+ "windows-sys 0.61.2",
+ "wry",
 ]
 
 [[package]]

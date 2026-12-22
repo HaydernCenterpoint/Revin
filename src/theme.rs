@@ -1,4 +1,4 @@
-//! Color themes for Devin Rust. Provides lock-free active palette lookups, workspace Visuals setup, and
+//! Color themes for Revin. Provides lock-free active palette lookups, workspace Visuals setup, and
 //! RSCode workbench color synchronization.
 use crate::ui::*;
 use serde::{Deserialize, Serialize};

@@ -266,8 +266,8 @@ impl Host {
             .arg("--reuse-window")
             .arg(folder)
             .env("GPUI_DISABLE_DIRECT_COMPOSITION", "true")
-            .env("DEVIN_RUST_BRIDGE_PORT", bridge_port.to_string())
-            .env("DEVIN_RUST_BRIDGE_TOKEN", bridge_token);
+            .env("REVIN_BRIDGE_PORT", bridge_port.to_string())
+            .env("REVIN_BRIDGE_TOKEN", bridge_token);
         let child = cmd
             .spawn()
             .map_err(|e| format!("Failed to start Devin IDE: {e}"))?;

@@ -97,6 +97,14 @@ pub fn config_dir() -> PathBuf {
     }
 }
 
+/// Where Revin keeps its data. The app was called Devin Rust before, and that folder stays in use
+/// when it exists: Git worktrees inside it record absolute paths, so moving it would break them.
+pub fn app_dir() -> PathBuf {
+    let old = data_dir().join("DevinRust");
+    let new = data_dir().join("Revin");
+    if old.is_dir() && !new.is_dir() { old } else { new }
+}
+
 /// Folder of the Devin desktop app install, whose resources include the `devin` agent.
 fn devin_app_resources() -> Vec<PathBuf> {
     if cfg!(windows) {
@@ -351,7 +359,7 @@ $id='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.ex
         if !sound {
             cmd.args(["-h", "boolean:suppress-sound:true"]);
         }
-        cmd.args(["-a", "Devin Rust", "--", title, body]);
+        cmd.args(["-a", "Revin", "--", title, body]);
         cmd
     };
     background(&mut cmd)

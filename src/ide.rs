@@ -28,7 +28,7 @@ const DEVIN_WATERMARK_SVG: &str = include_str!("../assets/rscode-devin-ai/letter
 const RSCODE_WATERMARK_PREFIX: &[u8] =
     b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"172 172 680 680\"";
 const RSCODE_WATERMARK_MARKER: &[u8] = b"M442 172H582A120";
-/// The RSCode release Devin Rust installs. Update the version and every hash together.
+/// The RSCode release Revin installs. Update the version and every hash together.
 const RSCODE_VERSION: &str = "1.151.0.5";
 const RSCODE_ASSETS: [(&str, &str); 5] = [
     ("win32-x64.zip", "bda955378a8b51e3e4481ce4b23425f1699152d5098457753d9d64132aff39f8"),
@@ -361,7 +361,7 @@ fn handle_http(
 }
 
 pub fn rscode_base_dir() -> PathBuf {
-    platform::data_dir().join("DevinRust")
+    platform::app_dir()
 }
 
 fn find_rscode_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -404,7 +404,7 @@ fn find_rscode_in_dir(dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn find_rscode_binary() -> Option<PathBuf> {
-    if let Some(env_bin) = std::env::var_os("DEVIN_RUST_RSCODE_BIN") {
+    if let Some(env_bin) = std::env::var_os("REVIN_RSCODE_BIN") {
         let p = PathBuf::from(env_bin);
         if p.is_file() {
             return Some(p);
@@ -573,7 +573,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Replaces RSCode's embedded empty-editor watermark SVG with Devin's logo inside Devin Rust's
+/// Replaces RSCode's embedded empty-editor watermark SVG with Devin's logo inside Revin's
 /// managed RSCode binary (exact byte length, space-padded before closing svg tag, idempotent).
 pub fn patch_rscode_watermark_bytes(bytes: &mut [u8]) -> bool {
     let Some(start) = find_subslice(bytes, RSCODE_WATERMARK_PREFIX) else {
@@ -603,7 +603,7 @@ pub fn patch_rscode_watermark_bytes(bytes: &mut [u8]) -> bool {
     true
 }
 
-/// Exact-length in-place branding replacements for Devin Rust's managed IDE runtime binary.
+/// Exact-length in-place branding replacements for Revin's managed IDE runtime binary.
 pub fn patch_ide_branding_bytes(bytes: &mut [u8]) -> bool {
     let mut changed = patch_rscode_watermark_bytes(bytes);
     const PAIRS: &[(&[u8], &[u8])] = &[

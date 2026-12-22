@@ -1108,13 +1108,13 @@ mod tests {
     #[test]
     fn groups_sessions_by_project_and_keeps_done_inside_project() {
         let entries = vec![
-            entry("a", "/work/Devin Rust", "", false, false),
+            entry("a", "/work/Revin", "", false, false),
             entry("b", "/work/Project Startup", "", false, false),
-            entry("c", "/work/devin rust", "", false, true),
+            entry("c", "/work/revin", "", false, true),
             entry("d", "", "Project Startup", false, false),
             entry("e", "", "", false, false),
             entry("f", "", "", false, true),
-            entry("g", "/work/Devin Rust", "", true, false),
+            entry("g", "/work/Revin", "", true, false),
         ];
         let groups = group_sidebar_entries(&entries);
         let summary: Vec<(&str, Vec<&str>)> = groups
@@ -1125,7 +1125,7 @@ mod tests {
             summary,
             vec![
                 ("Pinned", vec!["g"]),
-                ("Devin Rust", vec!["a", "c"]),
+                ("Revin", vec!["a", "c"]),
                 ("Project Startup", vec!["b", "d"]),
                 ("Recent", vec!["e"]),
                 ("Done", vec!["f"]),

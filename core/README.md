@@ -108,7 +108,7 @@ with streamed `session/update` (message and thought chunks, `tool_call` /
 
 - Over stdio: `aicore --model ID acp`. Use this for editors that run ACP agents, such as Zed.
 - In-process: `aicore::acp::run(config, receiver, outbox)` runs it on channels.
-  The Devin Rust app does this in `Transport::aicore`.
+  The Revin app does this in `Transport::aicore`.
 
 ## Architecture
 

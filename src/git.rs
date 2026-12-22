@@ -268,8 +268,8 @@ mod tests {
         assert_eq!(log[0].subject, "Add git panel");
 
         assert_eq!(
-            remote_repo_name("https://user@github.com/org/Devin-Rust.git"),
-            Some("Devin-Rust")
+            remote_repo_name("https://user@github.com/org/Revin.git"),
+            Some("Revin")
         );
         assert_eq!(
             remote_repo_name("git@github.com:org/repo.git"),

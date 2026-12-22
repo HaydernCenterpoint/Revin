@@ -214,7 +214,7 @@ impl App {
         let title = if matches!(self.selected, Some(Selection::Draft(_))) {
             "Draft"
         } else {
-            "Devin"
+            "Revin"
         };
         ui.painter().text(
             pos2(composer.left() + 28., y),

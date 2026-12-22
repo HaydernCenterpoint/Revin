@@ -486,7 +486,7 @@ impl App {
         let mut picked_theme = None;
         section(ui, "Theme", |ui| {
             ui.label(
-                RichText::new("Pick a color palette for Devin Rust, its background and the embedded Devin IDE.")
+                RichText::new("Pick a color palette for Revin, its background and the embedded Devin IDE.")
                     .size(12.5)
                     .color(theme::sub()),
             );
