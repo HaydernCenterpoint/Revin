@@ -1153,7 +1153,7 @@ impl App {
             ui.label(RichText::new("Progress").font(semi(14.)).color(theme::fg()));
             if self.chat.waiting {
                 ui.add_space(6.);
-                art::devin_loader(ui, 14., theme::primary());
+                art::revin_loader(ui, 14., theme::primary());
             }
         });
         panel.add_space(6.);

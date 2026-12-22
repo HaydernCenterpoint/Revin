@@ -264,10 +264,10 @@ impl App {
         let p = ui.painter().clone();
         let logo = pos2(left + 24., area.top() + 92. + (1. - enter) * 14.);
         if busy {
-            art::devin_loader_at(&p, logo, 50., theme::fg(), now);
+            art::revin_loader_at(&p, logo, 50., theme::fg(), now);
             ui.ctx().request_repaint();
         } else {
-            art::devin_logo_sized(&p, logo, 50., theme::fg().gamma_multiply(enter));
+            art::revin_logo_sized(&p, logo, 50., theme::fg().gamma_multiply(enter));
         }
         let line = |y: f32, text: &str, font: FontId, ink: Color32| {
             centered_label(ui, pos2(left, area.top() + y), text, font, ink, width);

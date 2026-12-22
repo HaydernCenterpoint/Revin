@@ -415,7 +415,7 @@ impl App {
         let button = Rect::from_center_size(row.right_center() - vec2(74., 0.), vec2(72., 28.));
         if busy {
             let time = ui.input(|i| i.time);
-            art::devin_loader_at(ui.painter(), button.center(), 20., theme::primary(), time);
+            art::revin_loader_at(ui.painter(), button.center(), 20., theme::primary(), time);
             ui.ctx().request_repaint();
         } else if default {
             ui.painter().text(

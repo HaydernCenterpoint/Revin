@@ -1545,7 +1545,7 @@ impl App {
                             };
                             ui.painter().circle_filled(center, 4., color);
                         } else if matches!(action, Action::New) {
-                            art::devin_logo_sized(ui.painter(), center, 16., theme::fg());
+                            art::revin_logo_sized(ui.painter(), center, 16., theme::fg());
                         } else if let Some(color) = swatch {
                             ui.painter().circle_filled(center, 6., color);
                         } else {

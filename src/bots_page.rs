@@ -1416,7 +1416,7 @@ impl App {
         if self.bots_page.active.is_none() {
             self.bots_page.sidebar_open = true;
             if self.loading_bots() {
-                art::devin_logo_sized(ui.painter(), center.center(), 44., theme::desktop_card());
+                art::revin_logo_sized(ui.painter(), center.center(), 44., theme::desktop_card());
                 self.bot_loading_preview(ui, center);
             } else {
                 ui.painter().text(center.center(), Align2::CENTER_CENTER,

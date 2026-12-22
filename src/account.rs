@@ -504,7 +504,7 @@ impl App {
         let card = Rect::from_center_size(area.center(), vec2(width, 348.));
         let logo = pos2(cx, center - 141.);
         let ink = theme::fg();
-        art::devin_logo_sized(&p, logo, 54., ink);
+        art::revin_logo_sized(&p, logo, 54., ink);
         p.text(pos2(cx, center - 77.), Align2::CENTER_CENTER, "Welcome to Revin", semi(17.), ink);
         p.text(pos2(cx, center - 55.), Align2::CENTER_CENTER, "Sign in or create an account",
             FontId::proportional(14.), theme::fg2());

@@ -167,7 +167,7 @@ fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
     let center = pos2(r.left() + 14., y);
     if running {
         let time = ui.input(|i| i.time);
-        art::devin_loader_at(ui.painter(), center, 15., theme::primary(), time);
+        art::revin_loader_at(ui.painter(), center, 15., theme::primary(), time);
         ui.ctx().request_repaint();
     } else {
         let ink = if failed { theme::red() } else { theme::sub() };
@@ -1122,7 +1122,7 @@ impl Chat {
                                     vec2(ui.available_width(), 22.),
                                     Sense::hover(),
                                 );
-                                art::devin_logo_sized(
+                                art::revin_logo_sized(
                                     ui.painter(),
                                     pos2(head.left() + 8., head.center().y),
                                     15.,
@@ -1199,7 +1199,7 @@ impl Chat {
                             let label_right = if is_live {
                                 // The turn row below counts the time and tells the jokes.
                                 let time = ui.input(|i| i.time);
-                                art::devin_loader_at(
+                                art::revin_loader_at(
                                     ui.painter(),
                                     mark,
                                     15.,
@@ -1398,7 +1398,7 @@ impl Chat {
                     let (r, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
                     let y = r.center().y;
-                    art::devin_loader_at(
+                    art::revin_loader_at(
                         ui.painter(),
                         pos2(r.left() + 14., y),
                         20.,

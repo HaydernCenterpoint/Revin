@@ -557,37 +557,37 @@ pub fn arrow_up(p: &Painter, c: Pos2, color: Color32) {
     p.add(Shape::line(vec![c + vec2(-4., -1.), c + vec2(0., -5.), c + vec2(4., -1.)], s));
 }
 
-/// Official Devin 3-lobe hexagonal mark (normalized to [-0.5, 0.5] from the 48x48 brand SVG).
-const DEVIN_LOGO_VERTS: &[[f32; 2]] = &[
-    [-0.02513, -0.0906], [-0.04187, -0.09833], [-0.05945, -0.103], [-0.07747, -0.1045],
-    [-0.09551, -0.103], [-0.1131, -0.09833], [-0.1299, -0.0906], [-0.2177, -0.04042],
-    [-0.2283, -0.03775], [-0.238, -0.03777], [-0.2516, -0.04228], [-0.4196, -0.1389],
-    [-0.4338, -0.153], [-0.439, -0.1723], [-0.439, -0.365], [-0.4338, -0.3844],
-    [-0.4196, -0.3985], [-0.2524, -0.4948], [-0.233, -0.5], [-0.2137, -0.4948],
-    [-0.04643, -0.3985], [-0.03511, -0.3885], [-0.0302, -0.38], [-0.02755, -0.3695],
-    [-0.0272, -0.2685], [-0.02557, -0.2502], [-0.02082, -0.2327], [-0.01316, -0.2163],
-    [-0.002803, -0.2015], [0.01003, -0.1887], [0.02513, -0.1781], [0.04187, -0.1704],
-    [0.05945, -0.1657], [0.07747, -0.1642], [0.09551, -0.1657], [0.1131, -0.1704],
-    [0.1299, -0.1781], [0.2177, -0.2283], [0.2283, -0.231], [0.2381, -0.2311],
-    [0.2517, -0.2267], [0.4198, -0.1299], [0.4339, -0.1158], [0.4391, -0.09656],
-    [0.4391, 0.09615], [0.434, 0.1155], [0.4198, 0.1295], [0.2525, 0.2259],
-    [0.238, 0.2307], [0.2283, 0.2309], [0.2178, 0.2282], [0.1299, 0.1779],
-    [0.1132, 0.1702], [0.0956, 0.1656], [0.07759, 0.164], [0.05958, 0.1656],
-    [0.04199, 0.1702], [0.02526, 0.1779], [0.0102, 0.1885], [-0.002627, 0.2014],
-    [-0.01299, 0.2162], [-0.02067, 0.2326], [-0.02544, 0.2501], [-0.02708, 0.2685],
-    [-0.02737, 0.3694], [-0.03008, 0.3799], [-0.03508, 0.3885], [-0.04592, 0.3981],
-    [-0.2138, 0.4948], [-0.2232, 0.4987], [-0.2332, 0.5], [-0.2431, 0.4987],
-    [-0.2525, 0.4948], [-0.4198, 0.3985], [-0.4339, 0.3844], [-0.4391, 0.3651],
-    [-0.4391, 0.1724], [-0.434, 0.1531], [-0.4198, 0.139], [-0.2525, 0.04265],
-    [-0.2382, 0.03785], [-0.2284, 0.03786], [-0.2181, 0.04061], [-0.1302, 0.09083],
-    [-0.1135, 0.09857], [-0.09593, 0.1032], [-0.0779, 0.1048], [-0.05987, 0.1032],
-    [-0.04227, 0.09857], [-0.02552, 0.09083], [-0.01046, 0.08026], [0.00236, 0.06739],
-    [0.01272, 0.05258], [0.0204, 0.03621], [0.02517, 0.01866], [0.02681, 0.0003069],
-    [0.02518, -0.01804], [0.02043, -0.03556], [0.01277, -0.05191], [0.002414, -0.06671],
-    [-0.01042, -0.0796],
+/// The Revin mark: three joined hexagons pointing left, normalized to [-0.5, 0.5].
+const REVIN_LOGO_VERTS: &[[f32; 2]] = &[
+    [0.02513, 0.0906], [0.04187, 0.09833], [0.05945, 0.103], [0.07747, 0.1045],
+    [0.09551, 0.103], [0.1131, 0.09833], [0.1299, 0.0906], [0.2177, 0.04042],
+    [0.2283, 0.03775], [0.238, 0.03777], [0.2516, 0.04228], [0.4196, 0.1389],
+    [0.4338, 0.153], [0.439, 0.1723], [0.439, 0.365], [0.4338, 0.3844],
+    [0.4196, 0.3985], [0.2524, 0.4948], [0.233, 0.5], [0.2137, 0.4948],
+    [0.04643, 0.3985], [0.03511, 0.3885], [0.0302, 0.38], [0.02755, 0.3695],
+    [0.0272, 0.2685], [0.02557, 0.2502], [0.02082, 0.2327], [0.01316, 0.2163],
+    [0.002803, 0.2015], [-0.01003, 0.1887], [-0.02513, 0.1781], [-0.04187, 0.1704],
+    [-0.05945, 0.1657], [-0.07747, 0.1642], [-0.09551, 0.1657], [-0.1131, 0.1704],
+    [-0.1299, 0.1781], [-0.2177, 0.2283], [-0.2283, 0.231], [-0.2381, 0.2311],
+    [-0.2517, 0.2267], [-0.4198, 0.1299], [-0.4339, 0.1158], [-0.4391, 0.09656],
+    [-0.4391, -0.09615], [-0.434, -0.1155], [-0.4198, -0.1295], [-0.2525, -0.2259],
+    [-0.238, -0.2307], [-0.2283, -0.2309], [-0.2178, -0.2282], [-0.1299, -0.1779],
+    [-0.1132, -0.1702], [-0.0956, -0.1656], [-0.07759, -0.164], [-0.05958, -0.1656],
+    [-0.04199, -0.1702], [-0.02526, -0.1779], [-0.0102, -0.1885], [0.002627, -0.2014],
+    [0.01299, -0.2162], [0.02067, -0.2326], [0.02544, -0.2501], [0.02708, -0.2685],
+    [0.02737, -0.3694], [0.03008, -0.3799], [0.03508, -0.3885], [0.04592, -0.3981],
+    [0.2138, -0.4948], [0.2232, -0.4987], [0.2332, -0.5], [0.2431, -0.4987],
+    [0.2525, -0.4948], [0.4198, -0.3985], [0.4339, -0.3844], [0.4391, -0.3651],
+    [0.4391, -0.1724], [0.434, -0.1531], [0.4198, -0.139], [0.2525, -0.04265],
+    [0.2382, -0.03785], [0.2284, -0.03786], [0.2181, -0.04061], [0.1302, -0.09083],
+    [0.1135, -0.09857], [0.09593, -0.1032], [0.0779, -0.1048], [0.05987, -0.1032],
+    [0.04227, -0.09857], [0.02552, -0.09083], [0.01046, -0.08026], [-0.00236, -0.06739],
+    [-0.01272, -0.05258], [-0.0204, -0.03621], [-0.02517, -0.01866], [-0.02681, -0.0003069],
+    [-0.02518, 0.01804], [-0.02043, 0.03556], [-0.01277, 0.05191], [-0.002414, 0.06671],
+    [0.01042, 0.0796],
 ];
 
-const DEVIN_LOGO_TRIS: &[u32] = &[
+const REVIN_LOGO_TRIS: &[u32] = &[
     6, 7, 8, 6, 8, 9, 6, 9, 10, 5, 6, 10,
     5, 10, 11, 4, 5, 11, 3, 4, 11, 2, 3, 11,
     2, 11, 12, 2, 12, 13, 2, 13, 14, 1, 2, 14,
@@ -637,8 +637,8 @@ fn inside_rounded_square(x: f32, y: f32, size: f32, radius: f32) -> bool {
 }
 
 /// The official three-lobe hexagonal Devin brand mark, centered on `c`.
-pub fn devin_logo_sized(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let outline = DEVIN_LOGO_VERTS
+pub fn revin_logo_sized(p: &Painter, c: Pos2, size: f32, color: Color32) {
+    let outline = REVIN_LOGO_VERTS
         .iter()
         .map(|&[x, y]| c + vec2(x * size, y * size))
         .collect::<Vec<_>>();
@@ -652,15 +652,15 @@ pub fn devin_logo_sized(p: &Painter, c: Pos2, size: f32, color: Color32) {
 
 /// The official Devin brand mark at the size used by most in-app headers.
 #[allow(dead_code)]
-pub fn devin_logo(p: &Painter, c: Pos2, color: Color32) {
-    devin_logo_sized(p, c, 17.5, color);
+pub fn revin_logo(p: &Painter, c: Pos2, color: Color32) {
+    revin_logo_sized(p, c, 17.5, color);
 }
 
 /// The Devin mark as a loader. It turns by one lobe per beat with a soft start and stop, breathes
 /// slightly, and a light travels from lobe to lobe.
-pub fn devin_loader_at(p: &Painter, c: Pos2, size: f32, color: Color32, time: f64) {
+pub fn revin_loader_at(p: &Painter, c: Pos2, size: f32, color: Color32, time: f64) {
     const BEAT: f64 = 1.35;
-    const LOBES: [[f32; 2]; 3] = [[-0.233, -0.269], [0.228, 0.], [-0.233, 0.269]];
+    const LOBES: [[f32; 2]; 3] = [[0.233, 0.269], [-0.228, 0.], [0.233, -0.269]];
     let beats = time / BEAT;
     let x = beats.fract() as f32;
     // Quintic smoothstep: speed and acceleration are zero at both ends, so beats join smoothly.
@@ -678,13 +678,13 @@ pub fn devin_loader_at(p: &Painter, c: Pos2, size: f32, color: Color32, time: f6
         }));
     };
     shape(
-        DEVIN_LOGO_VERTS.iter().map(|&v| place(v)).collect(),
+        REVIN_LOGO_VERTS.iter().map(|&v| place(v)).collect(),
         color.gamma_multiply(0.42),
     );
     for (i, [cx, cy]) in LOBES.into_iter().enumerate() {
         let phase = (time / BEAT - i as f64 / 3.) as f32 * std::f32::consts::TAU;
         let glow = (0.5 + 0.5 * phase.cos()).powi(2);
-        let lobe = DEVIN_LOGO_VERTS
+        let lobe = REVIN_LOGO_VERTS
             .iter()
             .filter(|[x, y]| (x - cx).hypot(y - cy) < 0.262)
             .map(|&v| place(v))
@@ -693,9 +693,9 @@ pub fn devin_loader_at(p: &Painter, c: Pos2, size: f32, color: Color32, time: f6
     }
 }
 
-pub fn devin_loader(ui: &mut Ui, size: f32, color: Color32) {
+pub fn revin_loader(ui: &mut Ui, size: f32, color: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    devin_loader_at(ui.painter(), r.center(), size, color, ui.input(|i| i.time));
+    revin_loader_at(ui.painter(), r.center(), size, color, ui.input(|i| i.time));
     ui.ctx().request_repaint();
 }
 
@@ -711,13 +711,13 @@ pub fn application_icon(badge: [u8; 3]) -> IconData {
     let is_light =
         badge[0] as u32 * 299 + badge[1] as u32 * 587 + badge[2] as u32 * 114 > 186_000;
     let logo = if is_light { [31u8, 91, 216] } else { [248u8, 250, 252] };
-    let tris = DEVIN_LOGO_TRIS
+    let tris = REVIN_LOGO_TRIS
         .chunks_exact(3)
         .map(|tri| {
             [
-                pos2(DEVIN_LOGO_VERTS[tri[0] as usize][0], DEVIN_LOGO_VERTS[tri[0] as usize][1]),
-                pos2(DEVIN_LOGO_VERTS[tri[1] as usize][0], DEVIN_LOGO_VERTS[tri[1] as usize][1]),
-                pos2(DEVIN_LOGO_VERTS[tri[2] as usize][0], DEVIN_LOGO_VERTS[tri[2] as usize][1]),
+                pos2(REVIN_LOGO_VERTS[tri[0] as usize][0], REVIN_LOGO_VERTS[tri[0] as usize][1]),
+                pos2(REVIN_LOGO_VERTS[tri[1] as usize][0], REVIN_LOGO_VERTS[tri[1] as usize][1]),
+                pos2(REVIN_LOGO_VERTS[tri[2] as usize][0], REVIN_LOGO_VERTS[tri[2] as usize][1]),
             ]
         })
         .collect::<Vec<_>>();
@@ -795,9 +795,9 @@ mod tests {
     }
 
     #[test]
-    fn devin_logo_mesh_indices_are_valid() {
-        assert_eq!(DEVIN_LOGO_TRIS.len() % 3, 0);
-        assert!(DEVIN_LOGO_TRIS.iter().all(|&i| (i as usize) < DEVIN_LOGO_VERTS.len()));
+    fn revin_logo_mesh_indices_are_valid() {
+        assert_eq!(REVIN_LOGO_TRIS.len() % 3, 0);
+        assert!(REVIN_LOGO_TRIS.iter().all(|&i| (i as usize) < REVIN_LOGO_VERTS.len()));
     }
 
     #[test]

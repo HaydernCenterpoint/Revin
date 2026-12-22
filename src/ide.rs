@@ -25,6 +25,7 @@ use crate::ide_unix::Host as PlatformHost;
 const EXT_PACKAGE_JSON: &str = include_str!("../assets/rscode-devin-ai/package.json");
 const EXT_JS: &str = include_str!("../assets/rscode-devin-ai/extension.js");
 const DEVIN_WATERMARK_SVG: &str = include_str!("../assets/rscode-devin-ai/letterpress.svg");
+const OLD_WATERMARK: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"2 2 44 44\" width=\"44\" height=\"44\"><path fill=\"#000\" d=\"M18.585 20.129";
 const RSCODE_WATERMARK_PREFIX: &[u8] =
     b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"172 172 680 680\"";
 const RSCODE_WATERMARK_MARKER: &[u8] = b"M442 172H582A120";
@@ -573,14 +574,21 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Replaces RSCode's embedded empty-editor watermark SVG with Devin's logo inside Revin's
+/// Replaces RSCode's embedded empty-editor watermark SVG with the Revin mark inside Revin's
 /// managed RSCode binary (exact byte length, space-padded before closing svg tag, idempotent).
 pub fn patch_rscode_watermark_bytes(bytes: &mut [u8]) -> bool {
-    let Some(start) = find_subslice(bytes, RSCODE_WATERMARK_PREFIX) else {
+    // A runtime patched by an earlier version carries the mark before it was turned.
+    let found = [
+        (RSCODE_WATERMARK_PREFIX, RSCODE_WATERMARK_MARKER),
+        (OLD_WATERMARK, OLD_WATERMARK),
+    ]
+    .into_iter()
+    .find_map(|(prefix, marker)| Some((find_subslice(bytes, prefix)?, marker)));
+    let Some((start, marker)) = found else {
         return false;
     };
     let tail = &bytes[start..bytes.len().min(start + 1024)];
-    if find_subslice(tail, RSCODE_WATERMARK_MARKER).is_none() {
+    if find_subslice(tail, marker).is_none() {
         return false;
     }
     let Some(close_rel) = find_subslice(tail, b"</svg>") else {
@@ -664,7 +672,7 @@ pub fn patch_managed_rscode_watermark(bin: &Path) {
         return;
     }
     patch_managed_product_json(bin);
-    let marker = bin.with_file_name(".devin-brand-v2");
+    let marker = bin.with_file_name(".revin-brand-v3");
     if marker.is_file() {
         return;
     }
@@ -1441,7 +1449,7 @@ impl App {
             // Devin mark button right beside the search bar (toggles / focuses Devin AI).
             let dr = Rect::from_center_size(pos2(sr.right() + 16., y), vec2(24., 24.));
             let dresp = hit(ui, dr, "ide_tb_devin").on_hover_text("Toggle Devin AI panel");
-            art::devin_logo_sized(&p, dr.center(), 16., if self.ide.ai_open || dresp.hovered() { theme::fg() } else { theme::sub() });
+            art::revin_logo_sized(&p, dr.center(), 16., if self.ide.ai_open || dresp.hovered() { theme::fg() } else { theme::sub() });
             if dresp.clicked() {
                 self.ide.ai_open = !self.ide.ai_open;
                 if self.ide.ai_open {
@@ -1723,7 +1731,7 @@ impl App {
         let tab_max_w = (hist_r.left() - hdr.left() - 44.).max(60.);
         let tab_text_w = text_width(ui, &tab_title, semi(12.5)).min(tab_max_w - 30.);
         let tab_w = (tab_text_w + 36.).min(tab_max_w);
-        art::devin_logo_sized(&p, pos2(hdr.left() + 16., cy), 15., theme::fg());
+        art::revin_logo_sized(&p, pos2(hdr.left() + 16., cy), 15., theme::fg());
         text_fit(ui, pos2(hdr.left() + 30., cy - 8.), &tab_title, 12.5, theme::fg(), tab_w - 30.);
         let new_r = Rect::from_center_size(pos2(hdr.left() + tab_w + 14., cy), vec2(22., 22.));
         let new_btn = hit(ui, new_r, "ide_ai_new").on_hover_text("New Devin session");
@@ -1763,7 +1771,7 @@ impl App {
             let w_mode = text_width(ui, target_word, FontId::proportional(20.));
             let total_w = 26. + w_devin + 6. + w_mode;
             let start_x = ec.x - total_w * 0.5;
-            art::devin_logo_sized(&p, pos2(start_x + 10., ec.y - 10.), 20., theme::fg());
+            art::revin_logo_sized(&p, pos2(start_x + 10., ec.y - 10.), 20., theme::fg());
             p.text(pos2(start_x + 26., ec.y - 10.), Align2::LEFT_CENTER, "Devin", semi(20.), theme::fg());
             p.text(
                 pos2(start_x + 26. + w_devin + 6., ec.y - 10.),
@@ -1875,7 +1883,7 @@ impl App {
 
             if foot.right() - fx >= 82. {
                 let badge = format!("Devin {target_word}");
-                art::devin_logo_sized(&p, pos2(fx + 7., fy), 13., theme::sub());
+                art::revin_logo_sized(&p, pos2(fx + 7., fy), 13., theme::sub());
                 text_fit(
                     ui,
                     pos2(fx + 18., fy - 7.5),
@@ -2013,6 +2021,21 @@ mod tests {
         assert!(text.contains("M18.585 20.129"));
         assert!(!text.contains("M442 172H582A120"));
         assert!(!patch_rscode_watermark_bytes(&mut fake_bin));
+
+        // The mark from earlier versions is turned too.
+        let turned = r#" transform="rotate(180 24 24)""#;
+        assert!(text_of(&fake_bin).contains(turned));
+        let mut old = text_of(&fake_bin).replacen(turned, "", 1).into_bytes();
+        let length = old.len();
+        old.splice(old.len() - 14..old.len() - 14, *b"                              ");
+        assert!(old.len() > length);
+        assert!(patch_rscode_watermark_bytes(&mut old));
+        assert!(text_of(&old).contains(turned));
+        assert!(!patch_rscode_watermark_bytes(&mut old));
+    }
+
+    fn text_of(bytes: &[u8]) -> String {
+        String::from_utf8(bytes.to_vec()).unwrap()
     }
 
     #[test]

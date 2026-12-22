@@ -209,7 +209,7 @@ impl App {
 
     pub(super) fn home_header(&mut self, ui: &mut Ui, composer: Rect) {
         let y = composer.top() - 32.;
-        art::devin_logo_sized(
+        art::revin_logo_sized(
             ui.painter(),
             pos2(composer.left() + 11., y),
             22.,

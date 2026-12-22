@@ -746,7 +746,7 @@ impl Spinner {
             return;
         }
         let time = ui.input(|i| i.time);
-        crate::art::devin_loader_at(ui.painter(), r.center(), self.size, self.color, time);
+        crate::art::revin_loader_at(ui.painter(), r.center(), self.size, self.color, time);
         ui.ctx().request_repaint();
     }
 }
