@@ -32,6 +32,7 @@ install -m 755 "$binary" "$deb/usr/bin/revin"
 install -m 644 "$root/scripts/revin.desktop" "$deb/usr/share/applications/"
 install -m 644 "$root/assets/revin.png" "$deb/usr/share/icons/hicolor/256x256/apps/"
 licenses "$deb/usr/share/doc/revin"
+# The t64 names come first: on newer systems another package claims to be libasound2.
 cat > "$deb/DEBIAN/control" <<CONTROL
 Package: revin
 Version: $version
@@ -39,7 +40,7 @@ Architecture: $(dpkg --print-architecture)
 Maintainer: HaydernCenterpoint <179219135+HaydernCenterpoint@users.noreply.github.com>
 Section: devel
 Priority: optional
-Depends: libc6 (>= 2.35), libasound2 | libasound2t64, libssl3 | libssl3t64, libxcb1, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, curl, git
+Depends: libc6 (>= 2.35), libasound2t64 | libasound2, libssl3t64 | libssl3, libxcb1, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, curl, git
 Recommends: libvulkan1, mesa-vulkan-drivers
 Homepage: https://github.com/HaydernCenterpoint/Revin
 Description: Desktop app for coding agents
