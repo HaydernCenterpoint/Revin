@@ -1,126 +1,192 @@
-# Revin
+<div align="center">
+  <img src="./assets/readme-logo.png" width="112" alt="Revin logo">
+  <h1>Revin</h1>
+  <p><strong>An unofficial desktop client for Devin, built in Rust.</strong><br>
+  Run Devin locally or in the cloud, or use your own model alongside the editor and terminal.</p>
+  <p>
+    <a href="#workspace">Workspace</a>
+    &nbsp;·&nbsp;
+    <a href="#installation">Installation</a>
+    &nbsp;·&nbsp;
+    <a href="#first-session">First session</a>
+    &nbsp;·&nbsp;
+    <a href="#development">Development</a>
+    &nbsp;·&nbsp;
+    <a href="#credits">Credits</a>
+  </p>
+</div>
 
-Revin is a native desktop client for Devin and other coding agents. It was called Devin Rust
-before; an existing `DevinRust` data folder stays in use, so nothing is lost when updating.
+<p align="center">
+  <img src="./assets/readme-workspace.png" width="1200" alt="Revin on macOS with the file explorer, Rust source code and an aicore prompt side by side">
+</p>
 
-Windows first milestone: double-click `build.cmd` or run `.\build.cmd` here.
-It puts rustup first for this process only and uses the local Zig installation
-for DLL import libraries if present. With a working MSVC linker and Windows SDK,
-`cargo run --locked` also targets the same source.
+## Workspace
 
-Create an optimized build with `.\build.cmd build --release --locked`, then
-run `.\install.cmd` to install Revin for the current Windows user and add
-it to the Start menu. If you have both builds, choose `install.cmd gnu` or
-`install.cmd msvc`. For a packaged release, extract the full Windows ZIP
-and run `install.cmd` in the extracted folder.
+Switch between **Agents** and **IDE** from the top left. In the IDE, open the
+agent panel to ask a question while reading the code.
 
-1. Click **Sign in with Devin**. Complete the CLI's browser login and wait
-   for **Devin connected**. The app does not ask for passwords or store tokens.
-2. Choose your project with **+** in the composer. **Open folder** also opens
-   the editor; click Sessions to return. Only use projects you trust.
-3. **Send** starts a real agent turn using your Devin account. Save or
-   Ctrl+Enter on the dashboard stores a local prompt without sending it.
-4. Review permission requests in the chat. Send or queue follow-ups with
-   Ctrl+Enter. Stopping a turn, a failed turn or a disconnect pauses queued
-   messages in that tab. **Send next** resumes the queue. New text and voice
-   messages leave it paused. Session tabs can keep local, cloud,
-   aicore, child, SSH and WSL conversations running in the background.
-5. Select a saved conversation to reload it via Devin. Drafts have no agent
-   session until sent. Session history lists work started from this app.
+| View | What you can do |
+| --- | --- |
+| **Home** | Choose a project, model and execution environment. Check activity and pull requests. |
+| **Sessions** | Keep tasks running in separate tabs, review tool requests and queue follow-ups. |
+| **IDE** | Browse files, edit code, search the project and run a terminal in the selected folder. |
+| **Review** | Browse pull requests from GitHub and Devin Cloud. |
+| **Bots and automations** | Set up agents with custom instructions and schedule recurring tasks. |
 
-Open folder switches to the editor. Use the left pane to open or create text
-files, Ctrl+S to save, Refresh after external changes and Terminal for a Windows
-command prompt in the selected folder. Tabs keep their original absolute paths
-when switching folders. Only UTF-8 text up to 2 MB is supported.
+Local sessions can work in a checkout, a separate Git worktree or a remote
+workspace over SSH. Windows also supports WSL.
 
-## macOS and Linux
+## Installation
 
-The same app builds on macOS and Linux with `./build.sh` (`./build.sh build --release`,
-`./build.sh test`). Linux needs `pkg-config libasound2-dev libssl-dev libgtk-3-dev
-libxkbcommon-dev libwayland-dev`. GitHub Actions (`.github/workflows/build.yml`) builds and
-tests all three systems on every push and uploads a Windows installer ZIP,
-`revin.exe`, `Revin.app` (zipped,
-ad-hoc signed, not notarized) and a Linux tarball as artifacts.
+### Desktop builds
 
-What differs per system lives in `src/platform.rs`:
+Open a successful [Build workflow run](https://github.com/HaydernCenterpoint/Revin/actions/workflows/build.yml)
+and download the artifact for your system. Extract the artifact first.
 
-- Devin's files are read from the per-user config folder: `%APPDATA%\Devin`,
-  `~/Library/Application Support/Devin` or `~/.config/Devin`. The `devin` agent is found in the
-  Devin desktop app bundle, a standalone install, `~/.local/bin` or on `PATH`.
-- macOS keeps its native traffic lights and window resizing; Windows and Linux use the app's own
-  caption buttons. Shortcuts use Cmd on macOS and Ctrl elsewhere.
-- Windows draws icons with Segoe MDL2 Assets. macOS and Linux use `assets/devin-icons.ttf`, a
-  subset of Fluent UI System Icons (MIT, `assets/FLUENT-ICONS-LICENSE`) at the same code points.
-  `scripts/subset_fluent_icons.py` regenerates it when the UI uses a new icon.
-- CI starts the Linux build under Xvfb with `scripts/smoke-linux.sh` to check that the window opens.
-- The browser pane uses WebView2 on Windows and WebKit on macOS. Linux opens pages in
-  the default browser and can attach a URL to a draft. WSL sessions require Windows.
-- Devin Cloud WebSockets use WinHTTP on Windows and tungstenite over native TLS elsewhere; voice
-  call audio uses winmm on Windows and cpal (CoreAudio, ALSA) elsewhere.
-- Replies are read aloud with Windows speech, `say` on macOS, or eSpeak / speech-dispatcher on
-  Linux. Local voice calls and the mic dictation button rely on Windows speech, so on macOS and
-  Linux call a Devin Cloud session instead (the mic button explains the system alternative).
+| System | Package | Getting started |
+| --- | --- | --- |
+| Windows | `Revin-Windows.zip` | Extract the entire ZIP and run `install.cmd` to add Revin to the Start menu. |
+| macOS | `Revin-macOS.zip` | Extract `Revin.app` and move it to Applications. The build uses an ad hoc signature and lacks Apple notarization. |
+| Linux | `Revin-Linux.tar.gz` | Extract the archive and run `./revin` from that directory. |
 
-## Your own model (aicore)
+<details>
+<summary><strong>Build from source</strong></summary>
 
-Besides Devin, sessions can run on **aicore**, the agent core in [core/](core/).
-It runs inside this app and talks to any Anthropic Messages or OpenAI-compatible API.
-No Devin account is needed: on the sign-in screen, choose **Use your own model
-instead (aicore)**.
+Install [Rust stable](https://rustup.rs/) and your platform's build tools.
+On Windows, use the MSVC toolchain with Visual Studio C++ Build Tools and the
+Windows SDK. On macOS, install the Xcode Command Line Tools.
 
-1. **Settings > Harness > aicore · your own model**: pick the API type and set the
-   base URL and model. **Test connection** lists the provider's models. The API key
-   comes from an environment variable (`AICORE_API_KEY`, or `ANTHROPIC_API_KEY` /
-   `OPENAI_API_KEY`) and is never saved. MCP servers can come from Claude Desktop's
-   config or from any `mcpServers` JSON file.
-2. In the composer, open the send button's chevron and choose **Run with aicore
-   (your model)**. The model picker then lists your aicore models.
-3. aicore asks before file edits and commands in **Ask** mode, using the same
-   permission dialog as Devin. Saved conversations appear in the session list
-   marked "aicore", and opening one replays it.
+On Ubuntu, install the native dependencies first.
 
-How it fits: aicore implements the Agent Client Protocol, the same protocol
-`devin acp` speaks. `Transport::aicore` (`src/agent/transport.rs`) runs it on a thread and
-passes the JSON messages over channels, so `Chat::handle` and the whole chat UI
-work unchanged. App-side settings live in `src/byom.rs`. Transcripts are kept in
-`%LOCALAPPDATA%\aicore\sessions`.
-
-Tests: `.\build.cmd test` includes an offline handshake test. A live test needs a
-model gateway:
-
-```powershell
-$env:AICORE_TEST_BASE_URL="http://127.0.0.1:10100"; $env:AICORE_TEST_MODEL="devin/claude-haiku-5-5"; .\build.cmd test aicore_tests -- --ignored
+```sh
+sudo apt install build-essential pkg-config libasound2-dev libssl-dev libgtk-3-dev \
+  libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev \
+  libxi-dev libgl1-mesa-dev libxkbcommon-x11-0
 ```
 
-## Recovering local history
+Clone the project and launch the app.
 
-If the app reports that local history is read-only, it could not read
-`Revin/sessions.json` in the local data folder (`%LOCALAPPDATA%` on Windows,
-`~/Library/Application Support` on macOS, `~/.local/share` on Linux). The app opens without local history
-and won't overwrite that file or save local draft changes in that run.
-Close the app and make a backup first. Restore a known-good copy if you have one.
-If you don't, move the unreadable file to a backup location and relaunch to
-start with an empty local history. This doesn't delete sessions hosted by Devin.
+```sh
+git clone https://github.com/HaydernCenterpoint/Revin.git
+cd Revin
+cargo run --locked
+```
 
-## Research and implementation plan
+| Platform | Run | Release build |
+| --- | --- | --- |
+| Windows | `.\build.cmd` | `.\build.cmd build --release --locked` |
+| macOS and Linux | `./build.sh` | `./build.sh build --release --locked` |
 
-- [GPUI Kit](https://github.com/longbridge/gpui-kit) owns the desktop window,
-  controls, and event loop. The workspace canvas in `src/native/paint.rs` draws
-  custom charts, icons, terminal output and editor rows with GPUI. The standalone
-  epaint library provides text layout and geometry.
-- [JSON](https://docs.rs/serde_json/latest/serde_json/) with
-  [temporary file replacement](https://docs.rs/tempfile/latest/tempfile/struct.NamedTempFile.html#method.persist)
-  in `src/store.rs` keeps prompts, folder paths, creation times and completion
-  flags in `%LOCALAPPDATA%\Revin\sessions.json` (plaintext). Check round trips
-  with `cargo test`. The example dashboard is separate from these records.
-- `src/agent/transport.rs` starts `%LOCALAPPDATA%\devin\cli\bin\devin.exe acp` over stdio.
-  See [session setup](https://agentclientprotocol.com/protocol/session-setup),
-  [streaming](https://agentclientprotocol.com/protocol/prompt-turn) and
-  [permissions](https://agentclientprotocol.com/protocol/tool-calls).
-  The agent runs under your CLI configuration and permissions. It can change
-  files, execute commands, send project context to Devin and consume credits.
-  The app stores the session ID with the initial prompt, not a second transcript.
-- `src/editor.rs` uses the workspace code editor
-  and checks for conflicting disk changes before writing. Run `.\build.cmd test`.
-  The native dashboard also exposes Cloud sessions, billing, GitHub pull
-  requests, bots, automations, browser previews, worktrees and remote workspaces.
+On Windows, `build.cmd` puts rustup first for the current process and uses
+the local Zig installation for GNU import libraries when available. Run
+`.\install.cmd` after a release build. If both toolchains are present, use
+`.\install.cmd msvc` or `.\install.cmd gnu`.
+
+</details>
+
+## First session
+
+### With Devin
+
+1. Install the Devin desktop app or make the `devin` CLI available on your `PATH`.
+   **Settings → About** shows the executable the app found.
+2. Choose **Log in** and finish authentication in your browser.
+3. On **Home**, choose **Local** or **Cloud**, select your project and describe
+   the task. Press **Enter** to send it. To keep the prompt locally, open the
+   arrow menu next to Send and choose **Save as draft**.
+
+Sending a task can consume Devin credits. The agent can read project files,
+edit code and run commands with the permissions you grant. Open trusted
+projects and review requests in the conversation.
+
+### With your own model
+
+Choose **Use your own model instead (aicore)** on the welcome screen.
+The built-in [aicore agent](./core/README.md) works without a Devin account.
+
+1. Open **Settings → Harness → aicore · your own model**. Select Anthropic
+   Messages or an OpenAI-compatible API and enter the base URL and model ID.
+2. If the provider requires a key, set `AICORE_API_KEY`, `ANTHROPIC_API_KEY`
+   or `OPENAI_API_KEY` in the environment that launches the app. The settings
+   store the variable name. Use **Test connection** to list available models.
+3. Select **aicore** and your model in the composer. In **Ask** mode, the
+   agent requests approval before editing files or running commands.
+
+You can also load MCP servers from Claude Desktop or a JSON file containing
+an `mcpServers` object.
+
+### Continuing a task
+
+Open **Sessions** to resume a conversation. You can queue follow-ups while
+the agent works. A stop, error or disconnect pauses the queue for that tab.
+Choose **Send next** to resume it.
+
+<details>
+<summary><strong>Local history and recovery</strong></summary>
+
+Revin stores prompts, folder paths, timestamps, completion status and
+Devin session IDs in a local plaintext file. It uses the session ID to reload
+the conversation from Devin. Drafts stay on your computer until you send them.
+
+| System | Local history |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Revin\sessions.json` |
+| macOS | `~/Library/Application Support/Revin/sessions.json` |
+| Linux | `$XDG_DATA_HOME/Revin/sessions.json` (defaults to `~/.local/share/Revin/sessions.json`) |
+
+The app was called Devin Rust before. An existing `DevinRust` folder in the same place stays in use.
+
+If the app reports read-only history, close it and back up the file.
+Restore a known-good copy or move the unreadable file aside and relaunch
+to start with empty local history. Devin retains your hosted sessions.
+
+aicore stores its own transcripts under `%LOCALAPPDATA%\aicore\sessions`
+on Windows or `~/.local/share/aicore/sessions` on macOS and Linux.
+Set `AICORE_HOME` to change the parent directory.
+
+</details>
+
+## Development
+
+[GPUI Kit](https://github.com/longbridge/gpui-kit) manages the native window
+and event loop. The [workspace renderer](./src/native/paint.rs) draws editor
+rows, terminal output, icons and charts using GPUI and epaint.
+
+The [agent transport](./src/agent/transport.rs) starts `devin acp` over stdio
+for local Devin sessions. aicore runs in a thread and uses the same
+[Agent Client Protocol](https://agentclientprotocol.com/protocol/session-setup)
+for streaming responses and permission requests.
+
+<details>
+<summary><strong>Platform support</strong></summary>
+
+- **Browser** uses WebView2 on Windows and WebKit on macOS. Linux opens links
+  in the system browser and can attach a URL to a draft.
+- **Voice** uses Windows speech for local calls and dictation. On macOS and
+  Linux, use a Devin Cloud session for calls. Text-to-speech uses Windows
+  speech, `say` on macOS and eSpeak or Speech Dispatcher on Linux.
+- **Editor** supports UTF-8 files up to 2 MB and checks for external changes
+  before saving. Open tabs keep their absolute paths when you switch folders.
+- **Icons** use Segoe MDL2 Assets on Windows and a subset of
+  [Fluent UI System Icons](./assets/FLUENT-ICONS-LICENSE) elsewhere. Run
+  [the subset script](./scripts/subset_fluent_icons.py) when adding icons.
+
+</details>
+
+### Tests
+
+```sh
+cargo test --locked
+cargo test --locked --manifest-path core/Cargo.toml
+```
+
+The app suite includes an offline aicore handshake. To run the optional live
+test, set `AICORE_TEST_BASE_URL` and `AICORE_TEST_MODEL` for your gateway,
+then run `cargo test --locked aicore_tests -- --ignored`.
+
+## Credits
+
+Developed by [HaydernCenterpoint](https://github.com/HaydernCenterpoint) and
+[cmdr-chara](https://github.com/cmdr-chara).
+
+Revin is an unofficial desktop client for Devin. The project is not affiliated with Cognition.
