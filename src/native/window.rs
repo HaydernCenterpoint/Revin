@@ -399,6 +399,15 @@ impl Surface {
             .values()
             .any(|field| field.state.focus_handle(cx).is_focused(window));
         let key = Key::from_name(&stroke.key);
+        if editor
+            && pressed
+            && !(m.command || m.alt || m.shift)
+            && matches!(key, Some(Key::ArrowUp | Key::ArrowDown))
+            && let Some(tab) = self.tab
+        {
+            self.output
+                .send(super::Command::Recall(tab, key == Some(Key::ArrowUp)));
+        }
         let allow_in_text = m.command
             || m.alt
             || matches!(
@@ -572,6 +581,13 @@ impl Surface {
             .capture_any_mouse_up(cx.listener(|this, e: &MouseUpEvent, w, cx| {
                 this.mouse_up(e, true, w, cx);
             }))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(0.7))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, _| {
+                if this.frame.as_ref().is_some_and(|frame| !frame.regions.is_empty()) {
+                    this.output
+                        .send(super::Command::Files(paths.paths().to_vec()));
+                }
+            }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 this.mouse_move(e, w, cx);
             }))
@@ -590,6 +606,15 @@ impl Surface {
         for command in commands {
             match command {
                 Command::Copy(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
+                Command::CopyImage(bytes) => {
+                    let format = match image::guess_format(&bytes) {
+                        Ok(image::ImageFormat::Jpeg) => ImageFormat::Jpeg,
+                        Ok(image::ImageFormat::WebP) => ImageFormat::Webp,
+                        Ok(image::ImageFormat::Bmp) => ImageFormat::Bmp,
+                        _ => ImageFormat::Png,
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
+                }
                 Command::Open(s) => cx.open_url(&s),
                 Command::RequestUserAttention(_) => window.request_attention(),
                 Command::Minimized(true) => window.minimize_window(),

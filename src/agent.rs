@@ -77,12 +77,15 @@ pub fn client_capabilities_meta() -> Value {
 }
 
 fn init_request(id: u64) -> Value {
+    let mut meta = client_capabilities_meta();
+    // Shell commands stream their output instead of reporting it once at the end.
+    meta["terminal_output"] = json!(true);
     let mut params = json!({
         "protocolVersion": 1,
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
-            "_meta": client_capabilities_meta()
+            "_meta": meta
         },
         "clientInfo": { "name": "revin", "version": "0.2.0" }
     });

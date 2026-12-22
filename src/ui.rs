@@ -615,6 +615,7 @@ pub enum ViewportCommand {
     BeginResize(ResizeDirection),
     RequestUserAttention(UserAttentionType),
     Copy(String),
+    CopyImage(Vec<u8>),
     Open(String),
 }
 pub struct OpenUrl(String);

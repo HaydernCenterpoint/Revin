@@ -1086,6 +1086,7 @@ impl App {
                     .last()
                     .map(|it| match it {
                         ChatItem::User(s) | ChatItem::Assistant(s) | ChatItem::Notice(s) => s.len(),
+                        ChatItem::Image(picture) => picture.revision(),
                         ChatItem::Thought { text, .. } => text.len(),
                         ChatItem::Tool(t) => t.output.len() + t.title.len(),
                     })
@@ -2483,6 +2484,10 @@ impl App {
                                     ui.add(Label::new(RichText::new(short(text, 1800)).monospace().size(11.).color(theme::fg2())).wrap());
                                 });
                             }
+                        }
+                        ChatItem::Image(picture) => {
+                            pictures::show(ui, picture);
+                            ui.add_space(8.);
                         }
                         ChatItem::Notice(body) => {
                             if body.trim().is_empty() || (!show_activity && is_internal_bot_notice(body)) {

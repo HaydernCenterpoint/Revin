@@ -1,9 +1,9 @@
 use super::*;
-use image::{ImageFormat, ImageReader};
+use image::ImageFormat;
 use serde_json::{Value, json};
 use std::{
     io::{Cursor, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc,
 };
 
@@ -17,7 +17,10 @@ pub enum Content {
         preview: TextureHandle,
     },
     /// Text a worker is still collecting. The chip shows at once and moves with the prompt.
-    Loading(mpsc::Receiver<Result<String, String>>),
+    Loading {
+        rx: mpsc::Receiver<Result<Content, String>>,
+        image: bool,
+    },
 }
 
 impl Content {
@@ -25,13 +28,21 @@ impl Content {
         ctx: &Context,
         job: impl FnOnce() -> Result<String, String> + Send + 'static,
     ) -> Self {
+        Self::load_any(ctx, false, || job().map(Content::Text))
+    }
+
+    fn load_any(
+        ctx: &Context,
+        image: bool,
+        job: impl FnOnce() -> Result<Content, String> + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(job());
             ctx.request_repaint();
         });
-        Self::Loading(rx)
+        Self::Loading { rx, image }
     }
 }
 
@@ -47,52 +58,78 @@ impl From<&str> for Content {
     }
 }
 
-const IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
+const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
+
+const FILE_LIMIT: u64 = 32 * 1024 * 1024;
+
+/// Agents take PNG and JPEG up to 5 MiB. Anything else, such as a pasted bitmap, is converted.
+fn image_content(ctx: &Context, mut bytes: Vec<u8>) -> Result<Content, String> {
+    let mut mime = match image::guess_format(&bytes) {
+        Ok(ImageFormat::Png) => Some("image/png"),
+        Ok(ImageFormat::Jpeg) => Some("image/jpeg"),
+        _ => None,
+    };
+    let mut picture = crate::pictures::decode(&bytes)?;
+    let encode = |picture: &image::DynamicImage, format| {
+        let mut out = Cursor::new(Vec::new());
+        picture
+            .write_to(&mut out, format)
+            .map(|()| out.into_inner())
+            .map_err(|e| format!("Cannot convert image: {e}"))
+    };
+    if mime.is_none() {
+        bytes = encode(&picture, ImageFormat::Png)?;
+        mime = Some("image/png");
+    }
+    if picture.width().max(picture.height()) > 8000 {
+        picture = picture.thumbnail(8000, 8000);
+        bytes = encode(&picture, ImageFormat::Png)?;
+        mime = Some("image/png");
+    }
+    if bytes.len() > IMAGE_LIMIT {
+        picture = picture.thumbnail(4096, 4096);
+        bytes = encode(&picture.to_rgb8().into(), ImageFormat::Jpeg)?;
+        mime = Some("image/jpeg");
+    }
+    if bytes.len() > IMAGE_LIMIT {
+        return Err("That image is too large to attach.".into());
+    }
+    let thumb = picture.thumbnail(240, 160).into_rgba8();
+    let size = [thumb.width() as usize, thumb.height() as usize];
+    let pixels = ColorImage::from_rgba_unmultiplied(size, &thumb);
+    Ok(Content::Image {
+        mime: mime.unwrap_or("image/png"),
+        data: crate::voice::b64_encode(&bytes),
+        preview: ctx.load_texture("attachment", pixels, TextureOptions::LINEAR),
+    })
+}
 
 fn read_content(ctx: &Context, path: &Path) -> Result<Content, String> {
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
-    file.take(IMAGE_LIMIT + 1)
+    file.take(FILE_LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > IMAGE_LIMIT {
-        return Err("Attach PNG or JPEG images up to 5 MiB or text up to 200 KB.".into());
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err("Attach an image up to 32 MiB or text up to 200 KB.".into());
     }
     match image::guess_format(&bytes) {
-        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg)) => {
-            let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            limits.max_alloc = Some(96 * 1024 * 1024);
-            reader.limits(limits);
-            let image = reader
-                .decode()
-                .map_err(|e| format!("Cannot read image: {e}"))?;
-            let thumb = image.thumbnail(240, 160).into_rgba8();
-            let pixels = ColorImage::from_rgba_unmultiplied(
-                [thumb.width() as usize, thumb.height() as usize],
-                &thumb,
-            );
-            Ok(Content::Image {
-                mime: format.to_mime_type(),
-                data: crate::voice::b64_encode(&bytes),
-                preview: ctx.load_texture("attachment", pixels, TextureOptions::LINEAR),
-            })
+        Ok(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp) => {
+            image_content(ctx, bytes)
         }
         _ if bytes.len() > 200_000 || bytes.contains(&0) => {
-            Err("Attach text up to 200 KB or a PNG or JPEG image.".into())
+            Err("Attach text up to 200 KB, or a PNG, JPEG, WebP or BMP image.".into())
         }
         _ => String::from_utf8(bytes)
             .map(Content::Text)
-            .map_err(|_| "Expected UTF-8 text or a PNG or JPEG image.".into()),
+            .map_err(|_| "Expected UTF-8 text, or a PNG, JPEG, WebP or BMP image.".into()),
     }
 }
 
 pub fn has_image(files: &[Attachment]) -> bool {
     files
         .iter()
-        .any(|(_, file)| matches!(file, Content::Image { .. }))
+        .any(|(_, file)| matches!(file, Content::Image { .. } | Content::Loading { image: true, .. }))
 }
 
 pub fn prompt_blocks(mut text: String, files: &[Attachment]) -> Vec<Value> {
@@ -102,18 +139,22 @@ pub fn prompt_blocks(mut text: String, files: &[Attachment]) -> Vec<Value> {
             "\n\n<attached_file name=\"{name}\">\n{content}\n</attached_file>"
         ))
     };
+    let mut add = |name: &str, file: &Content| match file {
+        Content::Text(content) => attach(name, content),
+        Content::Image { mime, data, .. } => {
+            blocks.push(json!({"type":"image","mimeType":mime,"data":data}))
+        }
+        Content::Loading { .. } => {}
+    };
     for (name, file) in files {
         match file {
-            Content::Text(content) => attach(name, content),
             // Sent before the worker finished: wait, so the prompt never loses its context.
-            Content::Loading(rx) => match rx.recv() {
-                Ok(Ok(content)) => attach(name, &content),
-                Ok(Err(e)) => attach(name, &format!("({e})")),
-                Err(_) => attach(name, "(could not be read)"),
+            Content::Loading { rx, .. } => match rx.recv() {
+                Ok(Ok(content)) => add(name, &content),
+                Ok(Err(e)) => add(name, &format!("({e})").into()),
+                Err(_) => add(name, &"(could not be read)".into()),
             },
-            Content::Image { mime, data, .. } => {
-                blocks.push(json!({"type":"image","mimeType":mime,"data":data}))
-            }
+            file => add(name, file),
         }
     }
     blocks.insert(0, json!({"type":"text","text":text}));
@@ -122,20 +163,47 @@ pub fn prompt_blocks(mut text: String, files: &[Attachment]) -> Vec<Value> {
 
 impl App {
     pub fn attach_path(&mut self, path: &Path, name: String) {
-        match read_content(&self.ctx, path) {
-            Ok(file) => self.attachments.push((name, file)),
-            Err(e) => self.notice = e,
+        let image = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+            ["png", "jpg", "jpeg", "webp", "bmp"].contains(&e.to_ascii_lowercase().as_str())
+        });
+        let (path, ctx) = (path.to_owned(), self.ctx.clone());
+        let content = Content::load_any(&self.ctx, image, move || read_content(&ctx, &path));
+        self.attachments.push((name, content));
+    }
+
+    /// Files and folders dropped on the window or pasted from the file manager.
+    pub fn attach_paths(&mut self, paths: Vec<PathBuf>) {
+        for path in paths {
+            if path.is_dir() {
+                self.attach_directory(path);
+            } else {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.attach_path(&path, name.into_owned());
+            }
         }
+        self.focus_prompt = true;
+    }
+
+    pub fn attach_pasted_image(&mut self, bytes: Vec<u8>) {
+        let taken = |name: &str| self.attachments.iter().any(|(other, _)| other == name);
+        let name = (1..)
+            .map(|n| if n == 1 { "Pasted image".into() } else { format!("Pasted image {n}") })
+            .find(|name: &String| !taken(name))
+            .unwrap_or_default();
+        let ctx = self.ctx.clone();
+        let content = Content::load_any(&self.ctx, true, move || image_content(&ctx, bytes));
+        self.attachments.push((name, content));
+        self.focus_prompt = true;
     }
 
     pub fn poll_attachments(&mut self) {
         let notice = &mut self.notice;
         self.attachments.retain_mut(|(name, file)| {
-            let Content::Loading(rx) = file else {
+            let Content::Loading { rx, .. } = file else {
                 return true;
             };
             match rx.try_recv() {
-                Ok(Ok(text)) => *file = Content::Text(text),
+                Ok(Ok(content)) => *file = content,
                 Ok(Err(e)) => {
                     *notice = e;
                     return false;
@@ -164,7 +232,7 @@ impl App {
                                 ui.image((preview.id(), size * (240. / size.max_elem()).min(1.)));
                             });
                         }
-                        let loading = if matches!(content, Content::Loading(_)) {
+                        let loading = if matches!(content, Content::Loading { .. }) {
                             " (loading)"
                         } else {
                             ""
@@ -188,6 +256,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pasted_bitmaps_become_png() {
+        let mut bmp = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(30, 20).write_to(&mut bmp, ImageFormat::Bmp).unwrap();
+        let Ok(Content::Image { mime, data, .. }) = image_content(&Context::default(), bmp.into_inner()) else {
+            panic!("not an image")
+        };
+        assert_eq!(mime, "image/png");
+        let back = crate::pictures::decode(&crate::voice::b64_decode(&data)).unwrap();
+        assert_eq!((back.width(), back.height()), (30, 20));
+    }
+
     #[test]
     fn prompts_wait_for_attachments_that_are_still_loading() {
         let ctx = Context::default();

@@ -217,6 +217,10 @@ impl App {
         else {
             return;
         };
+        self.attach_directory(dir);
+    }
+
+    pub(super) fn attach_directory(&mut self, dir: PathBuf) {
         let label = dir
             .strip_prefix(&self.folder)
             .ok()

@@ -178,13 +178,18 @@ pub(crate) fn b64_encode(data: &[u8]) -> String {
     out
 }
 
-fn b64_decode(text: &str) -> Vec<u8> {
+pub(crate) fn b64_decode(text: &str) -> Vec<u8> {
+    let mut table = [255u8; 256];
+    for (value, byte) in B64.iter().enumerate() {
+        table[*byte as usize] = value as u8;
+    }
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0);
     for c in text.bytes() {
-        let Some(v) = B64.iter().position(|b| *b == c) else {
+        let v = table[c as usize];
+        if v == 255 {
             continue;
-        };
+        }
         acc = acc << 6 | v as u32;
         bits += 6;
         if bits >= 8 {

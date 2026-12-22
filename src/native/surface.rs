@@ -12,7 +12,7 @@ pub(super) struct Surface {
     pub(super) output: Output,
     pub(super) frame: Option<Frame>,
     pub(super) editor: Entity<TextareaState>,
-    tab: Option<u64>,
+    pub(super) tab: Option<u64>,
     revision: u64,
     submit: bool,
     _input: Subscription,
@@ -139,6 +139,10 @@ impl Surface {
                             .bordered(false)
                             .h(relative(1.))
                             .w_full()
+                            .on_paste({
+                                let output = self.output.clone();
+                                move |item, _, _| paste(item, &output)
+                            })
                             .aria_label(if *bot { "Message bot" } else { "Message Devin" }),
                     )
                     .into_any_element(),
@@ -160,6 +164,28 @@ impl Surface {
         }
         root
     }
+}
+
+/// Images and copied files become attachments. Text, even with a picture of itself, stays text.
+fn paste(item: &ClipboardItem, output: &Output) -> bool {
+    if item.text().is_some_and(|text| !text.trim().is_empty()) {
+        return false;
+    }
+    let mut taken = false;
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::ExternalPaths(paths) => {
+                output.send(Command::Files(paths.paths().to_vec()));
+                return true;
+            }
+            ClipboardEntry::Image(image) if !taken => {
+                output.send(Command::Image(image.bytes.clone()));
+                taken = true;
+            }
+            _ => {}
+        }
+    }
+    taken
 }
 
 fn color32_to_hsla(c: crate::ui::Color32) -> Hsla {

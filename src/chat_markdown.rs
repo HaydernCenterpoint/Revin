@@ -81,7 +81,21 @@ fn blocks(ui: &mut Ui, nodes: &[Node], style: &TextFormat) {
             ui.add_space(5.);
         }
         match node {
-            Node::Paragraph(p) => inline(ui, &p.children, style),
+            Node::Paragraph(p) => {
+                if let [Node::Image(image)] = p.children.as_slice()
+                    && let Some(picture) = ui.data_mut(|data| {
+                        let key = Id::unique(("markdown_picture", &image.url));
+                        data.get_temp_mut_or_insert_with(key, || {
+                            pictures::Picture::from_url(&image.url).map(Arc::new)
+                        })
+                        .clone()
+                    })
+                {
+                    pictures::show(ui, &picture);
+                } else {
+                    inline(ui, &p.children, style)
+                }
+            }
             Node::Heading(h) => {
                 let mut heading = style.clone();
                 heading.font_id = semi(match h.depth {

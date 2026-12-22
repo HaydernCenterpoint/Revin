@@ -45,6 +45,9 @@ enum Command {
     Edit(u64, u64, String),
     Focus(u64, bool),
     Enter(u64),
+    Recall(u64, bool),
+    Files(Vec<std::path::PathBuf>),
+    Image(Vec<u8>),
 }
 
 #[derive(Clone)]
@@ -141,7 +144,10 @@ impl App {
                     self.native.focused = focused.then_some(tab);
                 }
                 Command::Enter(tab) if tab == self.chat.tab_id => self.native.enter = Some(tab),
-                Command::Edit(..) | Command::Focus(..) | Command::Enter(..) => (),
+                Command::Recall(tab, up) if tab == self.chat.tab_id => self.recall_prompt(up),
+                Command::Files(paths) => self.attach_paths(paths),
+                Command::Image(bytes) => self.attach_pasted_image(bytes),
+                Command::Edit(..) | Command::Focus(..) | Command::Enter(..) | Command::Recall(..) => (),
             }
         }
     }

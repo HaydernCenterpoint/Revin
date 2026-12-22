@@ -41,6 +41,7 @@ mod motion;
 mod native;
 mod ui;
 mod pages;
+mod pictures;
 mod platform;
 mod pull_request;
 mod quotes;
@@ -685,6 +686,8 @@ struct App {
     screen_since: f64,
     speaker: voice::Speaker,
     focus_prompt: bool,
+    /// The earlier prompt shown in the composer, and its place in the history.
+    recalled: Option<(usize, String)>,
     editor: editor::Editor,
     ide: ide::IdeState,
     terminal: editor::TerminalPane,
@@ -2051,6 +2054,7 @@ impl App {
                 && self.chat.permissions.is_empty(),
         );
         self.editor.guard_exit(ui.ctx());
+        pictures::viewer(&ctx);
         if let Some(url) = ctx.memory_mut(|m| m.link.take()) {
             self.browse(&url);
         }
@@ -2282,6 +2286,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         screen_since: 0.,
         speaker: voice::Speaker::default(),
         focus_prompt: false,
+        recalled: None,
         editor: Default::default(),
         ide: Default::default(),
         terminal: Default::default(),

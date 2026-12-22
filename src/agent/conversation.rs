@@ -10,6 +10,8 @@ pub struct ToolCallState {
     pub status: String,
     pub input: String,
     pub output: String,
+    /// Raw terminal output, streamed while a command runs.
+    pub live: String,
     pub expanded: bool,
     pub file: Option<ToolFile>,
 }
@@ -20,11 +22,72 @@ pub struct ToolFile {
     pub counts: Option<(usize, usize)>,
 }
 
+const LIVE_LIMIT: usize = 64 * 1024;
+
+/// What a terminal would show: no escape sequences, and progress lines overwrite themselves.
+fn terminal_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut line = 0;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => {
+                while chars.next_if_eq(&'\r').is_some() {}
+                if chars.peek().is_some_and(|c| *c != '\n') {
+                    out.truncate(line);
+                }
+            }
+            '\x08' => {
+                if out.len() > line {
+                    out.pop();
+                }
+            }
+            '\n' => {
+                out.push(c);
+                line = out.len();
+            }
+            '\t' => out.push_str("    "),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 impl ToolCallState {
+    pub fn running(&self) -> bool {
+        !matches!(self.status.as_str(), "completed" | "failed")
+    }
+
+    /// A command that is running and has printed something.
+    pub fn streaming(&self) -> bool {
+        self.running()
+            && !self.output.is_empty()
+            && (self.kind == "execute" || !self.live.is_empty())
+    }
+
     fn update_output(&mut self, update: &Value) {
         let mut files = Vec::new();
-        let output = extract_tool_content(update, &mut files);
-        if !output.is_empty() {
+        let output = extract_tool_content(update, &mut files, self.kind == "execute");
+        if let Some(data) = update["_meta"]["terminal_output"]["data"].as_str() {
+            self.live.push_str(data);
+            if self.live.len() > LIVE_LIMIT {
+                let cut = self.live.ceil_char_boundary(self.live.len() - LIVE_LIMIT);
+                self.live.drain(..cut);
+            }
+            self.output = terminal_text(&self.live);
+        } else if !output.is_empty() && self.live.is_empty() {
             self.output = output;
         }
         // A status-only update must retain the previous edit and its counts.
@@ -52,6 +115,7 @@ pub enum ChatItem {
     Thought { text: String, expanded: bool },
     Tool(ToolCallState),
     Notice(String),
+    Image(std::sync::Arc<crate::pictures::Picture>),
 }
 
 #[derive(Clone, Debug)]
@@ -275,7 +339,7 @@ fn tool_diff(item: &Value, budget: &mut usize) -> (ToolFile, String) {
     )
 }
 
-fn extract_tool_content(val: &Value, files: &mut Vec<ToolFile>) -> String {
+fn extract_tool_content(val: &Value, files: &mut Vec<ToolFile>, keep_end: bool) -> String {
     let mut parts = Vec::new();
     // ACP events are processed on the UI thread. Bound work across the entire event.
     let mut diff_budget = 64 * 1024;
@@ -300,7 +364,11 @@ fn extract_tool_content(val: &Value, files: &mut Vec<ToolFile>) -> String {
         }
     }
     let joined = parts.join("\n");
-    if joined.len() > 8000 {
+    if joined.len() > 8000 && keep_end {
+        let start = joined.ceil_char_boundary(joined.len() - 8000);
+        format!("[truncated]
+{}", &joined[start..])
+    } else if joined.len() > 8000 {
         format!(
             "{}...\n[truncated]",
             &joined[..joined.floor_char_boundary(8000)]
@@ -458,6 +526,9 @@ impl Chat {
             let names: Vec<&str> = attachments.iter().map(|(n, _)| n.as_str()).collect();
             format!("{prompt}\n[Attached: {}]", names.join(", "))
         }));
+        for block in &blocks {
+            self.push_image(block, true);
+        }
         self.pending_user_echo = (!prompt.is_empty()).then_some(prompt);
         self.waiting = true;
         self.stopped = false;
@@ -803,6 +874,48 @@ impl Chat {
     }
 
     fn handle_update(&mut self, u: &Value) {
+        self.apply_update(u);
+        match u["sessionUpdate"].as_str().unwrap_or_default() {
+            "agent_message_chunk" | "agent_message" => self.push_image(&u["content"], false),
+            "user_message_chunk" | "user_message" => self.push_image(&u["content"], true),
+            "tool_call" | "tool_call_update" => {
+                for item in u["content"].as_array().into_iter().flatten() {
+                    self.push_image(&item["content"], false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows an image block once per turn. Agents repeat a tool's content with every update.
+    fn push_image(&mut self, block: &Value, mine: bool) {
+        let data = match block["type"].as_str() {
+            Some("image") => &block["data"],
+            Some("resource")
+                if block["resource"]["mimeType"]
+                    .as_str()
+                    .is_some_and(|mime| mime.starts_with("image/")) =>
+            {
+                &block["resource"]["blob"]
+            }
+            _ => return,
+        };
+        let Some(data) = data.as_str().filter(|data| !data.is_empty()) else {
+            return;
+        };
+        let shown = self
+            .items
+            .iter()
+            .rev()
+            .take_while(|item| !matches!(item, ChatItem::User(_)))
+            .any(|item| matches!(item, ChatItem::Image(picture) if picture.same(data)));
+        if !shown {
+            let picture = crate::pictures::Picture::data(data.to_owned(), mine);
+            self.items.push(ChatItem::Image(picture.into()));
+        }
+    }
+
+    fn apply_update(&mut self, u: &Value) {
         let kind = u["sessionUpdate"].as_str().unwrap_or_default();
         match kind {
             "agent_message_chunk" | "agent_message" => {
@@ -863,6 +976,7 @@ impl Chat {
                         status: u["status"].as_str().unwrap_or("in_progress").to_string(),
                         input,
                         output: String::new(),
+                        live: String::new(),
                         file: None,
                         expanded: false,
                     };
@@ -872,19 +986,21 @@ impl Chat {
             }
             "tool_call_update" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default();
-                let status = u["status"].as_str().unwrap_or("completed");
+                let status = u["status"].as_str();
                 if let Some(ChatItem::Tool(existing)) = self
                     .items
                     .iter_mut()
                     .rev()
                     .find(|it| matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id))
                 {
-                    existing.status = status.to_string();
+                    if let Some(status) = status {
+                        existing.status = status.to_string();
+                    }
                     existing.update_output(u);
                     if let Some(t) = u["title"].as_str() {
                         existing.title = t.to_string();
                     }
-                } else if status == "failed" {
+                } else if status == Some("failed") {
                     self.items.push(ChatItem::Notice(
                         u["title"].as_str().unwrap_or("Tool failed").to_string(),
                     ));
@@ -964,6 +1080,32 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_output_streams_until_the_command_ends() {
+        let mut chat = Chat::new(Backend::Local, None, String::new());
+        chat.handle_update(&json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"build","kind":"execute"}));
+        for data in ["\u{1b}[32mone\u{1b}[0m\r\n10%\r", "100%\r\n"] {
+            chat.handle_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"t",
+                "_meta":{"terminal_output":{"terminal_id":"t","data":data}}}));
+        }
+        let Some(ChatItem::Tool(tool)) = chat.items.last() else { panic!() };
+        assert!(tool.running());
+        assert_eq!(tool.output, "one\n100%\n");
+        chat.handle_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","rawOutput":{"exit":0}}));
+        let Some(ChatItem::Tool(tool)) = chat.items.last() else { panic!() };
+        assert!(!tool.running());
+        assert_eq!(tool.output, "one\n100%\n");
+    }
+
+    #[test]
+    fn a_tool_image_shows_once() {
+        let mut chat = Chat::new(Backend::Local, None, String::new());
+        let content = json!([{"type":"content","content":{"type":"image","mimeType":"image/png","data":"AAAA"}}]);
+        chat.handle_update(&json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"shot","content":content}));
+        chat.handle_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","content":content}));
+        assert_eq!(chat.items.iter().filter(|i| matches!(i, ChatItem::Image(_))).count(), 1);
+    }
 
     #[test]
     fn file_summary_counts_only_changed_lines_and_survives_completion() {

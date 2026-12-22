@@ -115,10 +115,44 @@ fn tool_summary(tool: &agent::ToolCallState) -> (&'static str, String) {
 
 /// Every tool call is one quiet line: icon, verb, subject. Only running and failed calls add a
 /// status, and edits show their line counts.
+/// `None` clears the composer again.
+fn next_prompt(count: usize, current: Option<usize>, up: bool) -> Option<usize> {
+    match (current, up) {
+        (None, true) => count.checked_sub(1),
+        (Some(i), true) => Some(i.saturating_sub(1)).filter(|i| *i < count),
+        (Some(i), false) => Some(i + 1).filter(|i| *i < count),
+        (None, false) => None,
+    }
+}
+
+/// The last lines of a command that is still running.
+fn live_output(ui: &mut Ui, output: &str) {
+    let lines: Vec<&str> = output.lines().filter(|line| !line.trim().is_empty()).collect();
+    Frame::new()
+        .fill(theme::surface_alt())
+        .stroke(Stroke::new(1., theme::border_subtle()))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 1.;
+            let columns = (ui.available_width() / 7.4).max(20.) as usize;
+            for line in &lines[lines.len().saturating_sub(10)..] {
+                ui.label(
+                    RichText::new(short(line, columns))
+                        .monospace()
+                        .size(12.)
+                        .color(theme::fg2()),
+                );
+            }
+        });
+    ui.add_space(4.);
+}
+
 fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
     use snapicon::Icon;
     let (r, resp) = hover_row(ui, 28.);
-    let running = !matches!(tool.status.as_str(), "completed" | "failed");
+    let running = tool.running();
     let failed = tool.status == "failed";
     let icon = match tool.kind.as_str() {
         "execute" => Icon::Terminal,
@@ -415,7 +449,53 @@ impl App {
             self.notice = "This agent cannot accept images.".into();
             return;
         }
+        self.recalled = None;
         transport.send(self.chat.prompt(text, &files));
+    }
+
+    fn past_prompts(&self) -> Vec<String> {
+        let own = self.chat.items.iter();
+        let others = self.background.iter().filter(|_| !self.chatting).flat_map(|tab| tab.chat.items.iter());
+        let mut prompts: Vec<String> = others
+            .chain(own)
+            .filter_map(|item| match item {
+                ChatItem::User(text) => {
+                    let text = text.split("\n[Attached: ").next().unwrap_or_default().trim();
+                    (!text.is_empty()).then(|| text.to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        prompts.dedup();
+        prompts
+    }
+
+    /// Up and Down in the composer. An edited draft is never replaced.
+    pub(super) fn recall_prompt(&mut self, up: bool) {
+        if self.view == View::Bots || self.editor.picker_open() || Popup::is_any_open(&self.ctx) {
+            return;
+        }
+        let current = self.recalled.take().filter(|(_, text)| *text == self.draft);
+        if current.is_none() && (!up || !self.draft.is_empty()) {
+            return;
+        }
+        if current.is_none() && self.chatting && let Some(next) = self.chat.queue.pop_back() {
+            self.restore_prompt(next.text, next.files);
+            self.focus_prompt = true;
+            return;
+        }
+        let prompts = self.past_prompts();
+        let (index, text) = match next_prompt(prompts.len(), current.map(|(i, _)| i), up) {
+            Some(index) => (index, prompts[index].clone()),
+            None => {
+                self.draft.clear();
+                self.focus_prompt = true;
+                return;
+            }
+        };
+        self.draft = text.clone();
+        self.recalled = Some((index, text));
+        self.focus_prompt = true;
     }
 
     pub fn stop(&mut self) {
@@ -951,9 +1031,10 @@ impl Chat {
                         ChatItem::Tool(tool) => {
                             tool.status.len() + tool.output.len() + usize::from(tool.expanded)
                         }
+                        ChatItem::Image(picture) => picture.revision(),
                     };
                     let size = &mut layout.rows[i];
-                    let expanded_row = matches!(item, ChatItem::Tool(tool) if tool.expanded)
+                    let expanded_row = matches!(item, ChatItem::Tool(tool) if tool.expanded || tool.streaming())
                         || matches!(item, ChatItem::Thought { expanded: true, .. });
                     let top = ui.next_widget_position().y;
                     let height = size.estimated_height(bytes, layout.width);
@@ -1174,6 +1255,9 @@ impl Chat {
                             if resp.clicked() {
                                 tc.expanded = !tc.expanded;
                             }
+                            if !tc.expanded && tc.streaming() {
+                                live_output(ui, &tc.output);
+                            }
                             if tc.expanded && (!tc.input.is_empty() || !tc.output.is_empty()) {
                                 ui.multiply_opacity(motion::appear(
                                     ui.ctx(),
@@ -1203,7 +1287,13 @@ impl Chat {
                                         if !tc.output.is_empty() {
                                             ui.add_space(4.);
                                             ui.label(RichText::new("Output").size(11.5).color(theme::sub()));
-                                            for line in tc.output.lines().take(120) {
+                                            // A stream keeps its end: that is where the result is.
+                                            let skip = if tc.live.is_empty() && tc.kind != "execute" {
+                                                0
+                                            } else {
+                                                tc.output.lines().count().saturating_sub(120)
+                                            };
+                                            for line in tc.output.lines().skip(skip).take(120) {
                                                 ui.label(
                                                     RichText::new(line)
                                                         .monospace()
@@ -1215,6 +1305,10 @@ impl Chat {
                                     });
                             }
                             ui.add_space(if tc.expanded { 8. } else { 1. });
+                        }
+                        ChatItem::Image(picture) => {
+                            pictures::show(ui, picture);
+                            ui.add_space(14.);
                         }
                         ChatItem::Notice(msg) => {
                             let err_col = theme::red();
@@ -2435,6 +2529,7 @@ mod tests {
             title: title.into(),
             kind: kind.into(),
             status: status.into(),
+            live: String::new(),
             input: String::new(),
             output: String::new(),
             expanded: false,
@@ -2492,6 +2587,72 @@ mod tests {
             frame(vec![], 1500.);
         }
         assert_eq!(frame(vec![], 1800.), 0.);
+    }
+
+    #[test]
+    fn arrows_walk_through_earlier_prompts() {
+        assert_eq!(next_prompt(3, None, true), Some(2));
+        assert_eq!(next_prompt(3, Some(0), true), Some(0));
+        assert_eq!(next_prompt(3, Some(1), false), Some(2));
+        assert_eq!(next_prompt(3, Some(2), false), None);
+        assert_eq!(next_prompt(0, None, true), None);
+    }
+
+    #[test]
+    fn live_output_and_images_take_room_in_the_transcript() {
+        let ctx = Context::default();
+        let mut chat = Chat::draft("Build".into());
+        let tool = |live: &str, status: &str| agent::ToolCallState {
+            id: "t".into(),
+            title: "cargo build".into(),
+            kind: "execute".into(),
+            status: status.into(),
+            input: String::new(),
+            output: live.into(),
+            live: live.into(),
+            expanded: false,
+            file: None,
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(200, 100)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let data = crate::voice::b64_encode(&png.into_inner());
+        chat.items.push(ChatItem::Tool(tool("one
+two
+three
+", "in_progress")));
+        chat.items.push(ChatItem::Image(pictures::Picture::data(data, false).into()));
+        let mut time = 0.;
+        let mut frame = |chat: &mut Chat| {
+            time += 0.4;
+            let input = RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                chat.transcript(ui, rect(Pos2::ZERO, 720., 600.), 720., false);
+            });
+            output.textures_delta.clear();
+        };
+        for _ in 0..200 {
+            frame(&mut chat);
+            if matches!(&chat.items[1], ChatItem::Image(p) if p.revision() == 2) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        frame(&mut chat);
+        frame(&mut chat);
+        let running = chat.transcript_layout.rows[0].height;
+        assert!(chat.transcript_layout.rows[1].height >= 100.);
+        chat.items[0] = ChatItem::Tool(tool("one
+two
+three
+", "completed"));
+        frame(&mut chat);
+        frame(&mut chat);
+        assert!(chat.transcript_layout.rows[0].height + 40. < running);
     }
 
     #[test]
