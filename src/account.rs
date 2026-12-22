@@ -572,14 +572,9 @@ impl App {
                 );
             }
             Auth::Failed(e) => {
-                text_fit(
-                    ui,
-                    pos2(card.left() + 32., status_y - 8.),
-                    e,
-                    12.5,
-                    theme::red(),
-                    card.width() - 64.,
-                );
+                let font = FontId::proportional(12.5);
+                let text = p.layout(e.clone(), font, theme::red(), card.width() - 64.);
+                p.galley(pos2(cx - text.size().x / 2., status_y - 8.), text, theme::red());
             }
             _ => {}
         }
