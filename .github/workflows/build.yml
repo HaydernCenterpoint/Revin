@@ -2,8 +2,12 @@ name: Build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -12,17 +16,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Windows
+          - name: Windows x64
             os: windows-latest
-          - name: macOS
+            target: x86_64-pc-windows-msvc
+            file: x64
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            file: arm64
+          - name: macOS Apple Silicon
             os: macos-latest
-          - name: Linux
-            os: ubuntu-latest
+            target: aarch64-apple-darwin
+            file: arm64
+          - name: macOS Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            file: x64
+            # Built on Apple Silicon, so the tests run in the other job.
+            cross: true
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            file: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -33,64 +55,89 @@ jobs:
             libxkbcommon-x11-dev libgl1-mesa-dri xvfb xauth x11-utils
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --locked
+        if: ${{ !matrix.cross }}
+        run: cargo test --locked --target ${{ matrix.target }}
 
       - name: Test aicore
+        if: ${{ !matrix.cross }}
         run: cargo test --locked --manifest-path core/Cargo.toml
+
+      - name: Test the Windows setup
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path installer/Cargo.toml
 
       - name: Launch on Linux
         if: runner.os == 'Linux'
-        run: xvfb-run -a bash scripts/smoke-linux.sh target/release/revin
+        run: xvfb-run -a bash scripts/smoke-linux.sh target/${{ matrix.target }}/release/revin
 
-      - name: Package and verify Windows installer
+      - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path dist, package/target/msvc/release, package/assets/models -Force
-          Copy-Item target/release/revin.exe dist/
-          Copy-Item target/release/revin.exe package/target/msvc/release/
-          Copy-Item install.cmd package/
-          Copy-Item assets/models/LICENSE package/assets/models/
-          Compress-Archive package/* dist/Revin-Windows.zip
-          Expand-Archive dist/Revin-Windows.zip verify
-          Get-ChildItem verify -File -Recurse | ForEach-Object {
-            Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value @('[ZoneTransfer]', 'ZoneId=3')
-          }
-          .\verify\install.cmd
+          cmd /c "scripts\package-windows.cmd target\${{ matrix.target }}\release setup"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $installed = Join-Path $env:LOCALAPPDATA 'Programs/Revin/Revin.exe'
-          if ((Get-FileHash $installed).Hash -ne (Get-FileHash target/release/revin.exe).Hash) {
-            throw 'Installed executable differs from release'
-          }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $suffix = if ('${{ matrix.file }}' -eq 'x64') { '' } else { '-${{ matrix.file }}' }
+          Copy-Item setup\RevinSetup.exe "dist\RevinSetup$suffix.exe"
+          Rename-Item setup\stage Revin
+          Compress-Archive setup\Revin "dist\Revin-Windows-${{ matrix.file }}.zip"
 
-      - name: Build the Windows setup file
+      - name: Install on a clean Windows
         if: runner.os == 'Windows'
-        shell: cmd
+        shell: pwsh
         run: |
-          call scripts/package-windows.cmd target/release setup || exit /b 1
-          copy /y "setup\RevinSetup.exe" "dist"
+          $setup = Get-Item dist\RevinSetup*.exe
+          Start-Process $setup -ArgumentList '--update'
+          $folder = Join-Path $env:LOCALAPPDATA 'Programs\Revin'
+          $app = Join-Path $folder 'Revin.exe'
+          for ($i = 0; $i -lt 60 -and -not (Get-Process Revin -ErrorAction SilentlyContinue | Where-Object Path -EQ $app); $i++) {
+            Start-Sleep 1
+          }
+          Get-ChildItem $folder | Format-Table Name, Length
+          if ((Get-FileHash $app).Hash -ne (Get-FileHash setup\Revin\Revin.exe).Hash) { throw 'The installed program differs' }
+          Start-Sleep 5
+          $running = Get-Process Revin | Where-Object Path -EQ $app
+          if (-not $running) { throw 'Revin did not stay open' }
+          "Revin $((Get-Item $app).VersionInfo.FileVersion) is open"
+          $running | Stop-Process
 
-      - name: Package macOS app
+      - name: Package macOS
         if: runner.os == 'macOS'
         run: |
-          ./scripts/macos-app.sh target/release/revin dist
-          cd dist && ditto -c -k --keepParent "Revin.app" "Revin-macOS.zip"
+          sh scripts/macos-app.sh target/${{ matrix.target }}/release/revin dist Revin-macOS-${{ matrix.file }}
+          lipo -archs dist/Revin.app/Contents/MacOS/revin
+
+      - name: Open on macOS
+        if: runner.os == 'macOS' && !matrix.cross
+        run: |
+          hdiutil attach dist/Revin-macOS-${{ matrix.file }}.dmg -mountpoint /tmp/revin-disk
+          cp -R /tmp/revin-disk/Revin.app /tmp/
+          open /tmp/Revin.app
+          sleep 12
+          pgrep -x revin
+          screencapture -x dist/macos-window.png || true
+          pkill -x revin
+          hdiutil detach /tmp/revin-disk
 
       - name: Package Linux
         if: runner.os == 'Linux'
-        run: |
-          sh scripts/package-linux.sh target/release/revin dist
+        run: sh scripts/package-linux.sh target/${{ matrix.target }}/release/revin dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: revin-${{ runner.os }}
+          name: revin-${{ runner.os }}-${{ matrix.file }}
           path: |
             dist/*.exe
             dist/*.zip
+            dist/*.dmg
+            dist/*.png
             dist/*.tar.gz
             dist/*.deb
+          if-no-files-found: error

@@ -10,7 +10,7 @@ use std::{
 
 const LATEST: &str = "https://api.github.com/repos/HaydernCenterpoint/Revin/releases/latest";
 pub const PAGE: &str = "https://github.com/HaydernCenterpoint/Revin/releases/latest";
-const ASSET: &str = "RevinSetup.exe";
+const ASSET: &str = if cfg!(target_arch = "aarch64") { "RevinSetup-arm64.exe" } else { "RevinSetup.exe" };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {

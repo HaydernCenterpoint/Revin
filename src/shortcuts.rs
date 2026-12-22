@@ -211,9 +211,14 @@ fn assign(overrides: &mut Overrides, id: &str, combo: Combo) -> Option<&'static 
 
 /// Label for a menu item that lists its default as `Ctrl+N`.
 pub fn shown(default: &str, overrides: &Overrides) -> String {
-    let combo = Combo::parse(&default.replace("+,", "+Comma"));
-    ALL.iter()
-        .find(|s| s.defaults.iter().any(|k| Combo::parse(k) == combo))
+    let default_keys = default.replace("+,", "+Comma");
+    // On a Mac most of them are Cmd, but a few really are Ctrl.
+    let find = |keys: &str| {
+        let combo = Combo::parse(keys);
+        ALL.iter().find(|s| s.defaults.iter().any(|k| Combo::parse(k) == combo))
+    };
+    find(&default_keys)
+        .or_else(|| find(&default_keys.replace("Ctrl+", "Mod+")))
         .filter(|s| overrides.contains_key(s.id))
         .map(|s| s.combos(overrides).first().map(|c| c.show()).unwrap_or_default())
         .unwrap_or_else(|| default.replace("Ctrl+", platform::SHORTCUT))

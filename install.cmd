@@ -47,7 +47,8 @@ powershell.exe -NoProfile -NonInteractive -Command ^
     "$link.WorkingDirectory = $env:destination;" ^
     "$link.Description = 'Revin desktop application';" ^
     "$link.Save();" ^
-    "Remove-Item -LiteralPath (Join-Path $menu 'Devin Rust.lnk') -ErrorAction SilentlyContinue"
+    "Remove-Item -LiteralPath (Join-Path $menu 'Devin Rust.lnk') -ErrorAction SilentlyContinue;" ^
+    "exit 0"
 if errorlevel 1 exit /b 1
 echo Installed Revin to "%destination%"
 exit /b 0
