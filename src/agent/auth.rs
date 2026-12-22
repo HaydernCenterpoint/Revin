@@ -70,6 +70,15 @@ pub enum Auth {
 
 /// Optionally runs `devin auth login` (opens the browser), then reads `devin auth status`.
 fn auth_status(login: bool) -> io::Result<AccountInfo> {
+    read_status(login).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => io::Error::other(
+            "Devin is not on this computer yet. Install the Devin desktop app or its command line tool, then try again.",
+        ),
+        _ => error,
+    })
+}
+
+fn read_status(login: bool) -> io::Result<AccountInfo> {
     if login {
         let status = crate::platform::own_console(&mut devin_cmd())
             .args(["auth", "login"])
