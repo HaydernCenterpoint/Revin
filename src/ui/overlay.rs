@@ -478,6 +478,9 @@ impl Popup {
             layer,
         );
         ui.set_clip_rect(screen);
+        // The click that opens a menu must not also pick the row that appears under the pointer.
+        let released = (!self.tooltip && ctx.memory(|m| m.popup_opened))
+            .then(|| ctx.input_mut(|i| std::mem::take(&mut i.pointer.released)));
         let min_inner_w = (self.width - self.frame.margin.sum().x).max(0.);
         let result = self.frame.show(&mut ui, |ui| {
             if !self.tooltip && min_inner_w > 0. {
@@ -485,6 +488,9 @@ impl Popup {
             }
             f(ui)
         });
+        if let Some(released) = released {
+            ctx.input_mut(|i| i.pointer.released = released);
+        }
         let r = result.response.rect;
         ctx.memory_mut(|m| {
             m.areas.retain(|(l, _)| *l != layer);
@@ -732,5 +738,44 @@ impl SubMenu {
             .align(RectAlign::RightStart)
             .gap(0.)
             .show(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_menu_does_not_pick_the_row_under_the_pointer() {
+        let ctx = Context::default();
+        let at = pos2(20., 292.);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let click = [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]];
+        let (mut picked, mut open) = (0, false);
+        for (i, events) in click.into_iter().enumerate() {
+            let input = RawInput {
+                time: Some(i as f64 * 0.1),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400., 300.))),
+                events,
+                ..Default::default()
+            };
+            let mut scene = ctx.run_ui(input, |ui| {
+                let r = Rect::from_min_size(pos2(0., 280.), vec2(80., 20.));
+                let anchor = ui.interact(r, Id::unique("anchor"), Sense::click());
+                open = Popup::menu(&anchor)
+                    .show(|ui| {
+                        let r = Rect::from_min_size(Pos2::ZERO, vec2(400., 300.));
+                        picked += i32::from(ui.interact(r, Id::unique("row"), Sense::click()).clicked());
+                    })
+                    .is_some();
+            });
+            scene.textures_delta.clear();
+        }
+        assert_eq!((picked, open), (0, true));
     }
 }
