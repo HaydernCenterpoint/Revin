@@ -192,4 +192,6 @@ Developed by [HaydernCenterpoint](https://github.com/HaydernCenterpoint) and
 
 Revin is an unofficial desktop client for Devin. The project is not affiliated with Cognition.
 
+The icons of tool calls and their motion come from [lucide-animated](https://lucide-animated.com) (MIT) and [Lucide](https://lucide.dev) (ISC).
+
 Computer Use on Windows is built on [Freefall](https://github.com/walidboulanouar/freefall) (MIT, Copyright (c) 2026 Freefall contributors).

@@ -2451,18 +2451,20 @@ impl App {
                             }
                             let (row, resp) = hover_row(ui, 27.);
                             let color = match tool.status.as_str() {
-                                "completed" => theme::green(),
+                                "completed" => theme::sub(),
                                 "failed" => theme::red(),
-                                _ => theme::amber(),
+                                _ => theme::primary(),
                             };
-                            ui.painter().circle_filled(pos2(row.left() + 35., row.center().y), 3., color);
+                            let glyph = toolicon::Glyph::of(tool);
+                            let at = pos2(row.left() + 34., row.center().y);
+                            toolicon::show(ui, at, 14., glyph, color, &resp, tool.running());
                             let status = tool.status.replace('_', " ");
                             let summary = if !status.is_empty() && !tool.title.to_ascii_lowercase().ends_with(&status.to_ascii_lowercase()) {
                                 format!("{} · {}", tool.title, status)
                             } else {
                                 tool.title.clone()
                             };
-                            text_fit(ui, pos2(row.left() + 45., row.center().y - 7.), &summary, 11.5, theme::sub(), row.width() - 60.);
+                            text_fit(ui, pos2(row.left() + 48., row.center().y - 7.), &summary, 11.5, theme::sub(), row.width() - 60.);
                             if resp.clicked() {
                                 tool.expanded = !tool.expanded;
                             }

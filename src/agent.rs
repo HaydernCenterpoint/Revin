@@ -20,7 +20,10 @@ pub use registry::AcpAgent;
 pub use transport::Transport;
 
 #[cfg(test)]
-pub use {catalog::parse_models_list, conversation::parse_available_commands};
+pub use {
+    catalog::parse_models_list,
+    conversation::{ToolFile, parse_available_commands},
+};
 
 use serde_json::{Value, json};
 use std::process::Command;

@@ -8,6 +8,8 @@ pub struct TranscriptLayout {
     width: f32,
     pixels_per_point: f32,
     rows: Vec<RowSize>,
+    /// Groups of tool calls the user opened or closed, by their first item.
+    groups: std::collections::HashMap<usize, bool>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -109,6 +111,11 @@ fn tool_summary(tool: &agent::ToolCallState) -> (&'static str, String) {
             if done { "Edited" } else { "Editing" },
             file().unwrap_or_else(|| subject(&["Edit ", "Write "])),
         ),
+        "search" if title.starts_with("Search") => (
+            if done { "Searched" } else { "Searching" },
+            subject(&["Search for ", "Searched for ", "Searching for ", "Search ", "Searched "]).replace('`', ""),
+        ),
+        "fetch" if title.starts_with("http") => (if done { "Opened" } else { "Opening" }, title.to_owned()),
         _ => ("", title.to_owned()),
     }
 }
@@ -150,29 +157,17 @@ fn live_output(ui: &mut Ui, output: &str) {
 }
 
 fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
-    use snapicon::Icon;
     let (r, resp) = hover_row(ui, 28.);
     let running = tool.running();
     let failed = tool.status == "failed";
-    let icon = match tool.kind.as_str() {
-        "execute" => Icon::Terminal,
-        "read" => Icon::FileText,
-        "edit" | "delete" | "move" => Icon::Edit,
-        "search" => Icon::Search,
-        "fetch" => Icon::Globe,
-        "think" => Icon::Sparkles,
-        _ => Icon::Wrench,
-    };
     let y = r.center().y;
+    let ink = match (failed, running) {
+        (true, _) => theme::red(),
+        (_, true) => theme::primary(),
+        _ => theme::sub(),
+    };
     let center = pos2(r.left() + 14., y);
-    if running {
-        let time = ui.input(|i| i.time);
-        art::revin_loader_at(ui.painter(), center, 15., theme::primary(), time);
-        ui.ctx().request_repaint();
-    } else {
-        let ink = if failed { theme::red() } else { theme::sub() };
-        art::icon_resp(ui, center, icon, 13.5, ink, &resp);
-    }
+    toolicon::show(ui, center, 15., toolicon::Glyph::of(tool), ink, &resp, running);
     let mut end = r.right() - 10.;
     let has_details = !tool.input.is_empty() || !tool.output.is_empty();
     if has_details {
@@ -196,21 +191,20 @@ fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
     let (verb, subject) = tool_summary(tool);
     let mut x = r.left() + 30.;
     if !verb.is_empty() {
-        let shown = ui.painter().text(
-            pos2(x, y),
-            Align2::LEFT_CENTER,
-            verb,
-            FontId::proportional(13.),
-            theme::sub(),
-        );
-        x = shown.right() + 6.;
+        let font = FontId::proportional(13.);
+        let right = if running {
+            thinking::shimmer(ui, pos2(x, y), verb, font, ui.input(|i| i.time))
+        } else {
+            ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, verb, font, theme::sub()).right()
+        };
+        x = right + 6.;
     }
     let font = if verb.is_empty() { FontId::proportional(13.) } else { code(12.) };
     centered_label(ui, pos2(x, y), &subject, font, theme::fg2(), (end - x).max(10.));
     resp.on_hover_text(tool.file.as_ref().map_or(&tool.title, |file| &file.path))
 }
 
-fn diff_color(line: &str) -> Color32 {
+pub(super) fn diff_color(line: &str) -> Color32 {
     if line.starts_with('+') && !line.starts_with("+++") {
         theme::green()
     } else if line.starts_with('-') && !line.starts_with("---") {
@@ -1000,33 +994,46 @@ impl Chat {
                 let clip = ui.clip_rect().expand(100.);
                 // Spread replay and resize work across frames. Visible rows always render.
                 let mut offscreen_budget = 24;
-                let active_turn_start = self
-                    .items
-                    .iter()
-                    .rposition(|it| matches!(it, ChatItem::User(_)));
-                let live_thought_idx = if self.waiting && self.connected && !self.stopped {
-                    self.items
-                        .iter()
-                        .enumerate()
-                        .skip(active_turn_start.map_or(0, |idx| idx + 1))
-                        .rev()
-                        .find_map(|(idx, it)| match it {
-                            ChatItem::Thought { .. } => Some(idx),
-                            ChatItem::Assistant(_) => None,
-                            _ => None,
-                        })
-                        .filter(|&idx| {
-                            !self.items[idx + 1..]
-                                .iter()
-                                .any(|it| matches!(it, ChatItem::Assistant(_)))
-                        })
-                } else {
-                    None
-                };
+                let working = self.waiting && self.connected && !self.stopped;
+                // A thought is over as soon as anything follows it.
+                let live_thought_idx = self.items.len().checked_sub(1).filter(|last| {
+                    working && matches!(self.items[*last], ChatItem::Thought { .. })
+                });
+                let runs = toolrun::runs(&self.items, working);
+                let mut next_run = 0;
+                let mut run: Option<(toolrun::Run, bool)> = None;
                 let mut reply_starts = true;
-                for (i, item) in self.items.iter_mut().enumerate() {
+                for i in 0..self.items.len() {
+                    if run.is_some_and(|(run, _)| run.end == i) {
+                        ui.add_space(8.);
+                    }
+                    if let Some(new) = runs.get(next_run).filter(|new| new.start == i) {
+                        next_run += 1;
+                        let opened = layout.groups.get(&i).copied();
+                        let mut open = opened.unwrap_or_else(|| new.opens_itself(&self.items));
+                        let top = ui.next_widget_position().y;
+                        if top > clip.bottom() || top + 30. < clip.top() {
+                            ui.add_space(30.);
+                        } else {
+                            let clicked = ui
+                                .push_id(("tool_run", self.tab_id, i), |ui| {
+                                    toolrun::header(ui, new, &self.items[new.start..new.end], open)
+                                })
+                                .inner;
+                            if clicked {
+                                open = !open;
+                                layout.groups.insert(i, open);
+                            }
+                        }
+                        run = Some((*new, open));
+                    }
+                    let grouped = run.filter(|(run, _)| i < run.end);
+                    let item = &mut self.items[i];
                     let first = std::mem::replace(&mut reply_starts, matches!(item, ChatItem::User(_)));
                     if hide_thoughts && matches!(item, ChatItem::Thought { .. }) {
+                        continue;
+                    }
+                    if grouped.is_some_and(|(run, open)| !run.shows(i, open)) {
                         continue;
                     }
                     // Text streams append to the current row. Expanded tools can replace
@@ -1057,7 +1064,11 @@ impl Chat {
                     }
                     let list = &mut *ui;
                     let id = list.scope_id().with(("item", self.tab_id, i));
-                    let ui = &mut list.new_child(UiBuilder::new().id_salt(id));
+                    let mut slot = list.available_rect_before_wrap();
+                    if grouped.is_some() {
+                        slot.min.x += toolrun::INDENT;
+                    }
+                    let ui = &mut list.new_child(UiBuilder::new().id_salt(id).max_rect(slot));
                     let t = if offscreen || size.height > 0. {
                         1.
                     } else {
@@ -1194,44 +1205,26 @@ impl Chat {
                             let steps = thinking::steps(text);
                             let (row_r, resp) = hover_row(ui, 26.);
                             let resp_id = resp.id;
-                            let dir = chevron_dir(ui, &resp, *expanded);
+                            let y = row_r.center().y;
+                            let quiet = 0.35 + 0.65 * motion::hover(ui.ctx(), &resp);
                             art::chevron(
                                 ui.painter(),
-                                pos2(row_r.left() + 10., row_r.center().y),
-                                dir,
-                                theme::sub(),
+                                pos2(row_r.right() - 14., y),
+                                chevron_dir(ui, &resp, *expanded),
+                                theme::sub().gamma_multiply(quiet),
                             );
-                            let mark = pos2(row_r.left() + 26., row_r.center().y);
-                            let text_at = pos2(row_r.left() + 40., row_r.center().y);
+                            let ink = if is_live { theme::accent() } else { theme::sub() };
+                            let mark = pos2(row_r.left() + 14., y);
+                            toolicon::show(ui, mark, 15., toolicon::Glyph::Brain, ink, &resp, is_live);
+                            let text_at = pos2(row_r.left() + 30., y);
+                            let font = FontId::proportional(13.);
                             let label_right = if is_live {
                                 // The turn row below counts the time and tells the jokes.
                                 let time = ui.input(|i| i.time);
-                                art::revin_loader_at(
-                                    ui.painter(),
-                                    mark,
-                                    15.,
-                                    theme::accent(),
-                                    time,
-                                );
-                                ui.ctx().request_repaint();
-                                thinking::shimmer(ui, text_at, "Thinking", semi(12.5), time)
+                                thinking::shimmer(ui, text_at, "Thinking", font, time)
                             } else {
-                                art::icon_resp(
-                                    ui,
-                                    mark,
-                                    snapicon::Icon::Sparkles,
-                                    13.,
-                                    theme::accent(),
-                                    &resp,
-                                );
                                 ui.painter()
-                                    .text(
-                                        text_at,
-                                        Align2::LEFT_CENTER,
-                                        "Thought process",
-                                        semi(12.5),
-                                        theme::fg2(),
-                                    )
+                                    .text(text_at, Align2::LEFT_CENTER, "Thought", font, theme::sub())
                                     .right()
                             };
                             let meta = if steps.len() > 1 {
@@ -1240,7 +1233,7 @@ impl Chat {
                                 String::new()
                             };
                             let mut cursor_x = label_right + 8.;
-                            if !meta.is_empty() && row_r.right() - cursor_x > 70. {
+                            if *expanded && !meta.is_empty() && row_r.right() - cursor_x > 90. {
                                 let meta_r = ui.painter().text(
                                     pos2(cursor_x, row_r.center().y),
                                     Align2::LEFT_CENTER,
@@ -1254,7 +1247,7 @@ impl Chat {
                                 // The newest step while it streams; afterwards, where it ended up.
                                 let preview =
                                     steps.last().map(|s| thinking::summary(*s)).unwrap_or_default();
-                                let avail = row_r.right() - cursor_x - 8.;
+                                let avail = row_r.right() - cursor_x - 28.;
                                 if avail > 40. && !preview.is_empty() {
                                     centered_label(
                                         ui,
@@ -1284,7 +1277,7 @@ impl Chat {
                                 ));
                                 thinking::show(ui, text, is_live);
                             }
-                            ui.add_space(6.);
+                            ui.add_space(if *expanded { 6. } else { 1. });
                         }
                         ChatItem::Tool(tc) => {
                             let resp = tool_header(ui, tc);
@@ -1300,45 +1293,7 @@ impl Chat {
                                     resp.id.with("details"),
                                     motion::OPEN,
                                 ));
-                                Frame::new()
-                                    .fill(theme::surface_alt())
-                                    .stroke(Stroke::new(1., theme::border_subtle()))
-                                    .corner_radius(8)
-                                    .inner_margin(Margin::symmetric(12, 10))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        if !tc.input.is_empty() {
-                                            ui.label(RichText::new("Input").size(11.5).color(theme::sub()));
-                                            ui.add(
-                                                Label::new(
-                                                    RichText::new(&tc.input)
-                                                        .monospace()
-                                                        .size(12.)
-                                                        .color(theme::fg()),
-                                                )
-                                                .wrap()
-                                                .selectable(true),
-                                            );
-                                        }
-                                        if !tc.output.is_empty() {
-                                            ui.add_space(4.);
-                                            ui.label(RichText::new("Output").size(11.5).color(theme::sub()));
-                                            // A stream keeps its end: that is where the result is.
-                                            let skip = if tc.live.is_empty() && tc.kind != "execute" {
-                                                0
-                                            } else {
-                                                tc.output.lines().count().saturating_sub(120)
-                                            };
-                                            for line in tc.output.lines().skip(skip).take(120) {
-                                                ui.label(
-                                                    RichText::new(line)
-                                                        .monospace()
-                                                        .size(12.)
-                                                        .color(diff_color(line)),
-                                                );
-                                            }
-                                        }
-                                    });
+                                toolrun::details(ui, tc);
                             }
                             ui.add_space(if tc.expanded { 8. } else { 1. });
                         }
@@ -1371,6 +1326,15 @@ impl Chat {
                         }
                     }
                     let height = ui.min_size().y;
+                    if grouped.is_some() {
+                        // The rail that ties the calls to their summary.
+                        let x = slot.left() - toolrun::INDENT + 14.;
+                        list.painter().vline(
+                            x,
+                            slot.top()..=slot.top() + height,
+                            Stroke::new(1., theme::border()),
+                        );
+                    }
                     if t >= 1. {
                         size.measure(bytes, height);
                     }
@@ -2713,6 +2677,8 @@ mod tests {
         assert_eq!(tool_summary(&run), ("Running", "cargo test".into()));
         let read = tool("read", "Read src/main.rs", "completed");
         assert_eq!(tool_summary(&read), ("Read", "src/main.rs".into()));
+        let search = tool("search", "Search for `fn step` in src", "completed");
+        assert_eq!(tool_summary(&search), ("Searched", "fn step in src".into()));
         let other = tool("other", "docs: search", "completed");
         assert_eq!(tool_summary(&other), ("", "docs: search".into()));
     }
@@ -2876,3 +2842,7 @@ three
         assert!(chat.transcript_layout.rows[0].height > narrow);
     }
 }
+
+#[cfg(test)]
+#[path = "chat_tests.rs"]
+mod turns;
