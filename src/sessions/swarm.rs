@@ -142,6 +142,10 @@ pub struct Swarm {
     lead: u64,
     lead_ready: bool,
     asked_again: bool,
+    /// How often each tab was asked to go on after a passing failure.
+    nudges: std::collections::HashMap<u64, u8>,
+    /// What the lead was doing when it failed.
+    interrupted: Option<Stage>,
     stage: Stage,
     tasks: Vec<Task>,
     /// Files with changes that are not committed, which the swarm does not see.
@@ -569,6 +573,20 @@ fn turn(chat: Option<&Chat>, connected: bool) -> Option<Result<String, String>> 
     Some(Ok(last_reply(chat)))
 }
 
+const GO_ON: &str = "Your last turn was cut off. Go on where you stopped, and finish as you were asked.";
+
+/// Failures of the model or the network that are usually gone a moment later.
+fn passing(error: &str) -> bool {
+    let error = error.to_lowercase();
+    let lasting = ["quota", "credit", "billing", "sign in", "log in", "unauthorized", "stopped by you"];
+    let short = [
+        "without a response", "timed out", "timeout", "overloaded", "temporarily", "try again",
+        "unavailable", "rate limit", "too many requests", "internal error", "internal server error",
+        "bad gateway", "connection reset", "stream",
+    ];
+    !lasting.iter().any(|word| error.contains(word)) && short.iter().any(|word| error.contains(word))
+}
+
 fn doing(chat: &Chat) -> String {
     if !chat.permissions.is_empty() {
         return "Needs you".into();
@@ -682,6 +700,8 @@ impl App {
             lead: 0,
             lead_ready: false,
             asked_again: false,
+            nudges: Default::default(),
+            interrupted: None,
             stage: Stage::Preparing,
             tasks: Vec::new(),
             dirty: 0,
@@ -811,7 +831,27 @@ impl App {
         Ok(true)
     }
 
+    /// Asks a session to go on after a passing failure, twice at most.
+    fn swarm_nudge(&mut self, swarm: &mut Swarm, tab: u64) -> bool {
+        const LIMIT: u8 = 2;
+        let (chat, connected) = self.swarm_tab(tab).unzip();
+        let failed = connected == Some(true) && matches!(turn(chat, true), Some(Err(error)) if passing(&error));
+        let count = swarm.nudges.entry(tab).or_default();
+        if !failed || *count >= LIMIT {
+            return false;
+        }
+        *count += 1;
+        self.swarm_send(tab, GO_ON.into());
+        true
+    }
+
     fn swarm_step(&mut self, swarm: &mut Swarm) {
+        if swarm.stage == Stage::Reviewing || swarm.stage == Stage::Planning && swarm.lead_ready {
+            if self.swarm_nudge(swarm, swarm.lead) {
+                return;
+            }
+            swarm.interrupted = Some(swarm.stage.clone());
+        }
         match swarm.stage {
             Stage::Planning if !swarm.lead_ready => {
                 let goal = swarm.goal.clone();
@@ -864,6 +904,9 @@ impl App {
     fn swarm_run(&mut self, swarm: &mut Swarm) {
         for i in 0..swarm.tasks.len() {
             let tab = swarm.tasks[i].tab;
+            if matches!(swarm.tasks[i].state, State::Working) && self.swarm_nudge(swarm, tab) {
+                continue;
+            }
             match swarm.tasks[i].state {
                 State::Starting => {
                     let engine = swarm.tasks[i].engine;
@@ -953,6 +996,7 @@ impl App {
             }
         }
         swarm.stage = Stage::Failed("Stopped by you".into());
+        swarm.interrupted = None;
         for (chat, transport) in std::iter::once((&mut self.chat, &self.transport))
             .chain(self.background.iter_mut().map(|tab| (&mut tab.chat, &tab.transport)))
         {
@@ -1065,6 +1109,7 @@ impl App {
         let bar = Rect::from_min_max(pos2(r.left() + 12., r.bottom() - 38.), r.max - vec2(12., 8.));
         let mut bar = child(ui, bar, "swarm_actions");
         let (mut start, mut stop, mut discard, mut apply_it) = (false, false, false, false);
+        let mut again = false;
         let mut lead = false;
         bar.horizontal(|ui| {
             let main = |ui: &mut Ui, label: &str, on: bool| {
@@ -1074,6 +1119,12 @@ impl App {
             match swarm.stage {
                 Stage::Ready => start = main(ui, "Start the swarm", on > 0),
                 Stage::Finished if !swarm.result.is_empty() => apply_it = main(ui, "Apply to my project", true),
+                Stage::Failed(_) if swarm.interrupted.is_some() => {
+                    let ready = self
+                        .swarm_tab(swarm.lead)
+                        .is_some_and(|(chat, connected)| connected && chat.connected && !chat.waiting);
+                    again = main(ui, "Try again", ready);
+                }
                 _ => {}
             }
             if swarm.over() || editing {
@@ -1088,6 +1139,11 @@ impl App {
         });
         if start {
             swarm.stage = Stage::Running;
+        }
+        if again && let Some(stage) = swarm.interrupted.take() {
+            swarm.nudges.clear();
+            swarm.stage = stage;
+            self.swarm_send(swarm.lead, GO_ON.into());
         }
         if apply_it {
             swarm.stage = Stage::Saving;
@@ -1271,6 +1327,20 @@ mod tests {
         assert_eq!(escalation("Done. No need to ESCALATE."), None);
         let tasks = parse_plan(r#"{"tasks":[{"id":1,"title":"T","prompt":"Do it","size":"short"}]}"#).unwrap();
         assert!(task_prompt("goal", &tasks, 0).contains("ESCALATE"));
+    }
+
+    #[test]
+    fn only_passing_failures_are_tried_again() {
+        for error in [
+            "The model ended its turn without a response. Send a message to continue.",
+            "The request timed out",
+            "Model is overloaded, try again later",
+        ] {
+            assert!(passing(error), "{error}");
+        }
+        for error in ["Stopped by you", "Weekly quota reached, try again on Monday", "The agent disconnected"] {
+            assert!(!passing(error), "{error}");
+        }
     }
 
     #[test]
