@@ -2492,6 +2492,9 @@ impl App {
             }
         }
         self.chat_composer(ui, composer, running_cloud);
+        if theme::winter() {
+            winter::settle(ui, composer, 14.);
+        }
         if open_ground {
             let mood = if !self.chat.permissions.is_empty() {
                 mascot::Mood::Ask

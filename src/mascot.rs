@@ -54,10 +54,31 @@ pub enum Outfit {
     Astronaut,
     Royal,
     Party,
+    Muffs,
+    Parka,
+    Skier,
+    Elf,
+    Reindeer,
+    Snowman,
+    Penguin,
+    Trapper,
 }
 
 impl Outfit {
-    pub const ALL: [Self; 15] = [
+    pub const WINTER: [Self; 10] = [
+        Self::Beanie,
+        Self::Santa,
+        Self::Muffs,
+        Self::Parka,
+        Self::Skier,
+        Self::Elf,
+        Self::Reindeer,
+        Self::Snowman,
+        Self::Penguin,
+        Self::Trapper,
+    ];
+
+    pub const ALL: [Self; 23] = [
         Self::Classic,
         Self::Beanie,
         Self::Coder,
@@ -73,12 +94,20 @@ impl Outfit {
         Self::Astronaut,
         Self::Royal,
         Self::Party,
+        Self::Muffs,
+        Self::Parka,
+        Self::Skier,
+        Self::Elf,
+        Self::Reindeer,
+        Self::Snowman,
+        Self::Penguin,
+        Self::Trapper,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Classic => "Classic",
-            Self::Beanie => "Winter",
+            Self::Beanie => "Beanie",
             Self::Coder => "Coder",
             Self::Bucket => "Summer",
             Self::Santa => "Santa",
@@ -92,6 +121,14 @@ impl Outfit {
             Self::Astronaut => "Astronaut",
             Self::Royal => "Royal",
             Self::Party => "Party",
+            Self::Muffs => "Earmuffs",
+            Self::Parka => "Parka",
+            Self::Skier => "Skier",
+            Self::Elf => "Elf",
+            Self::Reindeer => "Reindeer",
+            Self::Snowman => "Snowman",
+            Self::Penguin => "Penguin",
+            Self::Trapper => "Trapper",
         }
     }
 
@@ -112,6 +149,14 @@ impl Outfit {
             Self::Builder => (ORANGE, [204, 104, 24]),
             Self::Astronaut => ([240, 244, 250], STEEL_LIGHT),
             Self::Royal => ([150, 34, 58], [112, 20, 42]),
+            Self::Muffs => ([240, 150, 182], [206, 108, 148]),
+            Self::Parka => ([226, 178, 62], [180, 134, 38]),
+            Self::Skier => ([44, 182, 190], [26, 132, 148]),
+            Self::Elf => (GREEN, GREEN_DARK),
+            Self::Reindeer => ([136, 90, 58], [104, 66, 42]),
+            Self::Snowman => (WHITE, [206, 220, 238]),
+            Self::Penguin => ([48, 58, 86], [30, 38, 62]),
+            Self::Trapper => ([168, 58, 50], [124, 38, 36]),
         })
     }
 
@@ -146,6 +191,10 @@ enum Act {
     Fall,
     Land,
     Dizzy,
+    /// Throws a snowball.
+    Throw,
+    /// Was hit by one.
+    Snowed,
 }
 
 /// What the agents are doing, as far as the crew cares.
@@ -379,6 +428,26 @@ fn pose(act: Act, frame: u64, facing: f32, look: (f32, f32), sway: f32) -> Pose 
             pose.eyes = Eyes::Shut;
             pose.mouth = 3;
         }
+        Act::Throw => {
+            // Winds up behind the head, then lets go on frame 6.
+            let hand = match frame {
+                0..=5 => (-facing * 15., 33. - (frame as f32).min(3.)),
+                6 | 7 => (facing * 19., 36.),
+                _ => (facing * 16., 47.),
+            };
+            let near = usize::from(facing > 0.);
+            pose.turn = facing;
+            pose.arms[near] = hand;
+            pose.head = (if frame < 6 { -facing } else { facing * 2. }, 0.);
+            pose.eyes = Eyes::Joy;
+            pose.mouth = 1;
+        }
+        Act::Snowed => {
+            pose.head = (step(1, &[-2., 2., -1., 1., 0., 0., 0., 0.]), 1.);
+            pose.arms = [(-15., 47.), (15., 47.)];
+            pose.eyes = if frame < 12 { Eyes::Shut } else { Eyes::Open };
+            pose.mouth = if frame < 12 { 3 } else { 1 };
+        }
         Act::Dizzy => {
             let wobble = step(2, &[-2., -1., 0., 1., 2., 1., 0., -1.]);
             pose.head = (wobble, breath);
@@ -478,8 +547,11 @@ fn draw_swaying(
         let shoulder = (bx + side * 8., 44.5 + b);
         let hand = (bx + pose.arms[i].0, pose.arms[i].1 + b);
         let glove = match outfit {
-            Outfit::Santa => WHITE,
+            Outfit::Santa | Outfit::Muffs => WHITE,
             Outfit::Astronaut => STEEL,
+            Outfit::Beanie | Outfit::Snowman | Outfit::Elf => RED,
+            Outfit::Parka | Outfit::Trapper => [92, 66, 48],
+            Outfit::Skier | Outfit::Penguin => ORANGE,
             _ => FUR_DARK,
         };
         c.part(
@@ -620,6 +692,10 @@ fn draw_swaying(
             |x, y| if (x + y) as i32 % 4 == 0 { dark } else { light },
         );
     }
+    if act == Act::Throw && frame < 6 {
+        let hand = pose.arms[usize::from(facing > 0.)];
+        c.part(|x, y| ellipse(x, y, bx + hand.0, hand.1 + b - 2., 2.6, 2.6), |_, _| WHITE);
+    }
     extras(&mut c, act, frame);
     c
 }
@@ -647,6 +723,16 @@ fn eye(c: &mut Canvas, pose: &Pose, side: f32, gx: f32, gy: f32) {
             c.rows(gx - 1.5, gy - 2., rows, dark);
         }
     }
+}
+
+fn scarf(c: &mut Canvas, x: f32, y: f32, light: Ink, dark: Ink) {
+    let knit = |m: char| match m {
+        '#' => Some(light),
+        '=' => Some(dark),
+        _ => None,
+    };
+    c.rows(x - 8., y - 8., &["###=###=###=###=", "###=###=###=###=", ".==============."], knit);
+    c.rows(x + 3., y - 5., &["####", "####", "====", "####", "####", "#.#."], knit);
 }
 
 /// What is worn on the chest.
@@ -713,6 +799,43 @@ fn clothes(c: &mut Canvas, outfit: Outfit, x: f32, y: f32) {
             c.rows(x - 1., y - 7., &["###"; 12], on(WHITE));
             for dy in [-6., -2., 2.] {
                 c.put(x, y + dy, BLACK);
+            }
+        }
+        Outfit::Muffs => scarf(c, x, y, BLUE_LIGHT, BLUE),
+        Outfit::Snowman => {
+            for dy in [-2., 2.] {
+                c.rows(x - 1., y + dy, &["##"; 2], on(BLACK));
+            }
+            scarf(c, x, y, RED, RED_DARK);
+        }
+        Outfit::Parka => {
+            c.rows(x - 1., y - 7., &["##"; 13], on([140, 100, 26]));
+            for dx in [-7., 4.] {
+                c.rows(x + dx, y + 1., &["####", "#..#"], on([140, 100, 26]));
+            }
+        }
+        Outfit::Skier => {
+            c.rows(x - 9., y - 3., &["###################"; 2], on(WHITE));
+            c.rows(x - 9., y - 1., &["###################"], on(ORANGE));
+        }
+        Outfit::Elf => {
+            c.rows(x - 8., y - 8., &["################", "##.###.###.###.#", "#...#...#...#..."], on(RED));
+            c.rows(x - 9., y + 2., &["###################"; 2], on(BLACK));
+            c.rows(x - 1., y + 2., &["###"; 2], on(GOLD));
+        }
+        Outfit::Reindeer => {
+            c.rows(x - 7., y - 7., &["###############"; 2], on(RED));
+            c.rows(x - 1., y - 6., &[".#.", "###", "###", "#.#"], on(GOLD));
+        }
+        Outfit::Penguin => {
+            c.part(|px, py| ellipse(px, py, x, y + 1.5, 6.6, 8.), |px, _| if px > x + 3. { SHADE } else { WHITE });
+        }
+        Outfit::Trapper => {
+            for dy in [-6., -2., 2.] {
+                c.rows(x - 8., y + dy, &["#.#.#.#.#.#.#.#."], on([48, 26, 26]));
+            }
+            for dx in [-6., -1., 4.] {
+                c.rows(x + dx, y - 6., &["#", ".", "#", ".", "#", ".", "#", ".", "#"], on([48, 26, 26]));
             }
         }
         Outfit::Party => {
@@ -888,6 +1011,139 @@ fn hat(c: &mut Canvas, outfit: Outfit, x: f32, y: f32, face: f32, frame: u64) {
                 c.rows(x + dx - 1., top, &["##", "##"], on(ink));
             }
         }
+        Outfit::Muffs => {
+            c.part(
+                |px, py| {
+                    let r = ((px - x) / 17.).powi(2) + ((py - y) / 14.5).powi(2);
+                    (0.9..1.08).contains(&r) && py < y - 3.
+                },
+                |_, _| WHITE,
+            );
+            for side in [-1., 1.] {
+                let ex = x + side * 16.;
+                c.part(|px, py| ellipse(px, py, ex, y - 1., 4.4, 5.4), |px, py| {
+                    if (px as i32 * 3 + py as i32 * 5) % 7 == 0 { WHITE } else { [240, 150, 182] }
+                });
+            }
+        }
+        Outfit::Parka => {
+            // The hood is a ring of fluff around the face.
+            for py in 0..H {
+                for px in 0..W {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let wool = ((px * 7 + py * 11) % 5) as f32 * 0.02;
+                    let r = ((cx - x) / 16.4).powi(2) + ((cy - y) / 12.4).powi(2) + wool;
+                    let ink = if (0.82..1.2).contains(&r) {
+                        if (px + py) % 4 == 0 { SHADE } else { WHITE }
+                    } else if (1.2..1.62).contains(&r) {
+                        if cx > x + 7. { [180, 134, 38] } else { [226, 178, 62] }
+                    } else if (1.62..1.76).contains(&r) {
+                        LINE
+                    } else {
+                        continue;
+                    };
+                    c.0[py * W + px] = Some(ink);
+                }
+            }
+        }
+        Outfit::Skier => {
+            c.part(
+                |px, py| ellipse(px, py, x, top + 4., 14., 10.5) && py < top + 3.,
+                |px, _| if (px - x).abs() < 3. { ORANGE } else if px > x + 7. { [26, 132, 148] } else { [44, 182, 190] },
+            );
+            c.part(
+                |px, py| (px - face).abs() < 10. && (top - 1.5..top + 4.).contains(&py),
+                |px, py| if px + py * 1.5 < face + top * 1.5 { [255, 214, 130] } else { [236, 110, 90] },
+            );
+            c.rows(face - 7., top, &[".##", "##."], on(WHITE));
+        }
+        Outfit::Elf => {
+            for side in [-1., 1.] {
+                c.part(
+                    |px, py| {
+                        let out = (px - x) * side - 13.;
+                        (0. ..8.).contains(&out) && (py - y + 4. + out * 0.55).abs() < 3.4 - out * 0.42
+                    },
+                    |_, _| FUR_LIGHT,
+                );
+            }
+            let sway = [0., 1., 0., -1.][(frame / 5) as usize % 4];
+            c.part(
+                |px, py| {
+                    let up = (top + 2. - py) / 13.;
+                    let bend = up.max(0.).powi(2) * -(10. + sway);
+                    (0. ..1.).contains(&up) && (px - x - bend).abs() < 11.5 * (1. - up * 0.82)
+                },
+                shade(GREEN, GREEN_DARK),
+            );
+            c.part(|px, py| ellipse(px, py, x - 11. - sway, top - 9.5, 2.2, 2.2), |_, _| GOLD);
+            c.part(
+                |px, py| (px - x).abs() < 13.5 && (top + 1. ..top + 4.).contains(&py),
+                |px, _| if (px as i32) % 4 < 2 { RED } else { WHITE },
+            );
+        }
+        Outfit::Reindeer => {
+            for side in [-1., 1.] {
+                let at = |dx: f32, dy: f32| (x + side * dx, top + dy);
+                let horn = |px: f32, py: f32| {
+                    limb(px, py, at(6., 2.), at(9., -9.), 1.2)
+                        || limb(px, py, at(7.5, -3.), at(13., -6.), 1.)
+                        || limb(px, py, at(8.5, -7.), at(4.5, -10.), 1.)
+                };
+                c.part(horn, |_, _| TAN_DARK);
+            }
+            let shine = if (frame / 5) % 2 == 0 { [255, 120, 110] } else { [255, 206, 190] };
+            c.part(|px, py| ellipse(px, py, face, y + 4., 3.6, 2.8), |_, _| RED);
+            c.rows(face - 2., y + 2.5, &["##"], on(shine));
+        }
+        Outfit::Snowman => {
+            c.part(
+                |px, py| (px - x).abs() < 9. && (top - 10. ..top + 2.).contains(&py),
+                |px, py| if py > top - 1.5 { RED } else if px > x + 5. { [30, 30, 42] } else { [52, 52, 68] },
+            );
+            c.part(|px, py| (px - x).abs() < 14. && (top + 1.5..top + 4.).contains(&py), |_, _| [52, 52, 68]);
+            c.rows(x + 3., top - 3., &["#.#", ".#.", "###"], on(GREEN));
+            // The carrot points where it goes.
+            let way = if face < x { -1. } else { 1. };
+            c.part(
+                |px, py| {
+                    let out = (px - face) * way + 1.;
+                    (0. ..10.).contains(&out) && (py - y - 3.6).abs() < 2.4 - out * 0.22
+                },
+                |px, _| if (px as i32) % 3 == 0 { [214, 104, 24] } else { ORANGE },
+            );
+        }
+        Outfit::Penguin => {
+            for py in 0..H {
+                for px in 0..W {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let head = ellipse(cx, cy, x, y, 17.4, 13.4);
+                    let ear = [-1., 1.].iter().any(|s| ellipse(cx, cy, x + s * 14.5, y - 6.5, 4.8, 4.8));
+                    let open = ellipse(cx, cy, face, y + 2., 14.6, 9.4);
+                    if head && !open {
+                        c.0[py * W + px] = Some(if cx > x + 9. { [30, 38, 62] } else { [48, 58, 86] });
+                    } else if ear && !open {
+                        c.0[py * W + px] = None;
+                    }
+                }
+            }
+            c.part(|px, py| (px - face).abs() < 4.5 - (py - top - 2.) * 0.9 && (top + 1. ..top + 6.).contains(&py), |_, py| {
+                if py < top + 3. { GOLD } else { ORANGE }
+            });
+            for dx in [-8., 6.] {
+                c.rows(face + dx, top + 1., &["##", "##"], on(WHITE));
+                c.put(face + dx + 0.5, top + 2., BLACK);
+            }
+        }
+        Outfit::Trapper => {
+            let fur = |px: f32, py: f32| if (px as i32 * 5 + py as i32 * 3) % 6 == 0 { SHADE } else { [236, 220, 196] };
+            for side in [-1., 1.] {
+                c.part(|px, py| limb(px, py, (x + side * 15., y - 7.), (x + side * 15.5, y + 6.), 3.4), fur);
+            }
+            c.part(|px, py| ellipse(px, py, x, top + 3., 13., 9.) && py < top + 2., shade([136, 92, 62], [104, 68, 46]));
+            c.part(|px, py| (px - x).abs() < 15. && (top - 3. ..top + 4.).contains(&py), fur);
+            c.rows(x - 2., top - 1., &[".##.", "####", ".##."], on(RED));
+        }
         Outfit::Party => {
             c.part(
                 |px, py| {
@@ -977,6 +1233,17 @@ fn extras(c: &mut Canvas, act: Act, frame: u64) {
                 c.rows(x - 1., y - 1., &[".#.", "###", ".#."], on([GOLD, WHITE, ORANGE][i]));
             }
         }
+        Act::Snowed => {
+            // Snow on the head slides off and falls.
+            for i in 0..14 {
+                let side = i as f32 - 6.5;
+                let drop = (frame as f32 - 3. - (i % 4) as f32).max(0.) * 2.4;
+                if drop < 44. {
+                    let y = 19. + side.abs() * 0.5 + drop;
+                    c.rows(MIDDLE + side * 2., y, &["##", "##"], on(if i % 3 == 0 { [206, 224, 246] } else { WHITE }));
+                }
+            }
+        }
         Act::Land if frame < 5 => {
             for side in [-1., 1.] {
                 let x = MIDDLE + side * (13. + frame as f32 * 2.5);
@@ -1022,6 +1289,18 @@ pub struct Crew {
     pub on: bool,
     pub count: f32,
     pub outfits: Vec<Outfit>,
+    /// Winter clothes and snowballs from December to February and in the winter themes.
+    pub season: bool,
+}
+
+impl Crew {
+    fn winter(&self) -> bool {
+        self.season && (theme::winter() || winter::season())
+    }
+
+    fn wearing(&self) -> &[Outfit] {
+        if self.winter() { &Outfit::WINTER } else { &self.outfits }
+    }
 }
 
 impl Default for Crew {
@@ -1030,6 +1309,7 @@ impl Default for Crew {
             on: true,
             count: 3.,
             outfits: Outfit::ALL.to_vec(),
+            season: true,
         }
     }
 }
@@ -1103,6 +1383,73 @@ impl Actor {
     fn play(&mut self, act: Act, tick: u64, ticks: u64) {
         (self.act, self.since, self.until) = (act, tick, tick + ticks);
     }
+}
+
+/// A snowball in the air, in art pixels along and above the ground.
+#[derive(Clone, Copy, Debug)]
+struct Ball {
+    at: Vec2,
+    speed: Vec2,
+    from: usize,
+    /// Ticks since it burst.
+    burst: Option<u64>,
+}
+
+/// Now and then someone who stands or walks throws a snowball at another.
+fn snow_fight(crew: &mut [Actor], mood: Mood, tick: u64, seed: &mut u64) {
+    if crew.len() < 2 || mood != Mood::Calm || dice(seed) % 70 > 0 {
+        return;
+    }
+    let i = dice(seed) as usize % crew.len();
+    let j = (i + 1 + dice(seed) as usize % (crew.len() - 1)) % crew.len();
+    let away = crew[j].x - crew[i].x;
+    let me = &mut crew[i];
+    let ready = matches!(me.act, Act::Stand | Act::Walk | Act::Wave) && me.lift.is_none();
+    if ready && (30. ..240.).contains(&away.abs()) {
+        me.facing = away.signum();
+        me.play(Act::Throw, tick, 14);
+    }
+}
+
+/// Lets go of thrown snowballs, moves them and finds out whom they hit.
+fn snowballs(crew: &mut [Actor], balls: &mut Vec<Ball>, tick: u64) {
+    for (i, me) in crew.iter().enumerate() {
+        if me.act == Act::Throw && tick == me.since + 6 && me.lift.is_none() {
+            let ahead = |x: f32| (x - me.x) * me.facing;
+            let near = crew.iter().map(|other| ahead(other.x)).filter(|d| *d > 16.);
+            let far = near.fold(260_f32, f32::min);
+            // Just enough speed to come down on the nearest one.
+            let time = 12_f32;
+            balls.push(Ball {
+                at: vec2(me.x + me.facing * 19., 27.),
+                speed: vec2(me.facing * (far - 19.) / time, 0.55 * time / 2.),
+                from: i,
+                burst: None,
+            });
+        }
+    }
+    for ball in balls.iter_mut() {
+        if let Some(age) = &mut ball.burst {
+            *age += 1;
+            continue;
+        }
+        ball.at += ball.speed;
+        ball.speed.y -= 0.55;
+        let hit = crew.iter_mut().enumerate().find(|(i, other)| {
+            *i != ball.from
+                && other.lift.is_none()
+                && (other.x - ball.at.x).abs() < ball.speed.x.abs().max(9.) * 0.6
+                && (0. ..46.).contains(&(ball.at.y - other.air(tick)))
+        });
+        if let Some((_, other)) = hit {
+            other.play(Act::Snowed, tick, 26);
+            ball.burst = Some(0);
+        } else if ball.at.y <= 0. {
+            ball.at.y = 0.;
+            ball.burst = Some(0);
+        }
+    }
+    balls.retain(|ball| ball.burst.is_none_or(|age| age < 5));
 }
 
 /// A small generator, so the crew does not need a crate for its whims.
@@ -1186,6 +1533,8 @@ struct Stage {
     wanted: Crew,
     tick: u64,
     seed: u64,
+    balls: Vec<Ball>,
+    snowy: bool,
     mood: Mood,
     active: f64,
     pointer: Option<Pos2>,
@@ -1246,7 +1595,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     let unit = unit(&ctx);
     let scale = ctx.pixels_per_point();
     let width = (right - left) / unit;
-    let count = (wanted.count.round() as usize).min(wanted.outfits.len()).min((width / 60.) as usize);
+    let count = (wanted.count.round() as usize).min(wanted.wearing().len()).min((width / 60.) as usize);
     if !wanted.on || count == 0 {
         return;
     }
@@ -1258,12 +1607,14 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     let still = appearance::motion_scale() <= 0.;
     let clock = (now * FPS) as u64;
     let mut stage = ctx.data(|d| d.get_temp::<Option<Stage>>(key)).flatten();
-    if stage.as_ref().is_none_or(|stage| stage.wanted != *wanted || stage.crew.len() != count) {
+    if stage.as_ref().is_none_or(|stage| stage.wanted != *wanted
+            || stage.crew.len() != count
+            || stage.snowy != wanted.winter()) {
         let mut seed = chrono::Utc::now().timestamp_millis() as u64 | 1;
         let start = dice(&mut seed) as usize;
         let crew: Vec<Actor> = (0..count)
             .map(|i| Actor {
-                outfit: wanted.outfits[(start + i) % wanted.outfits.len()],
+                outfit: wanted.wearing()[(start + i * 3) % wanted.wearing().len()],
                 x: width * (i as f32 + 0.5) / count as f32,
                 facing: if dice(&mut seed) % 2 == 0 { 1. } else { -1. },
                 act: Act::Wave,
@@ -1282,6 +1633,8 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
             wanted: wanted.clone(),
             tick: clock,
             seed,
+            balls: Vec::new(),
+            snowy: wanted.winter(),
             mood,
             active: now,
             pointer,
@@ -1335,6 +1688,10 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     while stage.tick < clock {
         stage.tick += 1;
         advance(&mut stage.crew, mood, stage.tick, width, &mut stage.seed);
+        if stage.snowy {
+            snow_fight(&mut stage.crew, mood, stage.tick, &mut stage.seed);
+        }
+        snowballs(&mut stage.crew, &mut stage.balls, stage.tick);
     }
 
     let snap = |v: f32| (v * scale).round() / scale;
@@ -1434,6 +1791,23 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
                 .on_hover_text(format!("{}. Drag to pick up", actor.outfit.name()));
         }
     }
+    for ball in &stage.balls {
+        let center = pos2(left + ball.at.x * unit, y - (ball.at.y + 2.) * unit);
+        let dots: &[(f32, f32)] = match ball.burst {
+            None => &[(0., 0.), (-1., 0.), (1., 0.), (0., -1.), (0., 1.), (-1., -1.), (1., 1.), (1., -1.), (-1., 1.)],
+            Some(_) => &[(-3., -1.), (3., -2.), (0., -4.), (-2., -3.), (2., 0.), (4., 1.), (-4., 1.)],
+        };
+        let spread = 1. + ball.burst.unwrap_or(0) as f32 * 0.7;
+        for back in [true, false] {
+            for (dx, dy) in dots {
+                let at = center + vec2(*dx, *dy) * spread * unit;
+                let side = if back { 3. } else { 1. };
+                let r = Rect::from_center_size(pos2(snap(at.x), snap(at.y)), Vec2::splat(side * unit));
+                let ink = if back { Color32::from_rgb(120, 150, 192) } else { Color32::WHITE };
+                ui.painter().rect_filled(r, 0, ink);
+            }
+        }
+    }
     if lifted {
         ctx.request_repaint();
     }
@@ -1509,7 +1883,7 @@ pub fn wardrobe(ui: &mut Ui, crew: &mut Crew) {
 mod tests {
     use super::*;
 
-    const ACTS: [Act; 16] = [
+    const ACTS: [Act; 18] = [
         Act::Stand,
         Act::Walk,
         Act::Run,
@@ -1526,6 +1900,8 @@ mod tests {
         Act::Fall,
         Act::Land,
         Act::Dizzy,
+        Act::Throw,
+        Act::Snowed,
     ];
 
     #[test]
@@ -1583,6 +1959,29 @@ mod tests {
         assert!(acts.len() >= 5, "{acts:?}");
         advance(&mut crew, Mood::Busy, 9000, 400., &mut seed);
         assert_eq!(crew[0].act, Act::Type);
+    }
+
+    #[test]
+    fn a_snowball_hits_the_one_it_was_thrown_at() {
+        for (from, to) in [(60., 100.), (300., 120.), (60., 290.)] {
+            let actor = |x: f32, act| Actor {
+                outfit: Outfit::Elf,
+                x,
+                facing: if to > from { 1. } else { -1. },
+                act,
+                since: 0,
+                until: 1000,
+                lift: None,
+            };
+            let mut crew = [actor(from, Act::Throw), actor(to, Act::Stand)];
+            let mut balls = Vec::new();
+            for tick in 1..40 {
+                snowballs(&mut crew, &mut balls, tick);
+            }
+            assert_eq!(crew[1].act, Act::Snowed, "{from} to {to}");
+            assert!(balls.is_empty());
+            assert_eq!(crew[0].act, Act::Throw);
+        }
     }
 
     #[test]
@@ -1646,7 +2045,7 @@ mod tests {
         }
         let mut sheet = image::RgbaImage::new((SPAN * 8) as u32, (SPAN * 2) as u32);
         for i in 0..16 {
-            let outfit = Outfit::ALL[(i * 4 + 4) % 15];
+            let outfit = Outfit::ALL[(i * 4 + 4) % 23];
             let act = if i % 8 > 4 { Act::Swung } else { Act::Held };
             let angle = [-0.35, -0.1, 0.4, -0.8, 0.2, 1.1, -1.4, 0.7][i % 8];
             let facing = if i < 8 { 1. } else { -1. };

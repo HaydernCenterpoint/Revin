@@ -1323,6 +1323,8 @@ impl App {
             ("Cloud bots and outcomes", Action::Hosted("/bots")),
             ("Theme: Desktop Light", Action::Theme(theme::ThemeId::DesktopLight)),
             ("Theme: Desktop Dark", Action::Theme(theme::ThemeId::DesktopDark)),
+            ("Theme: Winter Night", Action::Theme(theme::ThemeId::WinterNight)),
+            ("Theme: Snow Day", Action::Theme(theme::ThemeId::SnowDay)),
             ("Theme: Transparent", Action::Theme(theme::ThemeId::Transparent)),
             ("Theme: Liquid Glass", Action::Theme(theme::ThemeId::LiquidGlass)),
             ("Theme: Flexoki Light (GPUI Kit)", Action::Theme(theme::ThemeId::FlexokiLight)),

@@ -65,6 +65,7 @@ mod thinking;
 mod update;
 mod tools_view;
 mod voice;
+mod winter;
 mod workspaces;
 mod ws;
 

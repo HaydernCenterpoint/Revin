@@ -269,6 +269,9 @@ impl App {
                 self.home_header(ui, composer);
                 self.composer_tray(ui, composer);
                 self.composer(ui, composer);
+                if theme::winter() {
+                    winter::settle(ui, composer, 14.);
+                }
                 // Between the title and the Cloud and Local switch.
                 let crew = &self.prefs.desktop.look.mascots;
                 let mood = if self.background.iter().any(|tab| tab.chat.waiting) {

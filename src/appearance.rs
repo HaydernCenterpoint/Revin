@@ -488,6 +488,12 @@ impl App {
             app_settings::switch(ui, "Otters on the composer", "They run, jump and react to your agents", &mut crew.on);
             if crew.on {
                 slider(ui, "How many", "Narrow windows show fewer", &mut crew.count, (1., 6.), 1.);
+                app_settings::switch(
+                    ui,
+                    "Dress for winter",
+                    "Warm clothes and snowball fights from December to February and in the winter themes",
+                    &mut crew.season,
+                );
                 ui.add_space(6.);
                 mascot::wardrobe(ui, crew);
             }

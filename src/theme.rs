@@ -25,12 +25,16 @@ pub enum ThemeId {
     DevinDark,
     Transparent,
     LiquidGlass,
+    WinterNight,
+    SnowDay,
 }
 
 impl ThemeId {
-    pub const ALL: [ThemeId; 17] = [
+    pub const ALL: [ThemeId; 19] = [
         ThemeId::DesktopLight,
         ThemeId::DesktopDark,
+        ThemeId::WinterNight,
+        ThemeId::SnowDay,
         ThemeId::Transparent,
         ThemeId::LiquidGlass,
         ThemeId::FlexokiLight,
@@ -67,6 +71,8 @@ impl ThemeId {
             ThemeId::TokyoNight => 14,
             ThemeId::Transparent => 15,
             ThemeId::LiquidGlass => 16,
+            ThemeId::WinterNight => 17,
+            ThemeId::SnowDay => 18,
         }
     }
 
@@ -424,6 +430,44 @@ pub const PALETTES: [Palette; ThemeId::ALL.len()] = [
             rgb(246, 248, 255),
         )
     },
+    Palette {
+        chrome: rgb(15, 23, 43),
+        surface_alt: rgb(36, 51, 84),
+        fg2: rgb(190, 206, 232),
+        sub: rgb(150, 170, 204),
+        ..make(
+            ThemeId::WinterNight,
+            "Winter Night",
+            "Aurora, pines & falling snow",
+            false,
+            false,
+            rgb(12, 19, 37),
+            rgb(24, 36, 63),
+            rgb(126, 186, 255),
+            rgb(112, 220, 190),
+            rgb(10, 18, 36),
+            rgb(238, 245, 255),
+        )
+    },
+    Palette {
+        chrome: rgb(232, 240, 248),
+        surface_alt: rgb(240, 246, 252),
+        fg2: rgb(66, 86, 114),
+        sub: rgb(90, 110, 138),
+        ..make(
+            ThemeId::SnowDay,
+            "Snow Day",
+            "Fresh snow under a pale sun",
+            true,
+            false,
+            rgb(236, 243, 250),
+            rgb(255, 255, 255),
+            rgb(30, 94, 190),
+            rgb(38, 150, 190),
+            rgb(255, 255, 255),
+            rgb(20, 34, 56),
+        )
+    },
 ];
 
 /// Use the unified Desktop layout across every theme palette.
@@ -449,7 +493,7 @@ pub fn set_horizon(choice: Option<bool>) {
 }
 
 pub fn classic_horizon() -> bool {
-    if WALLPAPER.load(Ordering::Relaxed) {
+    if WALLPAPER.load(Ordering::Relaxed) || winter() {
         return false;
     }
     current().classic_horizon
@@ -457,6 +501,11 @@ pub fn classic_horizon() -> bool {
             0 => current_id() == ThemeId::DesktopDark,
             mode => mode == 1 && glass().is_none(),
         }
+}
+
+/// The winter themes bring their own scene and snow.
+pub fn winter() -> bool {
+    matches!(current_id(), ThemeId::WinterNight | ThemeId::SnowDay)
 }
 
 static ACTIVE_IDX: AtomicU8 = AtomicU8::new(0);

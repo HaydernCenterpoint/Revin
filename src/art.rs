@@ -44,7 +44,8 @@ fn lerp_rgb(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
     let (center, main_w, accent_off, accent_w, pulse) = match id {
         ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::FlexokiLight
-        | ThemeId::TokyoNight | ThemeId::Tide | ThemeId::Transparent | ThemeId::LiquidGlass => {
+        | ThemeId::TokyoNight | ThemeId::Tide | ThemeId::Transparent | ThemeId::LiquidGlass
+        | ThemeId::WinterNight | ThemeId::SnowDay => {
             // Rolling Cognition ocean tide swell.
             let c = 0.54 - 0.17 * (nx * 3.55 - 0.15 - t * 0.44).sin()
                 + 0.13 * (nx - 0.45)
@@ -264,6 +265,10 @@ impl Horizon {
             self.wallpaper.paint(ui, &path, painted, canvas);
             return painted;
         }
+        if theme::winter() {
+            self.winter(ui, painted, canvas);
+            return painted;
+        }
         let horizon = theme::classic_horizon();
         if theme::glass() == Some(theme::Glass::Liquid) {
             self.lights(ui, painted);
@@ -361,6 +366,26 @@ impl Horizon {
             }
         }
         painted
+    }
+
+    fn winter(&mut self, ui: &Ui, painted: Rect, canvas: Rect) {
+        let id = theme::current_id();
+        let night = !theme::is_light();
+        let scale = ui.ctx().pixels_per_point();
+        let size = crate::winter::size(canvas, scale);
+        if self.grain.as_ref().is_none_or(|(_, current, tid, _)| *current != size || *tid != id) {
+            let image = crate::winter::scene(size, night);
+            let texture = ui.ctx().load_texture("winter", image, TextureOptions::NEAREST);
+            self.grain = Some((texture, size, id, false));
+        }
+        if self.animated {
+            self.animation_time += ui.input(|i| i.stable_dt.min(0.1)) * self.speed;
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(83));
+        }
+        if let Some((texture, ..)) = &self.grain {
+            ui.painter().image(texture.id(), painted, self.uv(painted), Color32::WHITE);
+        }
+        crate::winter::weather(ui.painter(), canvas, painted, scale, self.animation_time, night);
     }
 
     /// Drifting colored light behind Liquid Glass.
