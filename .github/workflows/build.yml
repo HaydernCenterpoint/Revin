@@ -93,3 +93,4 @@ jobs:
             dist/*.exe
             dist/*.zip
             dist/*.tar.gz
+            dist/*.deb

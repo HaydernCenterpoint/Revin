@@ -1,54 +1,105 @@
 <div align="center">
-  <img src="./assets/readme-logo.png" width="112" alt="Revin logo">
+  <img src="./assets/readme-logo.png" width="96" alt="Revin logo">
   <h1>Revin</h1>
-  <p><strong>An unofficial desktop client for Devin, built in Rust.</strong><br>
-  Run Devin locally or in the cloud, or use your own model alongside the editor and terminal.</p>
+  <p><strong>It's Devin, but in Rust.</strong></p>
+  <p>A fast, native desktop app for your coding agents.<br>
+  Run Devin on your computer or in the cloud, or bring your own model.</p>
   <p>
-    <a href="#workspace">Workspace</a>
-    &nbsp;·&nbsp;
-    <a href="#installation">Installation</a>
-    &nbsp;·&nbsp;
-    <a href="#first-session">First session</a>
-    &nbsp;·&nbsp;
-    <a href="#development">Development</a>
-    &nbsp;·&nbsp;
+    <a href="https://github.com/HaydernCenterpoint/Revin/releases/latest"><img src="https://img.shields.io/badge/Download-Windows_x64-5b8cff?style=for-the-badge" alt="Download for Windows x64"></a>
+    <img src="https://img.shields.io/badge/Rust-native-f0803c?style=for-the-badge&logo=rust&logoColor=white" alt="Written in Rust">
+    <img src="https://img.shields.io/badge/status-beta-8a63d2?style=for-the-badge" alt="Beta">
+  </p>
+  <p>
+    <a href="#features">Features</a> &nbsp;·&nbsp;
+    <a href="#install">Install</a> &nbsp;·&nbsp;
+    <a href="#first-session">First session</a> &nbsp;·&nbsp;
+    <a href="#development">Development</a> &nbsp;·&nbsp;
     <a href="#credits">Credits</a>
   </p>
 </div>
 
 <p align="center">
-  <img src="./assets/readme-workspace.png" width="1200" alt="Revin on macOS with the file explorer, Rust source code and an aicore prompt side by side">
+  <img src="./assets/readme/home.webp" width="1000" alt="Revin's home screen in the Winter Night theme, with pixel otters walking on the prompt box">
 </p>
 
-## Workspace
+> [!NOTE]
+> Revin is an unofficial client. It is not made by or affiliated with Cognition, the makers of Devin.
 
-Switch between **Agents** and **IDE** from the top left. In the IDE, open the
-agent panel to ask a question while reading the code.
+## Why Revin
 
-| View | What you can do |
+- **Light.** The window opens in about 0.3 seconds and the app uses about 120 to 155 MB of memory. Minimized, it uses close to no CPU.
+- **Everything in one window.** Chat, editor, terminal, browser, pull requests and bots.
+- **Your choice of agent.** Devin, any agent from the ACP registry, or your own model through the built-in aicore agent.
+
+<sub>Measured on Windows 11 with a Core i5-13500HX. The agents and tools you run need memory of their own.</sub>
+
+## Features
+
+### See every step
+
+Long runs of tool calls fold into one line that you can open. Edits show their line counts and commands show their output.
+
+<p align="center">
+  <img src="./assets/readme/tools.webp" width="900" alt="A chat in which the agent has read, edited and tested code">
+</p>
+
+### Work side by side
+
+Drag a tab into the window to watch up to four sessions at once. Click one to type in it.
+
+<p align="center">
+  <img src="./assets/readme/side-by-side.webp" width="900" alt="Two sessions next to each other">
+</p>
+
+### Split a big task with `/swarm`
+
+One agent plans, several work in parallel in their own Git worktrees, and the first one reviews and tests the result. Your project changes only when you press **Apply**.
+
+<p align="center">
+  <img src="./assets/readme/swarm.webp" width="760" alt="A swarm with four of eight tasks done">
+</p>
+
+### Edit without leaving
+
+An editor, a terminal, search, Git changes and a browser open beside the chat.
+
+<p align="center">
+  <img src="./assets/readme/editor.webp" width="900" alt="A Rust file open next to the chat, with an icon for every file type">
+</p>
+
+### Make it yours
+
+19 themes, your own fonts, colors and wallpaper, and otters that work, sleep and throw snowballs on the prompt box.
+
+<p align="center">
+  <img src="./assets/readme/themes.webp" width="900" alt="Four themes: Desktop Light, Tokyo Night, Bloom and Snow Day">
+</p>
+
+### And more
+
+| | |
 | --- | --- |
-| **Home** | Choose a project, model and execution environment. Check activity and pull requests. |
-| **Sessions** | Keep tasks running in separate tabs, review tool requests and queue follow-ups. |
-| **IDE** | Browse files, edit code, search the project and run a terminal in the selected folder. |
-| **Review** | Browse pull requests from GitHub and Devin Cloud. |
-| **Bots and automations** | Set up agents with custom instructions and schedule recurring tasks. |
+| **Duplicate a session** | Copy a conversation from an older message, even while the agent works. |
+| **Bots and automations** | Chat with your Devin bots and schedule recurring tasks. |
+| **Plugins and MCP** | Browse the marketplace, and add, sign in to or switch off MCP servers. |
+| **Usage** | Tokens by model for this month and overall, counted on your computer. |
+| **Computer Use** | On Windows, let other agents operate the apps you approve. Off by default, and Esc stops it. |
+| **Discord** | Show what you are up to, in your own words. Off by default. |
 
-Local sessions can work in a checkout, a separate Git worktree or a remote
-workspace over SSH. Windows also supports WSL.
+## Install
 
-## Installation
+Get the newest version from [Releases](https://github.com/HaydernCenterpoint/Revin/releases/latest).
 
-### Desktop builds
-
-Open a successful [Build workflow run](https://github.com/HaydernCenterpoint/Revin/actions/workflows/build.yml)
-and download the artifact for your system. Extract the artifact first.
-
-| System | Package | Getting started |
+| System | File | How to start |
 | --- | --- | --- |
-| Windows | `RevinSetup.exe` | Run it and choose **Install**. Revin then finds new versions by itself, in **Settings > About**. |
-| Windows | `Revin-Windows.zip` | Extract the entire ZIP and run `install.cmd` to add Revin to the Start menu. |
-| macOS | `Revin-macOS.zip` | Extract `Revin.app` and move it to Applications. The build uses an ad hoc signature and lacks Apple notarization. |
-| Linux | `Revin-Linux.tar.gz` | Extract the archive and run `./revin` from that directory. |
+| **Windows** x64 | `RevinSetup.exe` | Run it and choose **Install**. |
+| **Linux** x64 | `Revin-Linux.tar.gz` | Extract it and run `./revin`. |
+| **macOS** | | Build it from source for now. |
+
+> [!IMPORTANT]
+> The Windows setup is signed with a self-made certificate, so SmartScreen warns about an unknown publisher. Choose **More info**, then **Run anyway**.
+
+**Updates.** On Windows, Revin looks for a new version when it starts and shows a button to install it. It checks the download against its SHA-256 first. You can turn this off in **Settings > About**.
 
 <details>
 <summary><strong>Build from source</strong></summary>
