@@ -168,24 +168,51 @@ impl Surface {
 
 /// Images and copied files become attachments. Text, even with a picture of itself, stays text.
 fn paste(item: &ClipboardItem, output: &Output) -> bool {
-    if item.text().is_some_and(|text| !text.trim().is_empty()) {
-        return false;
-    }
-    let mut taken = false;
-    for entry in item.entries() {
-        match entry {
-            ClipboardEntry::ExternalPaths(paths) => {
-                output.send(Command::Files(paths.paths().to_vec()));
-                return true;
-            }
-            ClipboardEntry::Image(image) if !taken => {
-                output.send(Command::Image(image.bytes.clone()));
-                taken = true;
-            }
-            _ => {}
-        }
+    // Files come first: the clipboard also offers their paths as text.
+    let files = item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::ExternalPaths(paths) => Some(Command::Files(paths.paths().to_vec())),
+        _ => None,
+    });
+    let image = || {
+        item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) => Some(Command::Image(image.bytes.clone())),
+            _ => None,
+        })
+    };
+    let has_text = item.text().is_some_and(|text| !text.trim().is_empty());
+    let command = files.or_else(|| if has_text { None } else { image() });
+    let taken = command.is_some();
+    if let Some(command) = command {
+        output.send(command);
     }
     taken
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::{Command, Output, paste};
+    use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
+
+    fn pasted(entries: Vec<ClipboardEntry>) -> Option<Command> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = crate::ui::Context::default();
+        let mut item = ClipboardItem::new_string(String::new());
+        item.entries = entries;
+        let taken = paste(&item, &Output { tx, ctx });
+        let command = rx.try_recv().ok();
+        assert_eq!(taken, command.is_some());
+        command
+    }
+
+    #[::core::prelude::v1::test]
+    fn files_and_images_attach_but_text_stays_text() {
+        let file = || ClipboardEntry::ExternalPaths(ExternalPaths(vec!["a.png".into()].into()));
+        let image = || ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1]));
+        let text = || ClipboardEntry::String("cell".to_string().into());
+        assert!(matches!(pasted(vec![file()]), Some(Command::Files(_))));
+        assert!(matches!(pasted(vec![image()]), Some(Command::Image(_))));
+        assert!(pasted(vec![text(), image()]).is_none());
+    }
 }
 
 fn color32_to_hsla(c: crate::ui::Color32) -> Hsla {
