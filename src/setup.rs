@@ -19,6 +19,8 @@ pub struct Setup {
     launch: bool,
     since: Option<f64>,
     progress: Option<Arc<Mutex<Progress>>>,
+    /// The window can draw once more before it closes. Revin must open only once.
+    finished: bool,
 }
 
 pub const SIZE: [f32; 2] = [720., 440.];
@@ -42,6 +44,7 @@ pub fn from_args() -> Option<Setup> {
         launch: true,
         since: None,
         progress: None,
+        finished: false,
     })
 }
 
@@ -223,6 +226,9 @@ impl App {
     }
 
     fn finish_setup(&mut self, launch: bool) {
+        if self.setup.as_mut().is_none_or(|setup| std::mem::replace(&mut setup.finished, true)) {
+            return;
+        }
         if launch {
             let exe = install_dir().join(FILES[0]);
             let home = platform::home();
