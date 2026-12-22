@@ -257,6 +257,8 @@ pub struct Chat {
     pub draft_bot: Option<String>,
     pub parent: Option<u64>,
     pub queue: std::collections::VecDeque<crate::sessions::FollowUp>,
+    /// The next queued prompt waits for its files.
+    pub loading_next: bool,
     /// Unlike a turn's stop flag, this survives unrelated text and voice prompts.
     pub queue_paused: bool,
     pub queue_manager: Option<crate::sessions::QueueManager>,
@@ -539,7 +541,11 @@ impl Chat {
             Backend::Analysis(profile) if self.items.is_empty() => profile.prompt(&prompt),
             _ => prompt.clone(),
         };
-        let blocks = crate::attachments::prompt_blocks(query, attachments);
+        let blocks = {
+            // Other computers cannot open files by their path here.
+            let local = !matches!(self.backend, Backend::Cloud | Backend::Remote(_));
+            crate::attachments::prompt_blocks(query, attachments, local)
+        };
         if let Some(edit) = &mut self.inline_edit {
             if edit.attached(attachments) {
                 edit.response_start = Some(self.items.len() + 1);
@@ -718,8 +724,13 @@ impl Chat {
             ));
         } else if !self.pending.is_empty() || !self.pending_attachments.is_empty() {
             let prompt = std::mem::take(&mut self.pending);
-            let atts = std::mem::take(&mut self.pending_attachments);
-            replies.push(self.prompt(prompt, &atts));
+            let mut atts = std::mem::take(&mut self.pending_attachments);
+            if crate::attachments::settle(&mut atts) {
+                replies.push(self.prompt(prompt, &atts));
+            } else {
+                self.waiting = false;
+                self.queue.push_front(crate::sessions::FollowUp { text: prompt, files: atts });
+            }
         } else {
             self.waiting = false;
         }

@@ -126,6 +126,13 @@ impl Chat {
         if !self.can_send_next() {
             return false;
         }
+        if let Some(next) = self.queue.front_mut()
+            && !crate::attachments::settle(&mut next.files)
+        {
+            self.loading_next = true;
+            return false;
+        }
+        self.loading_next = false;
         let Some(next) = self.queue.pop_front() else {
             return false;
         };
@@ -171,6 +178,9 @@ impl Chat {
         let Some(t) = transport.as_ref() else {
             return changes;
         };
+        if (self.loading_next || !self.queue.is_empty() && !self.waiting) && !self.queue_paused {
+            self.send_next(t);
+        }
         // Drain initial session/load replay quickly; bound live streaming so busy tabs stay responsive.
         let budget = if self.connected { 256 } else { 8192 };
         for _ in 0..budget {
@@ -315,6 +325,18 @@ impl App {
     }
 
     pub fn poll_tabs(&mut self) {
+        let sweep = Id::unique("rest_pictures");
+        let now = self.ctx.input(|i| i.time);
+        if now - self.ctx.data(|d| d.get_temp::<f64>(sweep).unwrap_or(0.)) > 10. {
+            self.ctx.data_mut(|d| d.insert_temp(sweep, now));
+            for chat in std::iter::once(&self.chat).chain(self.background.iter().map(|tab| &tab.chat)) {
+                for item in &chat.items {
+                    if let ChatItem::Image(picture) = item {
+                        picture.rest();
+                    }
+                }
+            }
+        }
         let mut updates = Vec::new();
         let changes = self.chat.receive(&mut self.transport, &self.folder);
         self.chat

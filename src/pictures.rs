@@ -26,6 +26,9 @@ pub struct Picture {
     pub mine: bool,
     source: Arc<Source>,
     load: Mutex<Load>,
+    /// Its size once known, and when it was last drawn.
+    size: Mutex<Option<Vec2>>,
+    drawn: Mutex<std::time::Instant>,
 }
 
 impl std::fmt::Debug for Picture {
@@ -93,6 +96,8 @@ impl Picture {
             mine,
             source: Arc::new(source),
             load: Mutex::new(Load::Idle),
+            size: Mutex::new(None),
+            drawn: Mutex::new(std::time::Instant::now()),
         }
     }
 
@@ -103,13 +108,25 @@ impl Picture {
     /// Changes when the row needs measuring again.
     pub fn revision(&self) -> usize {
         match *self.load.lock().unwrap() {
+            Load::Idle | Load::Busy(_) if self.size.lock().unwrap().is_some() => 2,
             Load::Idle | Load::Busy(_) => 1,
             Load::Ready(_) => 2,
             Load::Failed => 3,
         }
     }
 
+    /// Frees the pixels of a picture nobody looked at for a while. It loads again when needed.
+    pub fn rest(&self) {
+        if self.drawn.lock().unwrap().elapsed().as_secs() > 20 {
+            let mut load = self.load.lock().unwrap();
+            if matches!(*load, Load::Ready(_)) {
+                *load = Load::Idle;
+            }
+        }
+    }
+
     fn texture(&self, ctx: &Context) -> Option<(TextureId, Vec2)> {
+        *self.drawn.lock().unwrap() = std::time::Instant::now();
         let mut load = self.load.lock().unwrap();
         if matches!(*load, Load::Idle) {
             let (tx, rx) = mpsc::channel();
@@ -132,6 +149,7 @@ impl Picture {
             match rx.try_recv() {
                 Ok(Some(pixels)) => {
                     let texture = ctx.load_texture("picture", pixels, TextureOptions::LINEAR);
+                    *self.size.lock().unwrap() = Some(texture.resolution_vec2());
                     *load = Load::Ready(texture);
                     ctx.request_repaint();
                 }
@@ -201,8 +219,12 @@ fn actions(ui: &mut Ui, picture: &Picture) {
 /// An inline preview. Click opens the viewer, right-click copies or saves.
 pub fn show(ui: &mut Ui, picture: &Arc<Picture>) {
     let width = ui.available_width();
+    let limit = vec2(width.min(420.), 300.);
     let Some((texture, size)) = picture.texture(ui.ctx()) else {
-        let (slot, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
+        // A known size keeps the messages in place while the pixels come back.
+        let known = *picture.size.lock().unwrap();
+        let tall = known.map_or(32., |size| (size * (limit.x / size.x).min(limit.y / size.y).min(1.)).y);
+        let (slot, _) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
         let text = if matches!(*picture.load.lock().unwrap(), Load::Failed) {
             "This image could not be shown"
         } else {
@@ -217,7 +239,6 @@ pub fn show(ui: &mut Ui, picture: &Arc<Picture>) {
             .text(at, align, text, FontId::proportional(12.), theme::sub());
         return;
     };
-    let limit = vec2(width.min(420.), 300.);
     let shown = size * (limit.x / size.x).min(limit.y / size.y).min(1.);
     let (slot, _) = ui.allocate_exact_size(vec2(width, shown.y), Sense::hover());
     let left = if picture.mine {

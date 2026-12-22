@@ -16,6 +16,13 @@ pub enum Content {
         data: String,
         preview: TextureHandle,
     },
+    /// A big or binary file. Only its beginning is in memory.
+    File {
+        path: PathBuf,
+        size: u64,
+        head: String,
+        whole: bool,
+    },
     /// Text a worker is still collecting. The chip shows at once and moves with the prompt.
     Loading {
         rx: mpsc::Receiver<Result<Content, String>>,
@@ -62,6 +69,12 @@ const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
 
 const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 
+/// Text up to this size goes into the prompt whole.
+const INLINE_LIMIT: u64 = 48 * 1024;
+/// The most that is ever read of a bigger file, and how much of it a local agent is shown.
+const HEAD_LIMIT: u64 = 200 * 1024;
+const PEEK: usize = 6 * 1024;
+
 /// Agents take PNG and JPEG up to 5 MiB. Anything else, such as a pasted bitmap, is converted.
 fn image_content(ctx: &Context, mut bytes: Vec<u8>) -> Result<Content, String> {
     let mut mime = match image::guess_format(&bytes) {
@@ -104,26 +117,98 @@ fn image_content(ctx: &Context, mut bytes: Vec<u8>) -> Result<Content, String> {
     })
 }
 
+/// Reads only as much as the chat needs. An agent opens the rest of a big file itself.
 fn read_content(ctx: &Context, path: &Path) -> Result<Content, String> {
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(FILE_LIMIT + 1)
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut bytes = Vec::with_capacity(size.min(HEAD_LIMIT) as usize);
+    file.by_ref()
+        .take(HEAD_LIMIT)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > FILE_LIMIT {
-        return Err("Attach an image up to 32 MiB or text up to 200 KB.".into());
+    let picture = matches!(
+        image::guess_format(&bytes),
+        Ok(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp)
+    );
+    if picture && size <= FILE_LIMIT {
+        file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        return image_content(ctx, bytes);
     }
-    match image::guess_format(&bytes) {
-        Ok(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp) => {
-            image_content(ctx, bytes)
+    let whole = bytes.len() as u64 >= size;
+    let head = if bytes.contains(&0) {
+        String::new()
+    } else {
+        match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => {
+                let end = e.utf8_error().valid_up_to();
+                let cut = !whole && e.utf8_error().error_len().is_none();
+                let mut bytes = e.into_bytes();
+                if cut {
+                    bytes.truncate(end);
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
         }
-        _ if bytes.len() > 200_000 || bytes.contains(&0) => {
-            Err("Attach text up to 200 KB, or a PNG, JPEG, WebP or BMP image.".into())
-        }
-        _ => String::from_utf8(bytes)
-            .map(Content::Text)
-            .map_err(|_| "Expected UTF-8 text, or a PNG, JPEG, WebP or BMP image.".into()),
+    };
+    if whole && !head.is_empty() && size <= INLINE_LIMIT || size == 0 {
+        return Ok(Content::Text(head));
     }
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    Ok(Content::File { path, size, head, whole })
+}
+
+pub fn size_label(size: u64) -> String {
+    match size {
+        0..=1023 => format!("{size} B"),
+        1024..=1_048_575 => format!("{} KB", size / 1024),
+        1_048_576..=1_073_741_823 => format!("{:.1} MB", size as f64 / 1_048_576.),
+        _ => format!("{:.1} GB", size as f64 / 1_073_741_824.),
+    }
+}
+
+/// What a big file looks like in a prompt. `local` agents can open the path.
+fn file_text(path: &Path, size: u64, head: &str, whole: bool, local: bool) -> String {
+    let size = size_label(size);
+    if !local {
+        return match (head.is_empty(), whole) {
+            (true, _) => format!("(A {size} file on the user's computer. It is not text, so it was not sent.)"),
+            (_, true) => head.to_owned(),
+            _ => format!("{head}\n(Only the beginning of a {size} file on the user's computer.)"),
+        };
+    }
+    let path = path.display();
+    if head.is_empty() {
+        return format!("({size}, not plain text. It is at {path}. Open it with a fitting tool.)");
+    }
+    let mut end = head.len().min(PEEK);
+    while !head.is_char_boundary(end) {
+        end -= 1;
+    }
+    let end = head[..end].rfind('\n').map_or(end, |at| at + 1);
+    format!(
+        "({size}. It is at {path}. Below is only its beginning. Search it or read the parts you need.)\n{}",
+        &head[..end]
+    )
+}
+
+/// Takes finished workers' results. Returns whether nothing is still loading.
+pub fn settle(files: &mut [Attachment]) -> bool {
+    let mut done = true;
+    for (_, file) in files {
+        let Content::Loading { rx, .. } = file else {
+            continue;
+        };
+        match rx.try_recv() {
+            Ok(Ok(content)) => *file = content,
+            Ok(Err(e)) => *file = Content::Text(format!("({e})")),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                *file = Content::Text("(could not be read)".into());
+            }
+            Err(mpsc::TryRecvError::Empty) => done = false,
+        }
+    }
+    done
 }
 
 pub fn has_image(files: &[Attachment]) -> bool {
@@ -132,7 +217,7 @@ pub fn has_image(files: &[Attachment]) -> bool {
         .any(|(_, file)| matches!(file, Content::Image { .. } | Content::Loading { image: true, .. }))
 }
 
-pub fn prompt_blocks(mut text: String, files: &[Attachment]) -> Vec<Value> {
+pub fn prompt_blocks(mut text: String, files: &[Attachment], local: bool) -> Vec<Value> {
     let mut blocks = vec![];
     let mut attach = |name: &str, content: &str| {
         text.push_str(&format!(
@@ -141,6 +226,9 @@ pub fn prompt_blocks(mut text: String, files: &[Attachment]) -> Vec<Value> {
     };
     let mut add = |name: &str, file: &Content| match file {
         Content::Text(content) => attach(name, content),
+        Content::File { path, size, head, whole } => {
+            attach(name, &file_text(path, *size, head, *whole, local));
+        }
         Content::Image { mime, data, .. } => {
             blocks.push(json!({"type":"image","mimeType":mime,"data":data}))
         }
@@ -232,10 +320,10 @@ impl App {
                                 ui.image((preview.id(), size * (240. / size.max_elem()).min(1.)));
                             });
                         }
-                        let loading = if matches!(content, Content::Loading { .. }) {
-                            " (loading)"
-                        } else {
-                            ""
+                        let loading = match content {
+                            Content::Loading { .. } => "  loading…".into(),
+                            Content::File { size, .. } => format!("  {}", size_label(*size)),
+                            _ => String::new(),
                         };
                         if ui
                             .small_button(format!("{}{loading}  ×", short(name, 36)))
@@ -269,6 +357,38 @@ mod tests {
     }
 
     #[test]
+    fn big_files_are_referenced_instead_of_loaded() {
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.txt");
+        fs::write(&path, "short é\n").unwrap();
+        assert!(matches!(read_content(&ctx, &path), Ok(Content::Text(text)) if text == "short é\n"));
+
+        let file = fs::File::create(&path).unwrap();
+        let mut out = std::io::BufWriter::new(file);
+        for i in 0..900_000 {
+            std::io::Write::write_all(&mut out, format!("line {i} é\n").as_bytes()).unwrap();
+        }
+        drop(out);
+        let start = std::time::Instant::now();
+        let big = read_content(&ctx, &path).unwrap();
+        assert!(start.elapsed().as_millis() < 500);
+        let Content::File { head, whole, .. } = &big else { panic!("not a reference") };
+        assert!(!whole && head.len() <= HEAD_LIMIT as usize);
+        let files = [("log.txt".into(), big)];
+        let near = prompt_blocks("look".into(), &files, true)[0]["text"].as_str().unwrap().to_owned();
+        assert!(near.contains("log.txt") && near.contains("line 0 é") && near.len() < 8 * 1024);
+        let far = prompt_blocks("look".into(), &files, false)[0]["text"].as_str().unwrap().to_owned();
+        assert!(far.len() > 150 * 1024 && far.contains("Only the beginning"));
+
+        fs::write(&path, vec![0_u8; 70_000]).unwrap();
+        let files = [("a.bin".into(), read_content(&ctx, &path).unwrap())];
+        let text = prompt_blocks(String::new(), &files, true)[0]["text"].as_str().unwrap().to_owned();
+        assert!(text.contains("not plain text") && text.contains("68 KB"));
+        assert_eq!(size_label(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
     fn prompts_wait_for_attachments_that_are_still_loading() {
         let ctx = Context::default();
         let slow = Content::load(&ctx, || {
@@ -276,7 +396,7 @@ mod tests {
             Ok("late".into())
         });
         let failed = Content::load(&ctx, || Err("No uncommitted changes".into()));
-        let blocks = prompt_blocks("look".into(), &[("a".into(), slow), ("b".into(), failed)]);
+        let blocks = prompt_blocks("look".into(), &[("a".into(), slow), ("b".into(), failed)], true);
         assert_eq!(
             blocks[0]["text"],
             "look\n\n<attached_file name=\"a\">\nlate\n</attached_file>\n\n<attached_file name=\"b\">\n(No uncommitted changes)\n</attached_file>"
@@ -296,7 +416,7 @@ mod tests {
                 ("note".into(), "hello".into()),
                 ("capture".into(), read_content(&ctx, &path).unwrap()),
             ];
-            let blocks = prompt_blocks("look".into(), &files);
+            let blocks = prompt_blocks("look".into(), &files, true);
             assert_eq!(blocks.len(), 2);
             assert_eq!(
                 blocks[0]["text"],

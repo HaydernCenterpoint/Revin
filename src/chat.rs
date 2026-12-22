@@ -433,7 +433,7 @@ impl App {
     }
 
     /// Sends a follow-up through the active ACP transport, queueing it while Devin is busy.
-    pub fn send_chat_prompt(&mut self, text: String, files: Vec<crate::attachments::Attachment>) {
+    pub fn send_chat_prompt(&mut self, text: String, mut files: Vec<crate::attachments::Attachment>) {
         if text.trim().is_empty() && files.is_empty() {
             return;
         }
@@ -442,7 +442,9 @@ impl App {
             self.notice = "Reconnect before sending.".into();
             return;
         };
-        if !self.chat.connected || self.chat.waiting || !self.chat.permissions.is_empty() {
+        // A file that is still loading must not freeze the window. The queue sends it when it is ready.
+        let ready = crate::attachments::settle(&mut files);
+        if !ready || !self.chat.connected || self.chat.waiting || !self.chat.permissions.is_empty() {
             self.chat.queue.push_back(sessions::FollowUp { text, files });
             return;
         }
