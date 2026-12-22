@@ -85,6 +85,7 @@ fn init_request(id: u64) -> Value {
         "clientCapabilities": {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
+            "elicitation": { "form": {} },
             "_meta": meta
         },
         "clientInfo": { "name": "revin", "version": "0.2.0" }

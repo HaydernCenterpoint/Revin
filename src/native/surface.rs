@@ -2,7 +2,7 @@ use super::{Command, Content, Frame, Output};
 use gpui_kit::{
     component::{
         RopeExt, Theme, ThemeMode,
-        input::{InputEvent, Textarea, TextareaState},
+        input::{InputEvent, MoveDown, MoveUp, Textarea, TextareaState},
     },
     *,
 };
@@ -133,6 +133,9 @@ impl Surface {
             let content = match &region.content {
                 Content::Prompt { bot, .. } => div()
                     .size_full()
+                    // The editor binds the arrows, so they never arrive as plain keys.
+                    .capture_action(recall::<MoveUp>(self.tab, &self.output, true))
+                    .capture_action(recall::<MoveDown>(self.tab, &self.output, false))
                     .child(
                         Textarea::new(&self.editor)
                             .appearance(false)
@@ -163,6 +166,19 @@ impl Surface {
             );
         }
         root
+    }
+}
+
+fn recall<A: Action>(
+    tab: Option<u64>,
+    output: &Output,
+    up: bool,
+) -> impl Fn(&A, &mut Window, &mut App) + use<A> {
+    let output = output.clone();
+    move |_, _, _| {
+        if let Some(tab) = tab {
+            output.send(Command::Recall(tab, up));
+        }
     }
 }
 

@@ -399,15 +399,6 @@ impl Surface {
             .values()
             .any(|field| field.state.focus_handle(cx).is_focused(window));
         let key = Key::from_name(&stroke.key);
-        if editor
-            && pressed
-            && !(m.command || m.alt || m.shift)
-            && matches!(key, Some(Key::ArrowUp | Key::ArrowDown))
-            && let Some(tab) = self.tab
-        {
-            self.output
-                .send(super::Command::Recall(tab, key == Some(Key::ArrowUp)));
-        }
         let allow_in_text = m.command
             || m.alt
             || matches!(

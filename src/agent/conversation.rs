@@ -271,6 +271,12 @@ pub struct Chat {
     pub usage: UsageStats,
     pub commands: Vec<SlashCommand>,
     pub permissions: Vec<Value>,
+    pub form: Option<crate::requests::Form>,
+    /// The command in the permission card, once it was edited: request and text.
+    pub edited_command: Option<(Value, String)>,
+    pub supports_undo: bool,
+    pub undo: Option<crate::requests::Undo>,
+    pub undone: Option<crate::requests::Undone>,
     pub waiting: bool,
     pub connected: bool,
     pub supports_images: bool,
@@ -532,8 +538,7 @@ impl Chat {
         self.pending_user_echo = (!prompt.is_empty()).then_some(prompt);
         self.waiting = true;
         self.stopped = false;
-        let id = self.next_prompt_id.max(10);
-        self.next_prompt_id = id + 1;
+        let id = self.next_request();
         self.active_prompt_id = Some(id);
         json!({
             "id": id,
@@ -753,6 +758,11 @@ impl Chat {
             self.cloud_platform = Default::default();
             return Ok(self.finish_connecting());
         }
+        if msg.get("method").is_none()
+            && self.undo.as_ref().is_some_and(|undo| undo.answers(msg["id"].as_u64()))
+        {
+            return Ok(self.undo_reply(&msg));
+        }
         if let Some(err) = msg.get("error") {
             let is_config_err = msg["id"]
                 .as_u64()
@@ -820,6 +830,15 @@ impl Chat {
                 }
                 "session/update" => self.handle_update(&params["update"]),
                 "session/request_permission" if !self.stopped => self.permissions.push(msg),
+                _ if crate::requests::is_form(&msg) && !self.stopped => self.permissions.push(msg),
+                _ if crate::requests::is_question(&msg) => {
+                    return Ok(vec![json!({ "id": msg["id"], "result": { "action": "cancel" } })]);
+                }
+                "$/cancel_request" => {
+                    self.permissions.retain(|request| {
+                        request["id"] != params["requestId"] && request["id"] != params["id"]
+                    });
+                }
                 _ if msg.get("id").is_some() => {
                     return Ok(vec![json!({
                         "id": msg["id"],
@@ -838,6 +857,8 @@ impl Chat {
             1 => {
                 self.supports_images =
                     msg["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
+                self.supports_undo =
+                    msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/revert"] == true;
                 self.auth_methods = msg["result"]["authMethods"]
                     .as_array()
                     .into_iter()
@@ -1067,12 +1088,33 @@ impl Chat {
         }
     }
 
+    pub fn reply_question(&mut self, result: Value) -> Value {
+        let msg = self.permissions.remove(0);
+        self.form = None;
+        json!({ "id": msg["id"], "result": result })
+    }
+
+    pub fn next_request(&mut self) -> u64 {
+        let id = self.next_prompt_id.max(10);
+        self.next_prompt_id = id + 1;
+        id
+    }
+
     pub fn answer(&mut self, option: Option<&str>) -> Value {
         let msg = self.permissions.remove(0);
-        let outcome = match option {
+        if crate::requests::is_question(&msg) {
+            return json!({ "id": msg["id"], "result": { "action": "cancel" } });
+        }
+        let mut outcome = match option {
             Some(id) => json!({ "outcome": "selected", "optionId": id }),
             None => json!({ "outcome": "cancelled" }),
         };
+        if let Some((id, command)) = self.edited_command.take()
+            && option.is_some()
+            && id == msg["id"]
+        {
+            outcome["_meta"] = json!({ "cognition.ai/updatedInput": { "command": command } });
+        }
         json!({ "id": msg["id"], "result": { "outcome": outcome } })
     }
 }
@@ -1096,6 +1138,21 @@ mod tests {
         let Some(ChatItem::Tool(tool)) = chat.items.last() else { panic!() };
         assert!(!tool.running());
         assert_eq!(tool.output, "one\n100%\n");
+    }
+
+    #[test]
+    fn an_edited_command_goes_back_with_the_approval() {
+        let mut chat = Chat::new(Backend::Local, None, String::new());
+        chat.permissions.push(json!({"id": 5, "params": {}}));
+        chat.edited_command = Some((json!(5), "ls".into()));
+        let reply = chat.answer(Some("once"));
+        assert_eq!(
+            reply["result"]["outcome"]["_meta"]["cognition.ai/updatedInput"]["command"],
+            "ls"
+        );
+        chat.permissions.push(json!({"id": 6, "params": {}}));
+        chat.edited_command = Some((json!(5), "old".into()));
+        assert!(chat.answer(Some("once"))["result"]["outcome"].get("_meta").is_none());
     }
 
     #[test]

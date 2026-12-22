@@ -45,6 +45,7 @@ mod pictures;
 mod platform;
 mod pull_request;
 mod quotes;
+mod requests;
 mod rail;
 mod sessions;
 mod slash_menu;
@@ -2055,6 +2056,7 @@ impl App {
         );
         self.editor.guard_exit(ui.ctx());
         pictures::viewer(&ctx);
+        self.undo_dialog(&ctx);
         if let Some(url) = ctx.memory_mut(|m| m.link.take()) {
             self.browse(&url);
         }

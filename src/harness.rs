@@ -44,11 +44,15 @@ pub(super) struct AgentLine {
 /// What an open conversation is doing, or `None` when it is idle.
 fn activity(chat: &Chat) -> Option<(State, String, String)> {
     if let Some(request) = chat.permissions.first() {
-        let tool = request["params"]["toolCall"]["title"].as_str();
+        let need = if requests::is_question(request) {
+            "Has a question"
+        } else {
+            "Needs approval"
+        };
         return Some((
             State::NeedsYou,
-            tool.unwrap_or("Tool request").to_owned(),
-            "Needs approval".into(),
+            requests::title(request).to_owned(),
+            need.into(),
         ));
     }
     if chat.waiting {

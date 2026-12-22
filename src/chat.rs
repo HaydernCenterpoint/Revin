@@ -956,6 +956,7 @@ impl App {
 }
 
 enum ResponseAction {
+    Undo(usize),
     Branch(usize),
     Apply(String),
 }
@@ -973,6 +974,11 @@ impl Chat {
         let can_apply = !self.waiting && !self.stopped;
         let mut history = child(ui, r, "transcript");
         let speaker_name = self.agent_name().to_owned();
+        let can_undo = self.supports_undo
+            && self.connected
+            && !self.waiting
+            && self.id.is_some()
+            && self.undo.is_none();
         let bubble_w = (column_width * 0.8).max(120.);
         let scroll = ScrollArea::vertical().id_salt(self.tab_id).stick_to_bottom(true);
         scroll_column(
@@ -1075,6 +1081,29 @@ impl Chat {
                                 pos2(column.right() - width - 28., column.top()),
                                 column.max,
                             );
+                            let bubble = rect(slot.min, width + 28., galley.size().y + 18.);
+                            let button = Rect::from_center_size(
+                                pos2(bubble.left() - 20., bubble.center().y),
+                                Vec2::splat(26.),
+                            );
+                            let near = ui.input(|i| {
+                                i.pointer.pos.is_some_and(|p| bubble.union(button).contains(p))
+                            });
+                            if can_undo && near {
+                                let resp = hit(ui, button, "undo_to_here")
+                                    .on_hover_text("Undo back to this message");
+                                art::icon_resp(
+                                    ui,
+                                    button.center(),
+                                    snapicon::Icon::Undo,
+                                    13.,
+                                    theme::sub(),
+                                    &resp,
+                                );
+                                if resp.clicked() {
+                                    action = Some(ResponseAction::Undo(i));
+                                }
+                            }
                             ui.scope_builder(UiBuilder::new().max_rect(slot), |ui| {
                                 Frame::new()
                                     .fill(fill)
@@ -1353,7 +1382,11 @@ impl Chat {
                     } else if self.stopped {
                         "Stopping".into()
                     } else if !self.permissions.is_empty() {
-                        "Waiting for your approval".into()
+                        if self.permissions.first().is_some_and(requests::is_question) {
+                            "Waiting for your answer".into()
+                        } else {
+                            "Waiting for your approval".into()
+                        }
                     } else {
                         busy = true;
                         let plain =
@@ -1993,7 +2026,11 @@ impl App {
             / (col_w - 64.).max(80.))
         .ceil()
         .clamp(1., 2.);
-        let card_h = 92. + title_rows * 17. + if show_details { 116. } else { 0. };
+        let command = tool["_meta"]["cognition.ai/editableCommand"].as_str();
+        let card_h = 92.
+            + title_rows * 17.
+            + if show_details { 116. } else { 0. }
+            + if command.is_some() { 62. } else { 0. };
         let t = motion::appear(ui.ctx(), req_id, 0.18);
         let shown_h = (card_h + 10.) * t;
         let card_r = rect(pos2(left, bottom - card_h + (1. - t) * 14.), col_w, card_h);
@@ -2001,6 +2038,15 @@ impl App {
         card_ui.multiply_opacity(t);
         let mut answer = None;
         let mut toggle_details = false;
+        let mut edited = command.map(|command| match self.chat.edited_command.take() {
+            Some((id, text)) if id == req["id"] => text,
+            _ => command.to_owned(),
+        });
+        let changed = |text: &Option<String>| {
+            text.as_deref()
+                .is_some_and(|text| !text.trim().is_empty() && Some(text) != command)
+        };
+        let writing = !self.draft.is_empty() || !self.attachments.is_empty();
         Frame::new()
             .fill(theme::desktop_card())
             .stroke(Stroke::new(1., theme::amber().gamma_multiply(0.55)))
@@ -2042,6 +2088,18 @@ impl App {
                 ui.add(
                     Label::new(RichText::new(title).size(13.).color(theme::fg2())).truncate(),
                 );
+                if let Some(text) = &mut edited {
+                    ui.add_space(6.);
+                    let width = ui.available_width() - 4.;
+                    ui.add(
+                        TextEdit::multiline(text)
+                            .id_salt(("command", req_id))
+                            .font(FontId::monospace(12.))
+                            .desired_rows(2)
+                            .desired_width(width),
+                    );
+                }
+                let is_edited = changed(&edited);
                 if show_details {
                     ui.add_space(6.);
                     Frame::new()
@@ -2065,6 +2123,7 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     let mut first_id = None;
                     let mut reject = None;
+                    let mut always = None;
                     if let Some(options) = params["options"].as_array() {
                         for (i, opt) in options.iter().enumerate() {
                             let (Some(id), Some(name)) =
@@ -2077,11 +2136,21 @@ impl App {
                                 reject = Some(id.to_owned());
                                 continue;
                             }
+                            // An edited command is approved once, never for good.
+                            if is_edited && opt["kind"] != "allow_once" {
+                                continue;
+                            }
+                            let i = if is_edited { 0 } else { i };
                             if i == 0 {
                                 first_id = Some(id.to_owned());
                             }
-                            let label = if i == 0 {
-                                format!("{name}  [Y]")
+                            let label = if is_edited {
+                                format!("Run edited command  {}", requests::hint("Enter"))
+                            } else if i == 0 {
+                                format!("{name}  {}", requests::hint("Enter"))
+                            } else if opt["kind"] == "allow_always" && always.is_none() {
+                                always = Some(id.to_owned());
+                                format!("{name}  {}", requests::hint("Shift+Enter"))
                             } else {
                                 name.to_owned()
                             };
@@ -2103,7 +2172,17 @@ impl App {
                     {
                         answer = Some(reject.clone());
                     }
-                    if answer.is_none() && !ui.ctx().wants_keyboard_input() {
+                    // Typing a message must never approve something, nor may a key pressed
+                    // just before the card appeared.
+                    if answer.is_none() && !writing && t >= 1. {
+                        let pressed = |keys| ui.ctx().input_mut(|i| i.consume_key(keys, Key::Enter));
+                        if pressed(Modifiers::COMMAND | Modifiers::SHIFT) {
+                            answer = always.map(Some);
+                        } else if pressed(Modifiers::COMMAND) {
+                            answer = first_id.clone().map(Some);
+                        }
+                    }
+                    if answer.is_none() && t >= 1. && !ui.ctx().wants_keyboard_input() {
                         let approved = ui
                             .ctx()
                             .input_mut(|i| i.consume_key(Modifiers::NONE, Key::Y));
@@ -2118,6 +2197,9 @@ impl App {
                     }
                 });
             });
+        self.chat.edited_command = changed(&edited)
+            .then(|| edited.map(|text| (req["id"].clone(), text)))
+            .flatten();
         if toggle_details {
             ui.data_mut(|d| d.insert_temp(details_id, !show_details));
         }
@@ -2291,7 +2373,11 @@ impl App {
             self.queue_bar(&mut bar);
         }
         if !self.chat.permissions.is_empty() {
-            transcript_bottom -= self.inline_permission_card(ui, left, col_w, transcript_bottom);
+            transcript_bottom -= if self.chat.permissions.first().is_some_and(requests::is_question) {
+                self.question_card(ui, left, col_w, transcript_bottom)
+            } else {
+                self.inline_permission_card(ui, left, col_w, transcript_bottom)
+            };
         }
         if self.chat.auth_needed {
             transcript_bottom -= self.sign_in_card(ui, left, col_w, transcript_bottom);
@@ -2312,6 +2398,15 @@ impl App {
                     self.notice = "Applied to the editor. Review before saving.".into();
                 }
                 Err(error) => self.notice = error.into(),
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+        if let Some(ResponseAction::Undo(index)) = action {
+            if let Some(call) = self.chat.start_undo(index)
+                && let Some(t) = &self.transport
+            {
+                t.send(call);
             }
             ui.ctx().request_repaint();
             return;

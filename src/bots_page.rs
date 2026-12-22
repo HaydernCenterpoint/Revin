@@ -2832,7 +2832,10 @@ impl App {
             }
         }
 
-        if !self.chat.permissions.is_empty() {
+        if self.chat.permissions.first().is_some_and(requests::is_question) {
+            let left = area.center().x - col_w * 0.5 + 12.;
+            self.question_card(ui, left, col_w - 24., transcript_bottom - 10.);
+        } else if !self.chat.permissions.is_empty() {
             let comp_top = transcript_bottom;
             let pr = rect(pos2(area.center().x - col_w * 0.5 + 12., comp_top - 68.), col_w - 24., 58.);
             let mut permission_ui = child(ui, pr, "bot_permission_card");

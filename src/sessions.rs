@@ -155,7 +155,7 @@ impl Chat {
         })
     }
 
-    fn selection(&self) -> Option<Selection> {
+    pub(super) fn selection(&self) -> Option<Selection> {
         let id = self.id.clone()?;
         match self.backend {
             Backend::Local | Backend::Analysis(_) => Some(Selection::Remote(id)),
@@ -407,7 +407,11 @@ impl App {
                 ));
                 "Error"
             } else if changes.permission && !chat.permissions.is_empty() && p.show_permissions {
-                "Needs permission"
+                if chat.permissions.first().is_some_and(requests::is_question) {
+                    "Has a question"
+                } else {
+                    "Needs permission"
+                }
             } else if changes.finished && !changes.failed && !chat.stopped && p.show_finished {
                 "Finished"
             } else {
