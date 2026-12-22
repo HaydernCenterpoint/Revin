@@ -571,6 +571,93 @@ pub fn mode_rect(composer: Rect, left_offset: f32, width: f32) -> Rect {
     )
 }
 
+fn effort_note(value: &str) -> &'static str {
+    match value.to_ascii_lowercase().as_str() {
+        "none" | "off" => "No extra thinking",
+        "minimal" => "Barely thinks",
+        "low" => "Quick answers",
+        "medium" => "Everyday work",
+        "high" => "Harder tasks",
+        "xhigh" => "Complex problems",
+        "max" => "Thinks the longest",
+        _ => "",
+    }
+}
+
+/// Reasoning levels, unfolding below their row. Returns the one that was picked.
+fn effort_list(
+    ui: &mut Ui,
+    options: &[ConfigChoice],
+    current: &str,
+    open: bool,
+) -> Option<String> {
+    const ROW: f32 = 32.;
+    const PAD: f32 = 4.;
+    let t = motion::reveal(ui.ctx(), ui.scope_id().with("effort_list"), open);
+    if t <= 0.01 {
+        return None;
+    }
+    let full = options.len() as f32 * ROW + PAD * 2.;
+    let width = ui.available_width();
+    let (area, _) = ui.allocate_exact_size(vec2(width, (full + 4.) * t), Sense::hover());
+    let shown = Rect::from_min_max(area.min + vec2(0., 4. * t), area.max);
+    let mut list = child(ui, shown, "effort_rows");
+    list.set_clip_rect(shown.intersect(ui.clip_rect()));
+    list.multiply_opacity(t);
+    let ui = &mut list;
+    let card = rect(shown.min, width, full);
+    ui.painter().rect_filled(card, 9, theme::tint(9));
+    ui.painter()
+        .rect_stroke(card, 9, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+    let mut picked = None;
+    for (i, option) in options.iter().enumerate() {
+        let r = rect(
+            card.min + vec2(PAD, PAD + i as f32 * ROW),
+            width - PAD * 2.,
+            ROW,
+        );
+        let on = option.value.eq_ignore_ascii_case(current);
+        let resp = hit(ui, r, &format!("effort_{}", option.value));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &option.name));
+        let p = ui.painter();
+        if on {
+            p.rect_filled(r, 6, theme::primary().gamma_multiply(0.18));
+        }
+        // One bar per level, filled up to this one.
+        let bars = options.len();
+        let bar = (20. / bars as f32 - 1.5).max(1.5);
+        for n in 0..bars {
+            let height = 4. + 9. * (n + 1) as f32 / bars as f32;
+            let at = pos2(r.left() + 10. + n as f32 * (bar + 1.5), r.center().y + 6.5 - height);
+            let ink = match (n <= i, on) {
+                (true, true) => theme::primary(),
+                (true, false) => theme::fg2(),
+                _ => theme::tint(34),
+            };
+            p.rect_filled(rect(at, bar, height), 1, ink);
+        }
+        let ink = if on || resp.hovered() { theme::fg() } else { theme::fg2() };
+        let at = r.left_center() + vec2(42., 0.);
+        let font = if on { semi(13.) } else { FontId::proportional(13.) };
+        let name = centered_label(ui, at, &option.name, font, ink, 80.);
+        let end = r.right() - 28.;
+        let note = effort_note(&option.value);
+        let font = FontId::proportional(11.5);
+        if !note.is_empty() && name.right() + 10. + text_width(ui, note, font.clone()) <= end {
+            let at = pos2(end, r.center().y);
+            ui.painter().text(at, Align2::RIGHT_CENTER, note, font, theme::sub());
+        }
+        if on {
+            let at = r.right_center() - vec2(14., 0.);
+            snapicon::paint(ui.painter(), at, snapicon::Icon::Check, 10., theme::primary(), 0.);
+        }
+        if open && resp.clicked() {
+            picked = Some(option.value.clone());
+        }
+    }
+    picked
+}
+
 /// Maps an ACP mode option (its _meta icon or mode value) to its animated SnapIcon.
 pub fn mode_icon(choice: &ConfigChoice) -> snapicon::Icon {
     match choice.icon.as_str() {
@@ -1563,41 +1650,6 @@ fn card_style() -> Frame {
         })
 }
 
-fn effort_option_pill(ui: &mut Ui, label: &str, active: bool) -> Response {
-    let w = (text_width(ui, label, FontId::proportional(11.5)) + 16.).max(40.);
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 23.), Sense::click());
-    let fill = if active {
-        theme::primary().gamma_multiply(0.28)
-    } else {
-        theme::tint(8).lerp_to_gamma(
-            theme::tint(20),
-            motion::hover(ui.ctx(), &resp),
-        )
-    };
-    ui.painter().rect_filled(r, 6, fill);
-    ui.painter().rect_stroke(
-        r,
-        6,
-        Stroke::new(
-            1.,
-            if active {
-                theme::primary().gamma_multiply(0.75)
-            } else {
-                theme::tint(18)
-            },
-        ),
-        StrokeKind::Inside,
-    );
-    ui.painter().text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(11.5),
-        if active { theme::fg() } else { theme::fg2() },
-    );
-    resp.on_hover_cursor(CursorIcon::PointingHand)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_detail_card(
     ui: &mut Ui,
@@ -1727,7 +1779,7 @@ fn paint_detail_card(
                         }
                     });
             } else {
-                // Row 1: Reasoning Effort (Medium ⌄ -> inline effort selector)
+                // Row 1: Reasoning Effort (Medium ⌄ -> list that unfolds below)
                 if !thoughts.is_empty() {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
                     ui.painter()
@@ -1760,22 +1812,14 @@ fn paint_detail_card(
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         state.effort_open = !state.effort_open;
                     }
-                    if state.effort_open {
-                        ui.add_space(4.);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(5., 5.);
-                            for opt in &thoughts {
-                                let is_on = effective_thought.eq_ignore_ascii_case(&opt.value);
-                                if effort_option_pill(ui, &opt.name, is_on).clicked() {
-                                    if !is_current_group {
-                                        out.model = Some(model_id.to_string());
-                                    }
-                                    out.thought = Some(opt.value.clone());
-                                    state.effort_open = false;
-                                }
-                            }
-                        });
-                        ui.add_space(4.);
+                    if let Some(value) =
+                        effort_list(ui, &thoughts, effective_thought, state.effort_open)
+                    {
+                        if !is_current_group {
+                            out.model = Some(model_id.to_string());
+                        }
+                        out.thought = Some(value);
+                        state.effort_open = false;
                     }
                 }
 
