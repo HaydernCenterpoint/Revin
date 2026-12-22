@@ -1,0 +1,1341 @@
+//! A small crew of pixel otters that runs and jumps along the top of the composer. Every frame is
+//! drawn from shapes, so any act works in any outfit, and they react to what the agents do.
+use super::*;
+use serde::{Deserialize, Serialize};
+
+const W: usize = 64;
+const H: usize = 64;
+const MIDDLE: f32 = 32.;
+/// The feet stand on this row.
+const FLOOR: f32 = 62.;
+/// Pixel art moves in held steps.
+const FPS: f64 = 12.;
+
+type Ink = [u8; 3];
+const LINE: Ink = [40, 26, 22];
+const FUR: Ink = [178, 134, 98];
+const FUR_DARK: Ink = [142, 102, 72];
+const FUR_LIGHT: Ink = [208, 168, 130];
+const WHITE: Ink = [255, 252, 246];
+const SHADE: Ink = [230, 214, 194];
+const BLACK: Ink = [22, 22, 30];
+const PINK: Ink = [238, 142, 142];
+const BLUE: Ink = [52, 110, 236];
+const BLUE_LIGHT: Ink = [122, 172, 255];
+const NAVY: Ink = [34, 52, 104];
+const RED: Ink = [214, 58, 56];
+const RED_DARK: Ink = [158, 34, 42];
+const GOLD: Ink = [255, 200, 66];
+const ORANGE: Ink = [246, 140, 44];
+const GREEN: Ink = [84, 140, 84];
+const GREEN_DARK: Ink = [58, 104, 62];
+const PURPLE: Ink = [112, 78, 190];
+const PURPLE_DARK: Ink = [80, 52, 146];
+const TAN: Ink = [196, 160, 110];
+const TAN_DARK: Ink = [152, 118, 78];
+const STEEL: Ink = [126, 134, 150];
+const STEEL_LIGHT: Ink = [186, 194, 208];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outfit {
+    Classic,
+    Beanie,
+    Coder,
+    Bucket,
+    Santa,
+    Wizard,
+    Chef,
+    Detective,
+    Hero,
+    Ninja,
+    Pirate,
+    Builder,
+    Astronaut,
+    Royal,
+    Party,
+}
+
+impl Outfit {
+    pub const ALL: [Self; 15] = [
+        Self::Classic,
+        Self::Beanie,
+        Self::Coder,
+        Self::Bucket,
+        Self::Santa,
+        Self::Wizard,
+        Self::Chef,
+        Self::Detective,
+        Self::Hero,
+        Self::Ninja,
+        Self::Pirate,
+        Self::Builder,
+        Self::Astronaut,
+        Self::Royal,
+        Self::Party,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Beanie => "Winter",
+            Self::Coder => "Coder",
+            Self::Bucket => "Summer",
+            Self::Santa => "Santa",
+            Self::Wizard => "Wizard",
+            Self::Chef => "Chef",
+            Self::Detective => "Detective",
+            Self::Hero => "Hero",
+            Self::Ninja => "Ninja",
+            Self::Pirate => "Pirate",
+            Self::Builder => "Builder",
+            Self::Astronaut => "Astronaut",
+            Self::Royal => "Royal",
+            Self::Party => "Party",
+        }
+    }
+
+    /// The color of the clothes and of their shaded side. `None` is bare fur.
+    fn cloth(self) -> Option<(Ink, Ink)> {
+        Some(match self {
+            Self::Classic | Self::Party => return None,
+            Self::Beanie => (BLUE, NAVY),
+            Self::Coder => ([70, 74, 92], [48, 50, 66]),
+            Self::Bucket => (GREEN, GREEN_DARK),
+            Self::Santa => (RED, RED_DARK),
+            Self::Wizard => (PURPLE, PURPLE_DARK),
+            Self::Chef => (WHITE, SHADE),
+            Self::Detective => (TAN, TAN_DARK),
+            Self::Hero => (BLUE, NAVY),
+            Self::Ninja => ([52, 54, 70], [34, 36, 50]),
+            Self::Pirate => (RED, RED_DARK),
+            Self::Builder => (ORANGE, [204, 104, 24]),
+            Self::Astronaut => ([240, 244, 250], STEEL_LIGHT),
+            Self::Royal => ([150, 34, 58], [112, 20, 42]),
+        })
+    }
+
+    fn cape(self) -> Option<Ink> {
+        match self {
+            Self::Hero => Some(RED),
+            Self::Royal => Some(PURPLE),
+            Self::Wizard => Some(PURPLE_DARK),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Act {
+    Stand,
+    Walk,
+    Run,
+    /// Runs and leaps.
+    Leap,
+    Wave,
+    Type,
+    Think,
+    Ask,
+    Cheer,
+    Oops,
+    Sleep,
+}
+
+/// What the agents are doing, as far as the crew cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mood {
+    Calm,
+    Busy,
+    /// Someone waits for the user.
+    Ask,
+    Oops,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Eyes {
+    Open,
+    Shut,
+    Joy,
+    Worried,
+}
+
+struct Pose {
+    body: f32,
+    head: (f32, f32),
+    /// -1 looks left, 1 looks right.
+    turn: f32,
+    tail: f32,
+    arms: [(f32, f32); 2],
+    feet: [(f32, f32); 2],
+    eyes: Eyes,
+    look: (f32, f32),
+    /// 0 smiles, 1 is open, 2 is small, 3 is wavy.
+    mouth: usize,
+    cape: f32,
+}
+
+struct Canvas(Vec<Option<Ink>>);
+
+impl Canvas {
+    fn put(&mut self, x: f32, y: f32, ink: Ink) {
+        let (x, y) = (x.floor(), y.floor());
+        if x >= 0. && y >= 0. && x < W as f32 && y < H as f32 {
+            self.0[y as usize * W + x as usize] = Some(ink);
+        }
+    }
+
+    fn rows(&mut self, x: f32, y: f32, rows: &[&str], ink: impl Fn(char) -> Option<Ink>) {
+        for (dy, row) in rows.iter().enumerate() {
+            for (dx, mark) in row.chars().enumerate() {
+                if let Some(ink) = ink(mark) {
+                    self.put(x + dx as f32, y + dy as f32, ink);
+                }
+            }
+        }
+    }
+
+    /// Fills a shape and draws a one-pixel outline around it.
+    fn part(&mut self, inside: impl Fn(f32, f32) -> bool, paint: impl Fn(f32, f32) -> Ink) {
+        for y in 0..H {
+            for x in 0..W {
+                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if inside(cx, cy) {
+                    self.0[y * W + x] = Some(paint(cx, cy));
+                } else if [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)]
+                    .iter()
+                    .any(|(dx, dy)| inside(cx + dx, cy + dy))
+                {
+                    self.0[y * W + x] = Some(LINE);
+                }
+            }
+        }
+    }
+}
+
+fn ellipse(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> bool {
+    ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) <= 1.
+}
+
+fn limb(x: f32, y: f32, a: (f32, f32), b: (f32, f32), r: f32) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = (dx * dx + dy * dy).max(0.01);
+    let t = (((x - a.0) * dx + (y - a.1) * dy) / length).clamp(0., 1.);
+    (x - a.0 - dx * t).hypot(y - a.1 - dy * t) <= r
+}
+
+/// Distance to the edge of a hexagon, negative inside.
+fn hexagon(x: f32, y: f32, r: f32) -> f32 {
+    let (x, y) = (x.abs(), y.abs());
+    x.max(x * 0.5 + y * 0.866) - r
+}
+
+fn pose(act: Act, frame: u64, facing: f32, look: (f32, f32)) -> Pose {
+    // Held steps: `every` frames per value.
+    let step = |every: u64, values: &[f32]| values[(frame / every) as usize % values.len()];
+    let blink = matches!(frame % 53, 0 | 1) || matches!(frame % 139, 6 | 7);
+    let breath = step(7, &[0., 0., 1., 1.]);
+    let mut pose = Pose {
+        body: 0.,
+        head: (0., breath),
+        turn: 0.,
+        tail: step(3, &[0., 1., 2., 3., 2., 1., 0., 0., 0., 0.]),
+        arms: [(-10., 51.), (10., 51.)],
+        feet: [(-5.5, 60.), (5.5, 60.)],
+        eyes: if blink { Eyes::Shut } else { Eyes::Open },
+        look,
+        mouth: 0,
+        cape: step(4, &[0., 1.]),
+    };
+    // Legs and arms of a step, for the front and the back side.
+    let gait = |every: u64, stride: f32, lift: f32| {
+        let phase = step(every, &[0., 1., 2., 3.]);
+        let foot = |p: f32| match p as i32 % 4 {
+            0 => (stride, 60.),
+            1 => (0., 60.),
+            2 => (-stride, 60.),
+            _ => (0., 60. - lift),
+        };
+        (foot(phase), foot(phase + 2.), phase)
+    };
+    match act {
+        Act::Stand => {}
+        Act::Walk => {
+            let (a, b, phase) = gait(2, 4., 2.);
+            pose.turn = facing;
+            pose.feet = [(a.0 * facing - 2., a.1), (b.0 * facing + 2., b.1)];
+            pose.body = if phase as i32 % 2 == 1 { -1. } else { 0. };
+            pose.head = (facing, 0.);
+            pose.arms = [(-7. - a.0 * facing, 50.), (7. - b.0 * facing, 50.)];
+        }
+        Act::Run => {
+            let (a, b, phase) = gait(1, 7., 4.);
+            pose.turn = facing;
+            pose.feet = [(a.0 * facing - 1., a.1), (b.0 * facing + 1., b.1)];
+            pose.body = if phase as i32 % 2 == 1 { -2. } else { 0. };
+            pose.head = (3. * facing, if phase as i32 % 2 == 1 { 0. } else { 1. });
+            pose.arms = [(-6. - a.0 * facing, 47.), (6. - b.0 * facing, 47.)];
+            pose.mouth = 1;
+            pose.tail = 5. + step(1, &[0., 1., 2., 1.]);
+            pose.cape = 5. + step(1, &[0., 2., 1., 3.]);
+        }
+        Act::Leap => {
+            pose.turn = facing;
+            pose.feet = [(8. * facing, 57.), (-8. * facing, 59.)];
+            pose.head = (3. * facing, 0.);
+            pose.arms = [(-12., 38.), (12., 38.)];
+            pose.eyes = Eyes::Joy;
+            pose.mouth = 1;
+            pose.tail = 6. + step(2, &[0., 1., 2.]);
+            pose.cape = 8. + step(1, &[0., 1., 2.]);
+        }
+        Act::Wave => {
+            pose.arms[1] = (step(2, &[19., 22., 19., 16.]), step(2, &[31., 32., 31., 31.]));
+            pose.eyes = if frame % 20 < 14 { Eyes::Joy } else { Eyes::Open };
+            pose.mouth = 1;
+        }
+        Act::Type => {
+            pose.head = (0., step(4, &[1., 1., 2., 1.]));
+            pose.arms = [
+                (-5., step(1, &[53., 52., 53., 54.])),
+                (5., step(1, &[52., 53., 54., 53.])),
+            ];
+            pose.look = (step(7, &[-1., 0., 1., 0.]), 1.);
+        }
+        Act::Think => {
+            pose.head = (step(14, &[0., 1.]), breath);
+            pose.arms[1] = (6., 44. + breath);
+            pose.look = (step(20, &[1., -1.]), -1.);
+            pose.mouth = 2;
+        }
+        Act::Ask => {
+            pose.body = step(3, &[0., -2., 0., 0., 0.]);
+            pose.arms[1] = (19. + step(2, &[0., 1.]), 30.);
+            pose.mouth = 1;
+        }
+        Act::Cheer => {
+            let jump = step(1, &[0., 0., -2., -4., -5., -4., -2., 0.]);
+            pose.body = jump;
+            pose.head = (0., if jump == 0. { 1. } else { 0. });
+            let up = if jump < 0. { 31. } else { 37. };
+            pose.arms = [(-20., up), (20., up)];
+            pose.eyes = Eyes::Joy;
+            pose.mouth = 1;
+            pose.tail = step(1, &[0., 2., 4., 2.]);
+            pose.cape = -jump;
+        }
+        Act::Oops => {
+            pose.head = (step(2, &[0., -1., 0., 1., 0., 0., 0., 0.]), 1.);
+            pose.arms = [(-13., 36.), (13., 36.)];
+            pose.eyes = Eyes::Worried;
+            pose.mouth = 3;
+            pose.tail = 0.;
+        }
+        Act::Sleep => {
+            pose.body = 1.;
+            pose.head = (0., step(14, &[2., 2., 3., 3.]));
+            pose.eyes = Eyes::Shut;
+            pose.mouth = 2;
+            pose.tail = 0.;
+        }
+    }
+    pose
+}
+
+fn draw(outfit: Outfit, act: Act, frame: u64, facing: f32, look: (f32, f32)) -> Canvas {
+    let pose = pose(act, frame, facing, look);
+    let mut c = Canvas(vec![None; W * H]);
+    let b = pose.body;
+    let turn = pose.turn;
+    let (bx, by) = (MIDDLE, 49. + b);
+    let (hx, hy) = (MIDDLE + pose.head.0, 31. + b + pose.head.1);
+    // The tail is behind the way it runs.
+    let back = if turn > 0. { -1. } else { 1. };
+
+    if let Some(ink) = outfit.cape() {
+        let sway = pose.cape;
+        let shape = |x: f32, y: f32| {
+            let down = ((y - 41. - b) / 17.).clamp(0., 1.);
+            let shift = back * sway * down * if turn == 0. { 0. } else { 1.4 };
+            let half = 8.5 + 4. * down + if turn == 0. { sway * 0.4 * down } else { 0. };
+            (41. + b..58. + b - sway * 0.4).contains(&y) && (x - bx - shift).abs() < half
+        };
+        c.part(shape, |x, _| if (x as i32) % 5 == 0 { ink.map(|v| v / 4 * 3) } else { ink });
+    }
+
+    let tip = (bx + back * (22. + pose.tail * 0.3), 48. + b - pose.tail);
+    let knee = (bx + back * 18., 57. + b - pose.tail * 0.5);
+    c.part(
+        |x, y| limb(x, y, (bx + back * 6., 56. + b), knee, 3.) || limb(x, y, knee, tip, 2.4),
+        |_, y| if y < tip.1 + 1. { FUR_DARK } else { FUR },
+    );
+
+    // The leg on the far side, the body, then the near leg.
+    let legs = |c: &mut Canvas, i: usize| {
+        let (x, y) = pose.feet[i];
+        let hip = (bx + if i == 0 { -4. } else { 4. }, 57.5 + b);
+        let foot = (bx + x, y.min(60.));
+        let toe = foot.0 + turn * 1.5;
+        c.part(
+            |px, py| limb(px, py, hip, foot, 2.3) || ellipse(px, py, toe, foot.1, 4.2, 2.1),
+            |_, py| if py > foot.1 - 0.6 { FUR_DARK } else { FUR },
+        );
+    };
+    legs(&mut c, 0);
+    let cloth = outfit.cloth();
+    c.part(
+        |x, y| ellipse(x, y, bx, by, 10.5, 10.5),
+        |x, y| {
+            let shaded = x > bx + 6.;
+            if let Some((light, dark)) = cloth
+                && y < by + 6.5
+            {
+                return if shaded { dark } else { light };
+            }
+            if ellipse(x, y, bx + turn * 3., by + 1., 6.8, 8.5) {
+                if x > bx + 4. { SHADE } else { WHITE }
+            } else if shaded {
+                FUR_DARK
+            } else {
+                FUR
+            }
+        },
+    );
+    legs(&mut c, 1);
+    clothes(&mut c, outfit, bx + turn * 3., by);
+
+    let sleeve = cloth.map_or((FUR, FUR_DARK), |(light, dark)| match outfit {
+        // A vest leaves the arms free.
+        Outfit::Builder => (FUR, FUR_DARK),
+        _ => (light, dark),
+    });
+    let arm = |c: &mut Canvas, i: usize| {
+        let side = if i == 0 { -1. } else { 1. };
+        let shoulder = (bx + side * 8., 44.5 + b);
+        let hand = (bx + pose.arms[i].0, pose.arms[i].1 + b);
+        let glove = match outfit {
+            Outfit::Santa => WHITE,
+            Outfit::Astronaut => STEEL,
+            _ => FUR_DARK,
+        };
+        c.part(
+            |x, y| limb(x, y, shoulder, hand, 2.2),
+            |x, y| {
+                if (x - hand.0).hypot(y - hand.1) < 2.5 {
+                    glove
+                } else if side > 0. {
+                    sleeve.1
+                } else {
+                    sleeve.0
+                }
+            },
+        );
+    };
+    let front = |i: usize| pose.arms[i].1 < 41. || (act == Act::Think && i == 1);
+    for i in [0, 1] {
+        if !front(i) {
+            arm(&mut c, i);
+        }
+    }
+
+    for side in [-1., 1.] {
+        // The ear on the far side moves in.
+        let (ex, ey) = (hx + side * 14.5 - turn * 2., hy - 6.5);
+        c.part(
+            |x, y| ellipse(x, y, ex, ey, 3.6, 3.6),
+            |x, y| if ellipse(x, y, ex, ey + 0.5, 1.8, 1.8) { PINK } else { FUR },
+        );
+    }
+
+    // The face turns with the features, not with the skull.
+    let fx = hx + turn * 3.5;
+    c.part(
+        |x, y| ellipse(x, y, hx, hy, 16.4, 12.4),
+        |x, y| {
+            let (dx, dy) = (x - fx, y - hy);
+            let cheek = (dx.abs() - 6.).powi(2) / 74. + (dy - 5.5).powi(2) / 44.;
+            if cheek < 1. {
+                if x - hx > 10.5 || dy > 10. { SHADE } else { WHITE }
+            } else if cheek < 1.3 {
+                FUR_LIGHT
+            } else if x - hx > 12.5 {
+                FUR_DARK
+            } else if dy < -9.5 {
+                FUR_LIGHT
+            } else {
+                FUR
+            }
+        },
+    );
+    for side in [-1., 1.] {
+        for (x, y) in [(14., 4.), (15., 4.), (16., 3.), (17., 3.), (18., 3.), (14., 7.), (15., 7.), (16., 8.), (17., 8.)] {
+            c.put(fx + side * x - if side < 0. { 1. } else { 0. }, hy + y, LINE);
+        }
+    }
+    if outfit == Outfit::Ninja {
+        // The cloth covers the face below the eyes.
+        for y in 0..H {
+            for x in 0..W {
+                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                if ellipse(cx, cy, hx, hy, 16.4, 12.4) && (cy > hy + 4. || cy < hy - 7.5) {
+                    c.0[y * W + x] = Some(if cx - hx > 9. { [34, 36, 50] } else { [52, 54, 70] });
+                }
+            }
+        }
+    }
+
+    for side in [-1., 1.] {
+        let (gx, gy) = (fx + side * 7.5, hy - 1.5);
+        let patch = outfit == Outfit::Pirate && side > 0.;
+        for y in 0..H {
+            for x in 0..W {
+                let edge = hexagon(x as f32 + 0.5 - gx, y as f32 + 0.5 - gy, 6.6);
+                let at = y * W + x;
+                if c.0[at].is_none() {
+                    continue;
+                }
+                if (edge <= 0. && edge > -1.15) || (patch && edge <= 0.) {
+                    c.0[at] = Some(BLACK);
+                } else if edge <= -1.15
+                    && let Some(ink) = c.0[at]
+                {
+                    c.0[at] = Some(ink.map(|v| v + ((255 - v) as f32 * 0.28) as u8));
+                }
+            }
+        }
+        if !patch {
+            eye(&mut c, &pose, side, gx, gy);
+        }
+        if matches!(act, Act::Cheer | Act::Wave) && outfit != Outfit::Ninja {
+            let blush = fx + side * 11.5 - 1.;
+            c.put(blush, hy + 6., PINK);
+            c.put(blush + 1., hy + 6., PINK);
+        }
+    }
+    for x in [-1., 0.] {
+        c.put(fx + x, hy - 2., BLACK);
+    }
+
+    if outfit != Outfit::Ninja {
+        c.rows(fx - 3., hy + 2., &[".oo##.", "######", ".####.", "..##.."], |m| match m {
+            '#' => Some(BLACK),
+            'o' => Some([120, 120, 138]),
+            _ => None,
+        });
+        let mouth: &[&str] = [
+            &["#...##...#", ".###..###."][..],
+            &["#...##...#", ".########.", "..#pppp#..", "...####..."],
+            &["....##....", "...#..#..."],
+            &["....##....", ".##.##.##.", "#..#..#..#"],
+        ][pose.mouth];
+        c.rows(fx - 5., hy + 6., mouth, |m| match m {
+            '#' => Some(LINE),
+            'p' => Some(PINK),
+            _ => None,
+        });
+    }
+
+    hat(&mut c, outfit, hx, hy, fx, frame);
+    for i in [0, 1] {
+        if front(i) {
+            arm(&mut c, i);
+        }
+    }
+    extras(&mut c, act, frame);
+    c
+}
+
+fn eye(c: &mut Canvas, pose: &Pose, side: f32, gx: f32, gy: f32) {
+    let dark = |m: char| (m == '#').then_some(BLACK);
+    match pose.eyes {
+        Eyes::Open => {
+            let (x, y) = (gx + pose.look.0 * 1.4 - 1.5, gy + pose.look.1 * 1.2 - 1.5);
+            c.rows(x, y, &["o##", "###", "###", ".#."], |m| match m {
+                '#' => Some(BLACK),
+                'o' => Some([255; 3]),
+                _ => None,
+            });
+        }
+        Eyes::Shut => c.rows(gx - 1.5, gy, &["#..#", ".##."], dark),
+        Eyes::Joy => c.rows(gx - 1.5, gy - 1., &[".##.", "#..#"], dark),
+        Eyes::Worried => {
+            let rows: &[&str] = if side < 0. {
+                &["...#", ".##.", ".##."]
+            } else {
+                &["#...", ".##.", ".##."]
+            };
+            c.rows(gx - 1.5, gy - 2., rows, dark);
+        }
+    }
+}
+
+/// What is worn on the chest.
+fn clothes(c: &mut Canvas, outfit: Outfit, x: f32, y: f32) {
+    let on = |ink: Ink| move |m: char| (m == '#').then_some(ink);
+    match outfit {
+        Outfit::Classic | Outfit::Ninja => {}
+        Outfit::Beanie => {
+            for (dy, ink) in [(-7., RED), (-6., RED), (-5., RED_DARK)] {
+                c.rows(x - 8., y + dy, &["################"], on(ink));
+            }
+            c.rows(x + 3., y - 4., &["###", "###", "###", "###", "#.#"], on(RED));
+        }
+        Outfit::Coder => {
+            c.rows(x - 5., y - 1., &["..#....#..", ".#......#.", "#...##...#", ".#......#.", "..#....#.."], on(BLUE_LIGHT));
+            c.rows(x - 3., y - 6., &["#....#", "#....#", "#....#"], on(WHITE));
+        }
+        Outfit::Bucket => {
+            c.rows(x - 6., y - 3., &["#...#...#", ".#.#.#.#.", "..#...#..", "#...#...#"], on([240, 226, 150]));
+        }
+        Outfit::Santa => {
+            c.rows(x - 1., y - 7., &["###"; 9], on(WHITE));
+            c.rows(x - 9., y + 2., &["###################"; 2], on(BLACK));
+            c.rows(x - 2., y + 1., &["#####", "#...#", "#...#", "#####"], on(GOLD));
+        }
+        Outfit::Wizard => {
+            for (dx, dy) in [(-5., -3.), (3., 1.), (-3., 4.), (4., -5.)] {
+                c.rows(x + dx, y + dy, &[".#.", "###", ".#."], on(GOLD));
+            }
+        }
+        Outfit::Chef => {
+            for dy in [-5., -1., 3.] {
+                c.rows(x - 3., y + dy, &["##..##"], on(STEEL));
+            }
+            c.rows(x - 5., y - 8., &["##########", "..######.."], on(RED));
+        }
+        Outfit::Detective => {
+            c.rows(x - 6., y - 8., &["##........##", ".##......##.", "..##....##..", "...##..##..."], on(TAN_DARK));
+            c.rows(x - 9., y + 2., &["###################"], on([92, 66, 44]));
+        }
+        Outfit::Hero => {
+            c.rows(x - 5., y - 4., &["##########", "#########.", ".########.", "..######..", "...####...", "....##...."], on(GOLD));
+            c.rows(x - 2., y - 3., &["###.", "#..#", "###.", "#..#"], on(RED));
+        }
+        Outfit::Pirate => {
+            for dy in [-6., -2., 2.] {
+                c.rows(x - 9., y + dy, &["###################"; 2], on(WHITE));
+            }
+        }
+        Outfit::Builder => {
+            for dx in [-7., 5.] {
+                c.rows(x + dx, y - 7., &["##"; 13], on([236, 244, 120]));
+            }
+            c.rows(x - 9., y, &["###################"; 2], on([236, 244, 120]));
+        }
+        Outfit::Astronaut => {
+            c.rows(x - 5., y - 3., &["##########"; 6], on(STEEL));
+            c.rows(x - 4., y - 2., &["##"; 2], on(RED));
+            c.rows(x - 1., y - 2., &["##"; 2], on(GOLD));
+            c.rows(x + 2., y - 2., &["##"; 2], on(BLUE));
+            c.rows(x - 4., y + 1., &["########"], on(STEEL_LIGHT));
+        }
+        Outfit::Royal => {
+            c.rows(x - 1., y - 7., &["###"; 12], on(WHITE));
+            for dy in [-6., -2., 2.] {
+                c.put(x, y + dy, BLACK);
+            }
+        }
+        Outfit::Party => {
+            c.rows(x - 5., y - 7., &["##......##", "####..####", "####..####", "##......##"], on(RED));
+            c.rows(x - 1., y - 6., &["##"; 2], on(RED_DARK));
+        }
+    }
+}
+
+fn hat(c: &mut Canvas, outfit: Outfit, x: f32, y: f32, face: f32, frame: u64) {
+    let on = |ink: Ink| move |m: char| (m == '#').then_some(ink);
+    // The top of the skull.
+    let top = y - 12.;
+    let shade = |light: Ink, dark: Ink| move |px: f32, _: f32| if px > x + 5. { dark } else { light };
+    match outfit {
+        Outfit::Classic => {
+            for (dx, dy) in [(-8., 1.), (-3., 0.), (2., 0.), (7., 1.)] {
+                c.put(x + dx, top + dy - 1., LINE);
+                c.put(x + dx + 1., top + dy - 2., LINE);
+            }
+        }
+        Outfit::Beanie => {
+            c.part(
+                |px, py| ellipse(px, py, x, top + 4., 13., 10.) && py < top + 3.,
+                |px, _| if (px as i32) % 3 == 0 { NAVY } else { BLUE },
+            );
+            c.part(
+                |px, py| (px - x).abs() < 14. && (top + 1. ..top + 5.).contains(&py),
+                |px, _| if (px as i32) % 3 == 0 { BLUE } else { BLUE_LIGHT },
+            );
+            c.part(|px, py| ellipse(px, py, x, top - 7.5, 3.2, 3.2), |_, _| WHITE);
+        }
+        Outfit::Coder => {
+            c.part(
+                |px, py| {
+                    let r = ((px - x) / 17.).powi(2) + ((py - y) / 15.).powi(2);
+                    (0.86..1.12).contains(&r) && py < y - 3.
+                },
+                |_, py| if py < top { [255, 172, 90] } else { ORANGE },
+            );
+            for side in [-1., 1.] {
+                let ex = x + side * 16.;
+                c.part(|px, py| (px - ex).abs() < 3. && (py - y).abs() < 5., |px, _| {
+                    if px > ex { [204, 104, 24] } else { ORANGE }
+                });
+            }
+        }
+        Outfit::Bucket => {
+            c.part(|px, py| {
+                let half = 9. + (py - top + 6.) * 0.35;
+                (top - 6. ..top + 2.).contains(&py) && (px - x).abs() < half
+            }, shade(GREEN, GREEN_DARK));
+            c.part(|px, py| {
+                let half = 13. + (py - top) * 0.9;
+                (top + 1. ..top + 5.).contains(&py) && (px - x).abs() < half
+            }, shade([106, 164, 104], GREEN));
+        }
+        Outfit::Santa => {
+            let sway = [0., 1.][(frame / 6) as usize % 2];
+            c.part(
+                |px, py| {
+                    let up = (top + 2. - py) / 13.;
+                    let bend = up.max(0.).powi(2) * (9. + sway);
+                    (0. ..1.).contains(&up) && (px - x - bend).abs() < 12. * (1. - up * 0.8)
+                },
+                shade(RED, RED_DARK),
+            );
+            c.part(|px, py| ellipse(px, py, x + 10. + sway, top - 10., 2.8, 2.8), |_, _| WHITE);
+            c.part(|px, py| (px - x).abs() < 14.5 && (top + 1. ..top + 5.).contains(&py), |_, _| WHITE);
+        }
+        Outfit::Wizard => {
+            c.part(
+                |px, py| {
+                    let up = (top + 2. - py) / 18.;
+                    (0. ..1.).contains(&up) && (px - x - up * up * 3.).abs() < 10.5 * (1. - up * 0.92)
+                },
+                shade(PURPLE, PURPLE_DARK),
+            );
+            c.part(|px, py| ellipse(px, py, x, top + 2.5, 18., 2.4), shade(PURPLE, PURPLE_DARK));
+            let twinkle = if (frame / 4) % 3 == 0 { WHITE } else { GOLD };
+            c.rows(x - 4., top - 5., &[".#.", "###", ".#."], on(twinkle));
+            c.rows(x + 1., top - 10., &["#"], on(GOLD));
+        }
+        Outfit::Chef => {
+            c.part(
+                |px, py| {
+                    [(-7., -5.), (0., -8.), (7., -5.)]
+                        .iter()
+                        .any(|(dx, dy)| ellipse(px, py, x + dx, top + dy, 6., 5.5))
+                },
+                shade(WHITE, SHADE),
+            );
+            c.part(
+                |px, py| (px - x).abs() < 10. && (top - 3. ..top + 3.).contains(&py),
+                |px, _| if (px as i32) % 4 == 0 { SHADE } else { WHITE },
+            );
+        }
+        Outfit::Detective => {
+            c.part(
+                |px, py| ellipse(px, py, x, top + 3., 13., 9.5) && py < top + 3.,
+                |px, py| if (px as i32 + py as i32) % 4 == 0 { TAN_DARK } else { TAN },
+            );
+            c.part(|px, py| ellipse(px, py, x, top + 3., 17.5, 2.2), |_, _| TAN_DARK);
+            c.rows(x - 2., top - 7., &["####"], on(TAN_DARK));
+        }
+        Outfit::Hero => {
+            // A mask behind the glasses.
+            for px in 0..W {
+                for py in 0..H {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let on_face = ellipse(cx, cy, x, y, 16.4, 12.4);
+                    let lens = [-7.5, 7.5].iter().any(|dx| hexagon(cx - face - dx, cy - y + 1.5, 6.6) <= 0.);
+                    if on_face && !lens && (y - 7. ..y + 1.).contains(&cy) {
+                        c.0[py * W + px] = Some(RED);
+                    }
+                }
+            }
+            c.rows(x - 2., top - 3., &["..##", ".##.", "###."], on(LINE));
+        }
+        Outfit::Ninja => {
+            c.rows(x - 14., y - 9., &["############################"; 3], on(RED));
+            c.rows(x - 4., y - 9., &["########", "#......#", "########"], on(STEEL_LIGHT));
+            let flap = [0., 1., 2., 1.][(frame / 2) as usize % 4];
+            let side = if face > x { -1. } else { 1. };
+            for (i, dx) in [16., 18., 20., 22.].into_iter().enumerate() {
+                let wave = if i % 2 == 0 { flap } else { 2. - flap };
+                c.rows(x + side * dx - 1., y - 9. + wave, &["##", "##"], on(RED));
+            }
+        }
+        Outfit::Pirate => {
+            c.part(
+                |px, py| {
+                    let dx = (px - x).abs();
+                    let up = 9. - dx * 0.55 + if dx > 11. { (dx - 11.) * 1.1 } else { 0. };
+                    dx < 17. && py < top + 4. && py > top + 2. - up
+                },
+                |_, py| if py > top + 2. { GOLD } else { [40, 40, 54] },
+            );
+            c.rows(x - 3., top - 5., &[".####.", "#.##.#", "######", ".#..#."], on(WHITE));
+        }
+        Outfit::Builder => {
+            c.part(
+                |px, py| ellipse(px, py, x, top + 4., 13.5, 11.) && py < top + 3.,
+                |px, _| if (px - x).abs() < 2. { [255, 232, 150] } else if px > x + 7. { [224, 164, 40] } else { GOLD },
+            );
+            c.part(|px, py| (px - x).abs() < 16. && (top + 2. ..top + 4.5).contains(&py), |_, _| GOLD);
+        }
+        Outfit::Astronaut => {
+            // A glass bowl: only its rim and a glint, so the face stays clear.
+            for py in 0..H {
+                for px in 0..W {
+                    let (cx, cy) = (px as f32 + 0.5, py as f32 + 0.5);
+                    let r = ((cx - x) / 21.).powi(2) + ((cy - y + 1.) / 17.5).powi(2);
+                    if (0.87..1.).contains(&r) {
+                        c.0[py * W + px] = Some(if cx < x { [226, 240, 255] } else { [168, 196, 226] });
+                    } else if (1. ..1.1).contains(&r) {
+                        c.0[py * W + px] = Some(LINE);
+                    }
+                }
+            }
+            c.rows(x - 14., y - 11., &["..##", ".##.", "##..", "#..."], on(WHITE));
+        }
+        Outfit::Royal => {
+            c.part(
+                |px, py| {
+                    let dx = (px - x).abs();
+                    let spike = ((px - x).rem_euclid(7.) - 3.5).abs() * 1.7;
+                    dx < 10.5 && py < top + 3. && py > top - 8. + spike
+                },
+                |px, py| if py > top + 0.5 || px > x + 6. { [226, 160, 40] } else { GOLD },
+            );
+            for (dx, ink) in [(-7., RED), (0., BLUE), (6., GREEN)] {
+                c.rows(x + dx - 1., top, &["##", "##"], on(ink));
+            }
+        }
+        Outfit::Party => {
+            c.part(
+                |px, py| {
+                    let up = (top + 3. - py) / 16.;
+                    (0. ..1.).contains(&up) && (px - x - 2.).abs() < 8. * (1. - up * 0.95)
+                },
+                |px, py| [PINK, WHITE, BLUE_LIGHT][((px + py) / 3.) as usize % 3],
+            );
+            let fluff = if (frame / 3) % 2 == 0 { GOLD } else { ORANGE };
+            c.rows(x, top - 15., &[".##.", "####", "####", ".##."], on(fluff));
+        }
+    }
+}
+
+/// Things around the otter: a laptop, thoughts, sparks.
+fn extras(c: &mut Canvas, act: Act, frame: u64) {
+    let on = |ink: Ink| move |m: char| (m == '#').then_some(ink);
+    match act {
+        Act::Type => {
+            c.part(
+                |x, y| (22. ..42.).contains(&x) && (53. ..61.).contains(&y),
+                |x, y| if y < 54. || x < 23. { STEEL_LIGHT } else { STEEL },
+            );
+            let lit = if (frame / 3) % 2 == 0 { BLUE_LIGHT } else { WHITE };
+            c.rows(30., 55., &["..##", "##..", "##..", "..##"], on(lit));
+            for x in 19..45 {
+                c.put(x as f32, 61., LINE);
+            }
+            for i in 0..3_u64 {
+                let age = (frame + i * 5) % 15;
+                if age < 9 {
+                    let x = [14., 47., 51.][i as usize];
+                    c.rows(x, 50. - age as f32, &["##"], on(if i == 1 { GOLD } else { BLUE_LIGHT }));
+                }
+            }
+        }
+        Act::Think => {
+            let count = (frame / 4) % 5;
+            for i in 0..count.min(3) {
+                let (x, y) = [(50., 23.), (53., 18.), (57., 11.)][i as usize];
+                let r = [1.2, 1.9, 3.2][i as usize];
+                c.part(|px, py| ellipse(px, py, x, y, r, r), |_, _| WHITE);
+            }
+            if count > 2 {
+                c.rows(55., 10., &["#.#.#"], on(BLUE));
+            }
+        }
+        Act::Ask => {
+            c.part(|x, y| (50. ..58.).contains(&x) && (6. ..17.).contains(&y), |_, _| GOLD);
+            c.rows(53., 8., &["##", "##", "##", "##", "..", "##"], on(LINE));
+        }
+        Act::Cheer => {
+            for i in 0..5_u64 {
+                let age = (frame + i * 3) % 12;
+                let (x, y) = [(5., 22.), (57., 20.), (9., 11.), (53., 10.), (59., 36.)][i as usize];
+                let ink = [GOLD, BLUE_LIGHT, PINK, GOLD, ORANGE][i as usize];
+                match age {
+                    0 | 1 => c.put(x + 1., y + 1., ink),
+                    2..=4 => c.rows(x, y, &[".#.", "###", ".#."], on(ink)),
+                    5 => c.rows(x, y, &["#.#", "...", "#.#"], on(ink)),
+                    _ => {}
+                }
+            }
+        }
+        Act::Oops => {
+            let y = 22. + ((frame / 2) % 6) as f32;
+            c.rows(51., y, &[".#.", "###", "###", ".#."], on(BLUE_LIGHT));
+        }
+        Act::Sleep => {
+            for i in 0..3_u64 {
+                let age = (frame / 2 + i * 5) % 15;
+                let (x, y) = (48. + (age / 2) as f32, 22. - age as f32 * 1.2);
+                let rows: &[&str] = if age > 7 {
+                    &["####", "..#.", ".#..", "####"]
+                } else {
+                    &["###", ".#.", "###"]
+                };
+                if age < 13 {
+                    c.rows(x, y, rows, on(BLUE_LIGHT));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn image(canvas: &Canvas) -> ColorImage {
+    let pixels = canvas.0.iter().map(|ink| {
+        ink.map_or(Color32::TRANSPARENT, |[r, g, b]| Color32::from_rgb(r, g, b))
+    });
+    ColorImage::new([W, H], pixels.collect())
+}
+
+/// Who comes out, from Settings > Appearance.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Crew {
+    pub on: bool,
+    pub count: f32,
+    pub outfits: Vec<Outfit>,
+}
+
+impl Default for Crew {
+    fn default() -> Self {
+        Self {
+            on: true,
+            count: 3.,
+            outfits: Outfit::ALL.to_vec(),
+        }
+    }
+}
+
+const LEAP: u64 = 9;
+
+#[derive(Clone)]
+struct Actor {
+    outfit: Outfit,
+    x: f32,
+    facing: f32,
+    act: Act,
+    since: u64,
+    until: u64,
+}
+
+impl Actor {
+    /// How far off the ground a leap is.
+    fn air(&self, tick: u64) -> f32 {
+        if self.act != Act::Leap {
+            return 0.;
+        }
+        let p = (tick.saturating_sub(self.since) as f32 / LEAP as f32).min(1.);
+        (18. * 4. * p * (1. - p)).round()
+    }
+
+    fn play(&mut self, act: Act, tick: u64, ticks: u64) {
+        (self.act, self.since, self.until) = (act, tick, tick + ticks);
+    }
+}
+
+/// A small generator, so the crew does not need a crate for its whims.
+fn dice(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed >> 20
+}
+
+fn next_act(mood: Mood, first: bool, roll: u64) -> (Act, u64) {
+    let length = 14 + roll / 100 % 30;
+    match (mood, roll % 100) {
+        (Mood::Ask, _) => (Act::Ask, 24),
+        (Mood::Oops, _) => (Act::Oops, 24),
+        (Mood::Busy, _) if first => (Act::Type, 60),
+        (Mood::Busy, 0..=44) => (Act::Run, length),
+        (Mood::Busy, 45..=69) => (Act::Leap, LEAP),
+        (Mood::Busy, 70..=84) => (Act::Think, 40),
+        (_, 0..=29) => (Act::Walk, length + 14),
+        (_, 30..=54) => (Act::Run, length),
+        (_, 55..=71) => (Act::Leap, LEAP),
+        (_, 72..=81) => (Act::Wave, 26),
+        _ => (Act::Stand, length + 20),
+    }
+}
+
+/// Moves everyone by one tick. `width` is the length of the ground in art pixels.
+fn advance(crew: &mut [Actor], mood: Mood, tick: u64, width: f32, seed: &mut u64) {
+    const EDGE: f32 = 20.;
+    for i in 0..crew.len() {
+        let others: Vec<(f32, Act)> = crew
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, other)| (other.x, other.act))
+            .collect();
+        let me = &mut crew[i];
+        if tick >= me.until {
+            // Landing from a leap keeps the run going.
+            if me.act == Act::Leap && dice(seed) % 3 > 0 {
+                me.play(Act::Run, tick, 12);
+            } else {
+                let roll = dice(seed);
+                let (act, ticks) = next_act(mood, i == 0, roll);
+                me.play(act, tick, ticks);
+                if roll / 7 % 3 == 0 {
+                    me.facing = -me.facing;
+                }
+            }
+        }
+        let speed = match me.act {
+            Act::Walk => 1.,
+            Act::Run => 3.,
+            Act::Leap => 4.,
+            _ => 0.,
+        };
+        me.x += speed * me.facing;
+        if me.x < EDGE || me.x > width - EDGE {
+            me.x = me.x.clamp(EDGE, (width - EDGE).max(EDGE));
+            me.facing = -me.facing;
+        }
+        // Someone in the way is a reason to jump.
+        let blocked = others.iter().any(|(x, act)| {
+            let ahead = (x - me.x) * me.facing;
+            (14. ..26.).contains(&ahead) && !matches!(act, Act::Run | Act::Leap)
+        });
+        if me.act == Act::Run && blocked {
+            me.play(Act::Leap, tick, LEAP);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Stage {
+    crew: Vec<Actor>,
+    looks: Vec<(TextureHandle, (Outfit, Act, u64, i32, i32, i32))>,
+    wanted: Crew,
+    tick: u64,
+    seed: u64,
+    mood: Mood,
+    active: f64,
+    pointer: Option<Pos2>,
+    slept: bool,
+}
+
+fn frame_key(actor: &Actor, tick: u64, look: (f32, f32)) -> (Outfit, Act, u64, i32, i32, i32) {
+    let frame = tick - actor.since;
+    (actor.outfit, actor.act, frame, actor.facing as i32, look.0 as i32, look.1 as i32)
+}
+
+fn picture(key: (Outfit, Act, u64, i32, i32, i32)) -> ColorImage {
+    let (outfit, act, frame, facing, x, y) = key;
+    image(&draw(outfit, act, frame, facing as f32, (x as f32, y as f32)))
+}
+
+const NAP: f64 = 75.;
+
+/// One art pixel, in points, so that it covers whole screen pixels.
+fn unit(ctx: &Context) -> f32 {
+    let scale = ctx.pixels_per_point();
+    (scale * 0.85).round().max(1.) / scale
+}
+
+/// Lets the crew loose on the line from `left` to `right` at height `y`.
+pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32, mood: Mood, wanted: &Crew) {
+    let ctx = ui.ctx().clone();
+    let unit = unit(&ctx);
+    let scale = ctx.pixels_per_point();
+    let width = (right - left) / unit;
+    let count = (wanted.count.round() as usize).min(wanted.outfits.len()).min((width / 60.) as usize);
+    if !wanted.on || count == 0 {
+        return;
+    }
+    let key = Id::unique(("mascots", id));
+    let (now, pointer, focused, touched) = ui.input(|i| {
+        (i.time, i.pointer.pos, i.focused, i.pointer.pressed || !i.events.is_empty())
+    });
+    let still = appearance::motion_scale() <= 0.;
+    let clock = (now * FPS) as u64;
+    let mut stage = ctx.data(|d| d.get_temp::<Option<Stage>>(key)).flatten();
+    if stage.as_ref().is_none_or(|stage| stage.wanted != *wanted || stage.crew.len() != count) {
+        let mut seed = chrono::Utc::now().timestamp_millis() as u64 | 1;
+        let start = dice(&mut seed) as usize;
+        let crew: Vec<Actor> = (0..count)
+            .map(|i| Actor {
+                outfit: wanted.outfits[(start + i) % wanted.outfits.len()],
+                x: width * (i as f32 + 0.5) / count as f32,
+                facing: if dice(&mut seed) % 2 == 0 { 1. } else { -1. },
+                act: Act::Wave,
+                since: clock,
+                until: clock + 14 + i as u64 * 9,
+            })
+            .collect();
+        let looks = crew.iter().map(|actor| {
+            let look = frame_key(actor, clock, (0., 0.));
+            (ctx.load_texture("mascot", picture(look), TextureOptions::NEAREST), look)
+        });
+        stage = Some(Stage {
+            looks: looks.collect(),
+            crew,
+            wanted: wanted.clone(),
+            tick: clock,
+            seed,
+            mood,
+            active: now,
+            pointer,
+            slept: false,
+        });
+    }
+    let Some(mut stage) = stage else { return };
+    if touched || pointer != stage.pointer || mood != Mood::Calm {
+        stage.active = now;
+        stage.pointer = pointer;
+    }
+    if stage.mood != mood {
+        // Finished work is worth a party. Other news is acted on at once.
+        let done = stage.mood == Mood::Busy && mood == Mood::Calm;
+        for (i, actor) in stage.crew.iter_mut().enumerate() {
+            if done {
+                actor.play(Act::Cheer, clock, 32 + i as u64 * 4);
+            } else {
+                actor.until = clock;
+            }
+        }
+        stage.mood = mood;
+    }
+    let sleepy = mood == Mood::Calm && now - stage.active > NAP;
+    if sleepy != stage.slept {
+        stage.slept = sleepy;
+        for actor in &mut stage.crew {
+            let act = if sleepy { Act::Sleep } else { Act::Stand };
+            actor.play(act, clock, if sleepy { u64::MAX / 2 } else { 8 });
+        }
+    }
+    if still {
+        stage.tick = clock;
+    }
+    // After a pause the crew carries on from where it was.
+    if clock > stage.tick + 24 {
+        let gap = clock - stage.tick;
+        for actor in &mut stage.crew {
+            actor.since += gap;
+            actor.until = actor.until.saturating_add(gap);
+        }
+        stage.tick = clock;
+    }
+    while stage.tick < clock {
+        stage.tick += 1;
+        advance(&mut stage.crew, mood, stage.tick, width, &mut stage.seed);
+    }
+
+    let snap = |v: f32| (v * scale).round() / scale;
+    let size = vec2(W as f32, H as f32) * unit;
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    for i in 0..stage.crew.len() {
+        let actor = &mut stage.crew[i];
+        let foot = pos2(left + actor.x * unit, y - actor.air(clock) * unit);
+        let corner = pos2(snap(foot.x - MIDDLE * unit), snap(foot.y - (FLOOR - 1.) * unit));
+        let r = Rect::from_min_size(corner, size);
+        let target = Rect::from_center_size(r.center() + vec2(0., 6. * unit), size * vec2(0.5, 0.75));
+        let resp = ui.interact(target, key.with(i), Sense::click());
+        if resp.clicked() {
+            stage.active = now;
+            let act = if actor.act == Act::Wave { Act::Cheer } else { Act::Wave };
+            actor.play(act, clock, 26);
+        }
+        let name = actor.outfit.name();
+        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
+        let actor = &stage.crew[i];
+        let look = pointer.map_or((0., 0.), |p| {
+            let d = p - r.center();
+            let far = d.length().max(1.);
+            let reach = (far / 60.).min(1.);
+            ((d.x / far * reach).round(), (d.y / far * reach).round())
+        });
+        let wanted = frame_key(actor, clock.max(actor.since), look);
+        let (texture, shown) = &mut stage.looks[i];
+        if *shown != wanted {
+            texture.set(picture(wanted), TextureOptions::NEAREST);
+            *shown = wanted;
+        }
+        ui.painter().image(texture.id(), r, uv, Color32::WHITE);
+    }
+    ctx.data_mut(|d| d.insert_temp(key, Some(stage)));
+    if !still && focused {
+        // Sleeping otters let the app rest too.
+        let wait = if sleepy { 0.6 } else { 1. / FPS };
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+}
+
+/// How much room the crew needs above the ground, in points.
+pub fn height(ctx: &Context) -> f32 {
+    58. * unit(ctx)
+}
+
+/// The outfits to pick from.
+pub fn wardrobe(ui: &mut Ui, crew: &mut Crew) {
+    let ctx = ui.ctx().clone();
+    let art = vec2(W as f32, H as f32) * unit(&ctx);
+    let tile = vec2(art.x.max(74.) + 8., art.y + 28.);
+    let columns = ((ui.available_width() + 6.) / (tile.x + 6.)).max(1.) as usize;
+    let now = ui.input(|i| i.time);
+    for row in Outfit::ALL.chunks(columns) {
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), tile.y), Sense::hover());
+        for (i, outfit) in row.iter().enumerate() {
+            let r = Rect::from_min_size(line.min + vec2(i as f32 * (tile.x + 6.), 0.), tile);
+            let on = crew.outfits.contains(outfit);
+            let resp = hit(ui, r, outfit.name());
+            let ink = if on { theme::primary() } else { theme::border() };
+            if on {
+                ui.painter().rect_filled(r, 8, theme::primary().gamma_multiply(0.1));
+            }
+            ui.painter().rect_stroke(r, 8, Stroke::new(1., ink), StrokeKind::Inside);
+            let hover = resp.contains_pointer();
+            let frame = if hover { (now * FPS) as u64 % 48 } else { 3 };
+            let act = if hover { Act::Wave } else { Act::Stand };
+            let id = Id::unique(("wardrobe", outfit.name()));
+            type Slot = (TextureHandle, (Act, u64));
+            let mut slot = ctx.data(|d| d.get_temp::<Slot>(id)).unwrap_or_else(|| {
+                let first = image(&draw(*outfit, act, frame, 1., (0., 0.)));
+                (ctx.load_texture("outfit", first, TextureOptions::NEAREST), (act, frame))
+            });
+            if slot.1 != (act, frame) {
+                slot.0.set(image(&draw(*outfit, act, frame, 1., (0., 0.))), TextureOptions::NEAREST);
+                slot.1 = (act, frame);
+            }
+            let place = Rect::from_min_size(pos2(r.center().x - art.x / 2., r.top() + 4.), art);
+            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+            let tint = Color32::WHITE.gamma_multiply(if on || hover { 1. } else { 0.45 });
+            ui.painter().image(slot.0.id(), place, uv, tint);
+            let at = pos2(r.center().x, r.bottom() - 13.);
+            let font = FontId::proportional(12.);
+            let ink = if on { theme::fg() } else { theme::sub() };
+            ui.painter().text(at, Align2::CENTER_CENTER, outfit.name(), font, ink);
+            ctx.data_mut(|d| d.insert_temp(id, slot));
+            if hover {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(1. / FPS));
+            }
+            if resp.clicked() {
+                if on {
+                    crew.outfits.retain(|worn| worn != outfit);
+                } else {
+                    crew.outfits.push(*outfit);
+                }
+            }
+        }
+        ui.add_space(6.);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTS: [Act; 11] = [
+        Act::Stand,
+        Act::Walk,
+        Act::Run,
+        Act::Leap,
+        Act::Wave,
+        Act::Type,
+        Act::Think,
+        Act::Ask,
+        Act::Cheer,
+        Act::Oops,
+        Act::Sleep,
+    ];
+
+    #[test]
+    fn every_outfit_is_its_own_and_every_act_moves() {
+        let looks: Vec<_> = Outfit::ALL
+            .iter()
+            .map(|outfit| draw(*outfit, Act::Stand, 3, 1., (0., 0.)).0)
+            .collect();
+        for (i, look) in looks.iter().enumerate() {
+            assert!(looks[..i].iter().all(|other| other != look), "{:?}", Outfit::ALL[i]);
+        }
+        for act in ACTS {
+            let frames: Vec<_> = (0..24).map(|f| draw(Outfit::Hero, act, f, 1., (0., 0.)).0).collect();
+            assert!(frames.iter().any(|frame| *frame != frames[0]), "{act:?} stands still");
+            for frame in frames {
+                let filled = frame.iter().flatten().count();
+                assert!((1000..3200).contains(&filled), "{act:?} {filled}");
+            }
+        }
+        // It faces the way it runs.
+        let run = |facing| draw(Outfit::Classic, Act::Run, 0, facing, (0., 0.)).0;
+        assert_ne!(run(1.), run(-1.));
+    }
+
+    #[test]
+    fn the_crew_stays_on_the_composer_and_jumps_over_each_other() {
+        let actor = |x, act| Actor {
+            outfit: Outfit::Classic,
+            x,
+            facing: 1.,
+            act,
+            since: 0,
+            until: 1000,
+        };
+        let mut seed = 7;
+        let mut crew = [actor(60., Act::Run), actor(100., Act::Stand)];
+        let mut leapt = false;
+        for tick in 1..30 {
+            advance(&mut crew, Mood::Calm, tick, 400., &mut seed);
+            leapt |= crew[0].act == Act::Leap && crew[0].air(tick + 4) > 10.;
+        }
+        assert!(leapt);
+        let mut crew = [actor(60., Act::Run), actor(200., Act::Walk), actor(300., Act::Stand)];
+        let mut acts = Vec::new();
+        for tick in 1000..6000 {
+            advance(&mut crew, Mood::Calm, tick, 400., &mut seed);
+            for me in &crew {
+                assert!((20. ..=380.).contains(&me.x), "{}", me.x);
+                if !acts.contains(&me.act) {
+                    acts.push(me.act);
+                }
+            }
+        }
+        assert!(acts.len() >= 5, "{acts:?}");
+        advance(&mut crew, Mood::Busy, 9000, 400., &mut seed);
+        assert_eq!(crew[0].act, Act::Type);
+    }
+
+    /// `MASCOT_OUT=folder` writes a sheet of all outfits and strips of all acts.
+    #[test]
+    #[ignore = "writes preview images"]
+    fn preview() {
+        let out = PathBuf::from(std::env::var_os("MASCOT_OUT").unwrap());
+        let strip = |name: &str, frames: Vec<Canvas>| {
+            let mut strip = image::RgbaImage::new((W * frames.len()) as u32, H as u32);
+            for (f, canvas) in frames.into_iter().enumerate() {
+                for (i, ink) in canvas.0.into_iter().enumerate() {
+                    if let Some([r, g, b]) = ink {
+                        let (x, y) = (f * W + i % W, i / W);
+                        strip.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
+                    }
+                }
+            }
+            strip.save(out.join(format!("{name}.png"))).unwrap();
+        };
+        for outfit in Outfit::ALL {
+            let mut all = vec![draw(outfit, Act::Stand, 3, 1., (0., 0.))];
+            all.extend((0..4).map(|f| draw(outfit, Act::Run, f, 1., (0., 0.))));
+            all.push(draw(outfit, Act::Leap, 3, -1., (0., 0.)));
+            all.extend((0..8).map(|f| draw(outfit, Act::Cheer, f, 1., (0., 0.))));
+            strip(outfit.name(), all);
+        }
+        for act in ACTS {
+            strip(&format!("{act:?}"), (0..16).map(|f| draw(Outfit::Classic, act, f, 1., (0., 0.))).collect());
+        }
+    }
+}

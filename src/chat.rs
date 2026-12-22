@@ -2434,6 +2434,13 @@ impl App {
         if self.chat.auth_needed {
             transcript_bottom -= self.sign_in_card(ui, left, col_w, transcript_bottom);
         }
+        let crew = self.prefs.desktop.look.mascots.clone();
+        // Cards above the composer take the ground away.
+        let ground = transcript_bottom + 1.;
+        let open_ground = crew.on && !running_cloud && transcript_bottom - top > 220.;
+        if open_ground {
+            transcript_bottom -= mascot::height(ui.ctx()) * 0.55;
+        }
         let history = Rect::from_x_y_ranges(area.x_range(), top..=transcript_bottom);
         let messages = Rect::from_x_y_ranges(left..=left + col_w, history.y_range());
         self.quote_transcript(ui, messages);
@@ -2485,6 +2492,20 @@ impl App {
             }
         }
         self.chat_composer(ui, composer, running_cloud);
+        if open_ground {
+            let mood = if !self.chat.permissions.is_empty() {
+                mascot::Mood::Ask
+            } else if self.chat.waiting {
+                mascot::Mood::Busy
+            } else if matches!(self.chat.items.last(), Some(ChatItem::Notice(text)) if text.starts_with("Error")) {
+                mascot::Mood::Oops
+            } else {
+                mascot::Mood::Calm
+            };
+            let y = if ground < composer.top() - 24. { ground } else { composer.top() };
+            let (left, right) = (composer.left() + 8., composer.right() - 8.);
+            mascot::show(ui, ("chat", self.chat.tab_id), left, right, y, mood, &crew);
+        }
     }
 
     /// Call controls like the Devin app's call pill: mute, Devin's audio, status, live waveform, hang up.

@@ -62,6 +62,7 @@ pub struct Look {
     pub wallpaper_cover: f32,
     /// Changed colors by theme name.
     pub colors: BTreeMap<String, Colors>,
+    pub mascots: mascot::Crew,
     home: Vec<HomeBlock>,
     hidden: Vec<HomeBlock>,
 }
@@ -79,6 +80,7 @@ impl Default for Look {
             wallpaper: None,
             wallpaper_cover: 0.35,
             colors: BTreeMap::new(),
+            mascots: Default::default(),
             home: HOME.to_vec(),
             hidden: Vec::new(),
         }
@@ -480,6 +482,15 @@ impl App {
             let look = &mut self.prefs.desktop.look;
             slider(ui, "Corner roundness", "0 is square, 1 is the default", &mut look.roundness, (0., 2.), 0.1);
             slider(ui, "Animation length", "0 turns animations off", &mut look.motion, (0., 2.), 0.1);
+        });
+        section(ui, "Mascots", |ui| {
+            let crew = &mut self.prefs.desktop.look.mascots;
+            app_settings::switch(ui, "Otters on the composer", "They run, jump and react to your agents", &mut crew.on);
+            if crew.on {
+                slider(ui, "How many", "Narrow windows show fewer", &mut crew.count, (1., 6.), 1.);
+                ui.add_space(6.);
+                mascot::wardrobe(ui, crew);
+            }
         });
         section(ui, "Background", |ui| self.background_settings(ui));
         section(ui, "Home", |ui| self.home_settings(ui));

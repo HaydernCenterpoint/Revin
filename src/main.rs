@@ -38,6 +38,7 @@ mod ide;
 mod ide_unix;
 #[cfg(windows)]
 mod ide_win;
+mod mascot;
 mod model_picker;
 mod motion;
 mod native;

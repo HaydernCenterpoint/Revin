@@ -269,6 +269,15 @@ impl App {
                 self.home_header(ui, composer);
                 self.composer_tray(ui, composer);
                 self.composer(ui, composer);
+                // Between the title and the Cloud and Local switch.
+                let crew = &self.prefs.desktop.look.mascots;
+                let mood = if self.background.iter().any(|tab| tab.chat.waiting) {
+                    mascot::Mood::Busy
+                } else {
+                    mascot::Mood::Calm
+                };
+                let (left, right) = (composer.left() + 110., composer.right() - 140.);
+                mascot::show(ui, "home", left, right, composer.top(), mood, crew);
                 let agents_top = composer.bottom() + harness::TRAY_H + 22.;
                 if agents_h > 0. {
                     let r = rect(pos2(col_left, agents_top), grid.width, agents_h);
