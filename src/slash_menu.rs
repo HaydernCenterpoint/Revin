@@ -56,6 +56,7 @@ const LOCAL_STARTER_COMMANDS: &[(&str, &str, &str, &str, &[&str])] = &[
 pub enum ClientSlash<'a> {
     SideChat(&'a str),
     Queue(&'a str),
+    Swarm(&'a str),
 }
 
 pub fn parse_client_slash(text: &str) -> Option<ClientSlash<'_>> {
@@ -72,6 +73,8 @@ pub fn parse_client_slash(text: &str) -> Option<ClientSlash<'_>> {
         Some(ClientSlash::SideChat(tail))
     } else if cmd.eq_ignore_ascii_case("queue") {
         Some(ClientSlash::Queue(tail))
+    } else if cmd.eq_ignore_ascii_case("swarm") {
+        Some(ClientSlash::Swarm(tail))
     } else {
         None
     }
@@ -264,6 +267,21 @@ impl App {
         let mut skills = Vec::new();
 
         if include_commands {
+            if !self.cloud_mode {
+                let about = "Split a goal between free SWE models that work side by side";
+                commands.push(SlashEntry {
+                    name: "swarm".into(),
+                    title: "swarm".into(),
+                    detail: about.into(),
+                    description: about.into(),
+                    hint: "<goal>".into(),
+                    source_path: String::new(),
+                    aliases: Vec::new(),
+                    icon: "users".into(),
+                    is_skill: false,
+                    action: SlashAction::Insert,
+                });
+            }
             if self.chatting {
                 if self.chat.id.is_some() {
                     commands.push(SlashEntry {
@@ -740,6 +758,7 @@ mod tests {
         assert_eq!(parse_client_slash("/btw what is this?"), Some(ClientSlash::SideChat("what is this?")));
         assert_eq!(parse_client_slash("  /sidechat   check logs"), Some(ClientSlash::SideChat("check logs")));
         assert_eq!(parse_client_slash("/btw"), Some(ClientSlash::SideChat("")));
+        assert_eq!(parse_client_slash("/swarm add dark mode"), Some(ClientSlash::Swarm("add dark mode")));
         assert_eq!(parse_client_slash("/queue run tests next"), Some(ClientSlash::Queue("run tests next")));
         assert_eq!(parse_client_slash("tell me /btw"), None);
         assert_eq!(parse_client_slash("/plan build x"), None);

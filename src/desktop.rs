@@ -205,6 +205,8 @@ pub struct Desktop {
     pub settings_search: String,
     pub(super) agent_filter: String,
     gallery: marketplace::Gallery,
+    pub(super) plugins: plugins::Plugins,
+    pub(crate) swarm: Option<sessions::swarm::Swarm>,
     pub(super) shortcut_filter: String,
     editor_settings: bool,
     pub(super) modified_shortcuts: bool,

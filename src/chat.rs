@@ -373,6 +373,7 @@ impl App {
         self.poll_ide();
 
         self.poll_tabs();
+        self.poll_swarm();
         self.poll_call();
         self.poll_bots_page();
     }
@@ -1063,6 +1064,8 @@ impl Chat {
                     ui.multiply_opacity(t);
                     match item {
                         ChatItem::User(body) => {
+                            let shown = sessions::swarm::readable_prompt(body);
+                            let body = shown.as_ref().unwrap_or(body);
                             let fill = if theme::is_light() {
                                 Color32::from_gray(238)
                             } else {
@@ -1144,7 +1147,8 @@ impl Chat {
                                 _ => false,
                             };
                             if !structured {
-                                chat_markdown::show(ui, body, theme::fg());
+                                let plan = sessions::swarm::readable_plan(body);
+                                chat_markdown::show(ui, plan.as_deref().unwrap_or(body), theme::fg());
                             }
                             if can_apply
                                 && let Some(edit) = &self.inline_edit
@@ -1626,7 +1630,15 @@ impl App {
             }
             None => {}
         }
-        if self.chat.waiting {
+        let sending = send_clicked || do_send || do_queue || enter_send;
+        if sending
+            && let Some(slash_menu::ClientSlash::Swarm(goal)) =
+                slash_menu::parse_client_slash(&self.draft)
+        {
+            let goal = goal.to_owned();
+            self.draft.clear();
+            self.start_swarm(goal);
+        } else if self.chat.waiting {
             self.stop_if_requested(ui, send_clicked || do_stop);
             let shortcut = has_draft
                 && !self.editor.picker_open()
@@ -2018,10 +2030,31 @@ impl App {
         let tool = &params["toolCall"];
         let req_id = ui.scope_id().with(("perm_inline", req["id"].to_string()));
         let details_id = req_id.with("details_open");
-        let has_input = !tool["rawInput"].is_null();
+        let input = if tool["rawInput"].is_null() {
+            self.chat.items.iter().rev().find_map(|item| match item {
+                ChatItem::Tool(call) if tool["toolCallId"] == call.id.as_str() => Some(call.input.clone()),
+                _ => None,
+            })
+        } else {
+            Some(format!("{:#}", tool["rawInput"]))
+        }
+        .unwrap_or_default();
+        let has_input = !input.is_empty();
         let show_details = has_input
             && ui.data(|d| d.get_temp::<bool>(details_id).unwrap_or(false));
-        let title = tool["title"].as_str().unwrap_or("Tool request");
+        // Devin names the tool in the call before the request, not in the request itself.
+        let known = self.chat.items.iter().rev().find_map(|item| match item {
+            ChatItem::Tool(call) if tool["toolCallId"] == call.id.as_str() => {
+                Some(call.title.clone())
+            }
+            _ => None,
+        });
+        let known_title = known.unwrap_or_default();
+        let title = tool["title"].as_str().unwrap_or(if known_title.is_empty() {
+            "Tool request"
+        } else {
+            &known_title
+        });
         let title_rows = (text_width(ui, title, FontId::proportional(13.))
             / (col_w - 64.).max(80.))
         .ceil()
@@ -2111,7 +2144,7 @@ impl App {
                             ui.set_width(ui.available_width());
                             ScrollArea::vertical().max_height(88.).show(ui, |ui| {
                                 ui.label(
-                                    RichText::new(format!("{:#}", tool["rawInput"]))
+                                    RichText::new(input.as_str())
                                         .monospace()
                                         .size(11.5)
                                         .color(theme::fg2()),
@@ -2124,6 +2157,7 @@ impl App {
                     let mut first_id = None;
                     let mut reject = None;
                     let mut always = None;
+                    let mut others = Vec::new();
                     if let Some(options) = params["options"].as_array() {
                         for (i, opt) in options.iter().enumerate() {
                             let (Some(id), Some(name)) =
@@ -2150,9 +2184,11 @@ impl App {
                                 format!("{name}  {}", requests::hint("Enter"))
                             } else if opt["kind"] == "allow_always" && always.is_none() {
                                 always = Some(id.to_owned());
-                                format!("{name}  {}", requests::hint("Shift+Enter"))
+                                format!("{}  {}", short(name, 40), requests::hint("Shift+Enter"))
                             } else {
-                                name.to_owned()
+                                // Devin can offer seven scopes. The rest go in a menu.
+                                others.push((id.to_owned(), name.to_owned()));
+                                continue;
                             };
                             let button = if i == 0 {
                                 Button::new(RichText::new(label).color(theme::on_primary()))
@@ -2161,10 +2197,21 @@ impl App {
                             } else {
                                 Button::new(label).corner_radius(7)
                             };
-                            if ui.add(button).clicked() {
+                            if ui.add(button).on_hover_text(name).clicked() {
                                 answer = Some(Some(id.to_owned()));
                             }
                         }
+                    }
+                    if !others.is_empty() {
+                        let more = ui.add(Button::new("More…").corner_radius(7));
+                        Popup::menu(&more).id(req_id.with("more")).show(|ui| {
+                            for (id, name) in &others {
+                                if ui.button(short(name, 90)).clicked() {
+                                    answer = Some(Some(id.clone()));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                     if ui
                         .add(Button::new("Reject  [Esc]").corner_radius(7))
@@ -2303,6 +2350,11 @@ impl App {
                 rect(pos2(left, top - (1. - t) * 10.), col_w, plan_h),
             );
             top += plan_h + 18.;
+        }
+        let swarm_h = self.swarm_height();
+        if swarm_h > 0. {
+            self.swarm_card(ui, rect(pos2(left, top), col_w, swarm_h));
+            top += swarm_h + 18.;
         }
         let running_cloud = theme::desktop()
             && self.chat.is_cloud()

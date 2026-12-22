@@ -44,6 +44,7 @@ mod native;
 mod ui;
 mod pages;
 mod pictures;
+mod plugins;
 mod platform;
 mod pull_request;
 mod quotes;
@@ -1456,6 +1457,11 @@ impl App {
             self.notice = "Type a prompt first.".into();
             return;
         }
+        if run && let Some(slash_menu::ClientSlash::Swarm(goal)) = slash_menu::parse_client_slash(&prompt) {
+            self.draft.clear();
+            self.start_swarm(goal.to_owned());
+            return;
+        }
         if !run {
             if !self.attachments.is_empty() {
                 self.park_chat();
@@ -2059,6 +2065,7 @@ impl App {
         self.editor.guard_exit(ui.ctx());
         pictures::viewer(&ctx);
         self.undo_dialog(&ctx);
+        self.plugin_dialog(&ctx);
         if let Some(url) = ctx.memory_mut(|m| m.link.take()) {
             self.browse(&url);
         }

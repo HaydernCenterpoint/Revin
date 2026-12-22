@@ -1,5 +1,6 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
 mod connection;
+pub(crate) mod swarm;
 mod queue;
 pub use queue::QueueManager;
 

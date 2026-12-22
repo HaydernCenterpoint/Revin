@@ -35,6 +35,22 @@ pub struct McpServer {
     pub error: String,
 }
 
+impl McpServer {
+    /// The scope Devin removes it from. Servers in other programs' files stay there.
+    pub fn removable(&self) -> Option<&'static str> {
+        let path = self.source_path.replace('\\', "/").to_lowercase();
+        if path.ends_with("/.devin/mcp_config.local.json") {
+            Some("local")
+        } else if path.ends_with("/.devin/mcp_config.json") {
+            Some("project")
+        } else if path.ends_with("/devin/mcp_config.json") {
+            Some("user")
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RuleItem {
     pub name: String,
@@ -59,6 +75,94 @@ pub struct PluginItem {
     pub version: String,
     pub state: String,
     pub active: bool,
+    pub source: String,
+    /// "3 skills, 1 MCP server"
+    pub contents: String,
+    /// Required by the organization.
+    pub managed: bool,
+}
+
+impl PluginItem {
+    fn parse(p: &Value) -> Option<Self> {
+        let source = &p["source"];
+        let count = |key: &str| p["assets"][key].as_array().map_or(0, Vec::len);
+        let contents = [
+            ("skills", "skill"),
+            ("rules", "rule"),
+            ("hooks", "hook"),
+            ("mcpServers", "MCP server"),
+        ]
+        .into_iter()
+        .filter(|(key, _)| count(key) > 0)
+        .map(|(key, one)| format!("{} {one}{}", count(key), if count(key) == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>();
+        let origins = p["origins"].as_array().into_iter().flatten();
+        Some(Self {
+            name: p["name"].as_str()?.to_string(),
+            version: p["version"].as_str().unwrap_or_default().to_string(),
+            state: p["state"].as_str().unwrap_or_default().to_string(),
+            active: p["active"].as_bool().unwrap_or(false),
+            source: ["repo", "url", "path"]
+                .iter()
+                .find_map(|key| source[*key].as_str())
+                .unwrap_or_default()
+                .to_string(),
+            contents: contents.join(", "),
+            managed: origins
+                .filter(|origin| origin["required"] == true)
+                .any(|origin| origin["tier"] != "user" && !origin["tier"].is_null()),
+        })
+    }
+
+    /// `devin-playbooks` reads as "Devin playbooks".
+    pub fn title(&self) -> String {
+        let words = self.name.replace(['-', '_'], " ");
+        let mut letters = words.chars();
+        letters
+            .next()
+            .map(|first| first.to_uppercase().chain(letters).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn origin(&self) -> &str {
+        if self.managed {
+            "Installed by your organization"
+        } else {
+            "Installed for you"
+        }
+    }
+}
+
+/// A hook or a custom subagent, as text to show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extra {
+    pub name: String,
+    pub detail: String,
+    pub path: String,
+}
+
+impl Extra {
+    fn list(all: &Value, name: &[&str], detail: &[&str]) -> Vec<Self> {
+        let read = |item: &Value, keys: &[&str]| -> Vec<String> {
+            keys.iter()
+                .filter_map(|key| match &item[*key] {
+                    Value::String(text) if !text.is_empty() => Some(text.clone()),
+                    Value::Array(all) if !all.is_empty() => {
+                        let words: Vec<_> = all.iter().filter_map(Value::as_str).collect();
+                        Some(words.join(", "))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let all = all.as_array().into_iter().flatten();
+        all.map(|item| Self {
+            name: read(item, name).into_iter().next().unwrap_or_else(|| "Unnamed".into()),
+            detail: read(item, detail).join(" · "),
+            path: read(item, &["sourcePath", "path"]).into_iter().next().unwrap_or_default(),
+        })
+        .collect()
+    }
 }
 
 pub fn parse_session_list(result: &Value) -> Vec<RemoteSession> {
@@ -103,6 +207,8 @@ enum HubReq {
     Rules,
     Skills,
     Plugins,
+    Hooks,
+    Subagents,
     Mutate,
 }
 
@@ -124,6 +230,8 @@ pub struct Hub {
     /// Cached non-skill slash commands learned from a local ACP session.
     pub commands: Vec<SlashCommand>,
     pub plugins: Vec<PluginItem>,
+    pub hooks: Vec<Extra>,
+    pub subagents: Vec<Extra>,
     pub last_error: String,
     mcp_toggle_rx: Option<Receiver<io::Result<String>>>,
 }
@@ -185,6 +293,8 @@ impl Default for Hub {
             skills: Vec::new(),
             commands: Vec::new(),
             plugins: Vec::new(),
+            hooks: Vec::new(),
+            subagents: Vec::new(),
             last_error: String::new(),
             mcp_toggle_rx: None,
         }
@@ -266,6 +376,16 @@ impl Hub {
         self.call(
             HubReq::Plugins,
             "_cognition.ai/plugins/list",
+            json!({ "cwd": cwd_s }),
+        );
+        self.call(
+            HubReq::Hooks,
+            "_cognition.ai/hooks/list",
+            json!({ "cwd": cwd_s }),
+        );
+        self.call(
+            HubReq::Subagents,
+            "_cognition.ai/subagents/list",
             json!({ "cwd": cwd_s }),
         );
     }
@@ -484,18 +604,16 @@ impl Hub {
             }
             HubReq::Plugins => {
                 if let Some(arr) = res["plugins"].as_array() {
-                    self.plugins = arr
-                        .iter()
-                        .filter_map(|p| {
-                            Some(PluginItem {
-                                name: p["name"].as_str()?.to_string(),
-                                version: p["version"].as_str().unwrap_or_default().to_string(),
-                                state: p["state"].as_str().unwrap_or_default().to_string(),
-                                active: p["active"].as_bool().unwrap_or(false),
-                            })
-                        })
-                        .collect();
+                    self.plugins = arr.iter().filter_map(PluginItem::parse).collect();
                 }
+            }
+            HubReq::Hooks => {
+                let detail = ["matcher", "command", "commandPreview", "pluginName", "providerLabel"];
+                self.hooks = Extra::list(&res["hooks"], &["events", "event", "actionName"], &detail);
+            }
+            HubReq::Subagents => {
+                let detail = ["description", "model"];
+                self.subagents = Extra::list(&res["subagents"], &["name"], &detail);
             }
             HubReq::Mutate => {}
         }
@@ -505,6 +623,21 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_say_where_they_come_from() {
+        let plugin = PluginItem::parse(&json!({"name": "devin-playbooks", "state": "installed", "active": true,
+            "source": {"kind": "github", "repo": "a/b"}, "origins": [{"tier": "enterprise", "required": true}],
+            "assets": {"skills": [{}, {}], "mcpServers": [{}]}}))
+        .unwrap();
+        assert!(plugin.managed);
+        assert_eq!((plugin.title().as_str(), plugin.source.as_str()), ("Devin playbooks", "a/b"));
+        assert_eq!(plugin.contents, "2 skills, 1 MCP server");
+        let hooks = json!([{"events": ["Stop", "SessionStart"], "command": "x", "sourcePath": "p"}]);
+        let hooks = Extra::list(&hooks, &["events"], &["matcher", "command"]);
+        let hook = Extra { name: "Stop, SessionStart".into(), detail: "x".into(), path: "p".into() };
+        assert_eq!(hooks, [hook]);
+    }
 
     #[test]
     fn hub_lists_sessions_and_extensions_without_warming_tools() {

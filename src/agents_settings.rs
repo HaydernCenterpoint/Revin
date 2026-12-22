@@ -142,6 +142,7 @@ impl App {
     }
 
     pub(super) fn poll_agents(&mut self) {
+        self.poll_plugins();
         while let Ok(event) = self.desktop.agent_store.rx.try_recv() {
             let store = &mut self.desktop.agent_store;
             match event {

@@ -12,13 +12,15 @@ pub enum ToolsTab {
     Plugins,
     Skills,
     Rules,
+    Hooks,
+    Subagents,
 }
 
 impl ToolsTab {
     pub(super) fn for_theme(self) -> Self {
         match (theme::desktop(), self) {
             (true, RulesSkills) => Rules,
-            (false, Plugins | Skills | Rules) => RulesSkills,
+            (false, Plugins | Skills | Rules | Hooks | Subagents) => RulesSkills,
             _ => self,
         }
     }
@@ -28,14 +30,14 @@ const CUSTOMIZE: &[(ToolsTab, Icon, &str, &str)] = &[
     (Plugins, Icon::Folder, "Plugins", "plugins"),
     (Skills, Icon::Zap, "Skills", "skills"),
     (Mcp, Icon::Wrench, "MCPs", "mcps"),
+    (Hooks, Icon::Code, "Hooks", "hooks"),
     (Rules, Icon::FileText, "Rules", "rules"),
+    (Subagents, Icon::Users, "Subagents", "subagents"),
     (Models, Icon::Sparkles, "Models", ""),
     (Account, Icon::Gauge, "Account & billing", ""),
 ];
 
 pub(super) const HOSTED: &[(Icon, &str, &str)] = &[
-    (Icon::Code, "Hooks", "/customize?tab=hooks"),
-    (Icon::Users, "Subagents", "/customize?tab=subagents"),
     (Icon::BookOpen, "Memory", "/customize?tab=memory"),
     (Icon::Cloud, "Cloud Setup", "/customize?tab=cloud-setup"),
 ];
@@ -185,11 +187,11 @@ impl App {
             .iter()
             .map(|tab| match tab {
                 ToolsTab::Mcp if compact => "MCP".into(),
-                RulesSkills | Plugins | Skills | Rules if compact => "Rules & skills".into(),
+                RulesSkills | Plugins | Skills | Rules | Hooks | Subagents if compact => "Rules & skills".into(),
                 ToolsTab::Account if compact => "Billing".into(),
                 ToolsTab::Mcp => format!("MCP servers  {}", self.hub.mcp_servers.len()),
                 ToolsTab::Models => format!("Models  {}", self.catalog.models.len()),
-                RulesSkills | Plugins | Skills | Rules => {
+                RulesSkills | Plugins | Skills | Rules | Hooks | Subagents => {
                     format!(
                         "Rules & skills  {}",
                         self.hub.rules.len() + self.hub.skills.len()
@@ -222,6 +224,7 @@ impl App {
         let refresh = hit(ui, refresh_r.shrink(2.), "tools_refresh")
             .on_hover_text("Refresh MCP servers, models, skills and billing");
         if refresh.clicked() {
+            self.refresh_marketplace();
             self.refresh_tools();
         }
         art::glyph_resp(
@@ -253,7 +256,9 @@ impl App {
         match self.tools_tab {
             Mcp => self.tools_mcp(body),
             Models => self.tools_models(body),
-            Plugins => self.installed_plugins(body, focus_filter),
+            Plugins => self.plugins_page(body, focus_filter),
+            Hooks => self.hooks_page(body),
+            Subagents => self.subagents_page(body),
             RulesSkills | Skills | Rules => self.tools_rules_skills(body),
             Account => self.tools_account(body),
         }
@@ -321,14 +326,13 @@ impl App {
             .auto_shrink([false, false])
             .show(&mut nav, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
-                let (primary, extra) = CUSTOMIZE.split_at(4);
+                let (primary, extra) = CUSTOMIZE.split_at(6);
                 for &(tab, icon, name, _) in primary {
                     if navigation_item(ui, compact, icon, name, self.tools_tab == tab).clicked() {
                         self.open_tools(tab);
                     }
                     let hosted = match tab {
-                        Mcp => &HOSTED[..1],
-                        Rules => &HOSTED[1..],
+                        Subagents => HOSTED,
                         _ => continue,
                     };
                     for &(icon, name, path) in hosted {
@@ -361,13 +365,11 @@ impl App {
                         vec2(24., 24.),
                     );
                     let add = hit(ui, plus, "install_plugin")
-                        .on_hover_text("Install plugins in Devin Cloud");
+                        .on_hover_text("Browse the marketplace");
                     art::icon_resp(ui, plus.center(), Icon::Plus, 14., theme::fg2(), &add);
                     if add.clicked() {
-                        self.browse(&format!(
-                            "{}/customize?tab=plugins&scope=personal&browse=true",
-                            account::DEVIN_WEB
-                        ));
+                        self.open_tools(Plugins);
+                        self.skill_filter.clear();
                     }
                     let mut selected = None;
                     for plugin in &self.hub.plugins {
@@ -400,57 +402,7 @@ impl App {
         let plugins = self.tools_tab == Plugins;
         let mut focus_filter = false;
         if plugins {
-            let org = &self.cloud.snap.billing.org_name;
-            let prefix = if width >= 365. {
-                "Install plugins for"
-            } else {
-                "Plugins"
-            };
-            let title =
-                centered_label(ui, pos2(x, y), prefix, semi(17.), theme::fg(), width - 190.);
-            let picker = rect(title.right_center() + vec2(4., -14.), 80., 28.);
-            let scope =
-                hit(ui, picker, "plugin_scope").on_hover_text("Choose where to install plugins");
-            let color = if theme::is_light() {
-                theme::primary()
-            } else {
-                Color32::from_rgb(70, 181, 255)
-            };
-            ui.painter().text(
-                picker.left_center() + vec2(4., 0.),
-                Align2::LEFT_CENTER,
-                "Myself",
-                semi(17.),
-                color,
-            );
-            art::chevron(
-                ui.painter(),
-                picker.right_center() - vec2(10., 0.),
-                Vec2::Y,
-                color,
-            );
-            if !org.is_empty() && width > 440. {
-                let start = picker.right_center() + vec2(7., 0.);
-                centered_label(
-                    ui,
-                    start,
-                    &format!("in {org}"),
-                    FontId::proportional(17.),
-                    theme::fg2(),
-                    x + width - start.x - 100.,
-                );
-            }
-            motion::menu(&scope, 195., |ui| {
-                for (name, target) in [("Myself", "personal"), ("Organization", "organization")] {
-                    if ui.button(name).clicked() {
-                        self.browse(&format!(
-                            "{}/customize?tab=plugins&scope={target}&browse=true",
-                            account::DEVIN_WEB
-                        ));
-                        ui.close();
-                    }
-                }
-            });
+            centered_label(ui, pos2(x, y), name, semi(17.), theme::fg(), width - 120.);
             let search = hit(
                 ui,
                 rect(pos2(x + width - 94., y - 14.), 28., 28.),
@@ -485,6 +437,7 @@ impl App {
             &refresh,
         );
         if refresh.clicked() {
+            self.refresh_marketplace();
             self.refresh_tools();
         }
         if !slug.is_empty() {
@@ -522,7 +475,7 @@ impl App {
         self.tool_content(&mut body, focus_filter);
     }
 
-    fn tool_list(ui: &mut Ui, id: impl std::hash::Hash, contents: impl FnOnce(&mut Ui)) {
+    pub(super) fn tool_list(ui: &mut Ui, id: impl std::hash::Hash, contents: impl FnOnce(&mut Ui)) {
         let bounds = ui.available_rect_before_wrap();
         let pane = Rect::from_x_y_ranges(ui.clip_rect().x_range(), bounds.y_range());
         let mut list = child(ui, pane, "tool_list");
@@ -534,6 +487,7 @@ impl App {
         if !self.hub.ready && !self.hub.last_error.is_empty() {
             ui.label(RichText::new(&self.hub.last_error).color(theme::red()));
         }
+        self.add_server(ui);
         if self.hub.mcp_servers.is_empty() {
             ui.label(
                 RichText::new(if self.hub.loading {
@@ -546,6 +500,8 @@ impl App {
             return;
         }
         let mut toggle: Option<(String, bool)> = None;
+        let mut sign_in = None;
+        let mut remove = None;
         let mut open_path: Option<PathBuf> = None;
         Self::tool_list(ui, "mcp_list", |ui| {
             for s in &self.hub.mcp_servers {
@@ -577,6 +533,14 @@ impl App {
                             if ui.button(if s.disabled { "Enable" } else { "Disable" }).clicked() {
                                 toggle = Some((s.id.clone(), s.disabled));
                             }
+                            if let Some(scope) = s.removable()
+                                && ui.button("Remove").clicked()
+                            {
+                                remove = Some((s.id.clone(), scope));
+                            }
+                            if s.transport != "stdio" && !s.disabled && ui.button("Sign in").clicked() {
+                                sign_in = Some(s.id.clone());
+                            }
                             if !s.source_path.is_empty() && ui.button("Open config").clicked() {
                                 open_path = Some(PathBuf::from(&s.source_path));
                             }
@@ -605,6 +569,12 @@ impl App {
         }
         if let Some(path) = open_path {
             self.open_file_in_editor(path);
+        }
+        if let Some(name) = sign_in {
+            self.sign_in_server(name);
+        }
+        if let Some((name, scope)) = remove {
+            self.remove_server(name, scope);
         }
     }
 
@@ -716,138 +686,6 @@ impl App {
             }
             self.notice = format!("Default model set to {model_id}");
         }
-    }
-
-    fn installed_plugins(&mut self, ui: &mut Ui, focus_filter: bool) {
-        ui.label(RichText::new("Bundles of skills, rules, hooks, MCPs, and subagents installed across cloud and local").size(13.).color(theme::fg2()));
-        ui.add_space(18.);
-        let search_id = ui.make_persistent_id("plugin_search");
-        if focus_filter
-            || !self.skill_filter.is_empty()
-            || ui.data(|data| data.get_temp::<bool>(search_id).unwrap_or_default())
-        {
-            let (field, _) =
-                ui.allocate_exact_size(vec2(ui.available_width().min(360.), 30.), Sense::hover());
-            let search = search_field(ui, field, &mut self.skill_filter, "Search plugins");
-            if focus_filter {
-                search.request_focus();
-            }
-            let focused = search.has_focus() || focus_filter;
-            ui.data_mut(|data| data.insert_temp(search_id, focused));
-            ui.add_space(12.);
-        }
-        let filter = self.skill_filter.trim().to_lowercase();
-        let plugins: Vec<_> = self
-            .hub
-            .plugins
-            .iter()
-            .filter(|plugin| plugin.name.to_lowercase().contains(&filter))
-            .collect();
-        Self::tool_list(
-            ui,
-            "installed_plugins",
-            |ui| {
-                let columns = if ui.available_width() >= 540. { 2 } else { 1 };
-                ui.spacing_mut().item_spacing = vec2(28., 2.);
-                if plugins.is_empty() {
-                    if self.hub.loading {
-                        let fill = theme::desktop_card();
-                        let (heading, _) = ui.allocate_exact_size(vec2(96., 20.), Sense::hover());
-                        ui.painter().rect_filled(heading, 6, fill);
-                        ui.add_space(10.);
-                        for _ in 0..2 {
-                            ui.columns(columns, |panes| {
-                                for pane in panes {
-                                    let (row, _) = pane.allocate_exact_size(
-                                        vec2(pane.available_width(), 52.),
-                                        Sense::hover(),
-                                    );
-                                    let start = row.left_center() - vec2(0., 18.);
-                                    pane.painter().rect_filled(rect(start, 36., 36.), 8, fill);
-                                    for (dy, fraction) in [(3., 0.39), (23., 0.61)] {
-                                        pane.painter().rect_filled(
-                                            rect(
-                                                start + vec2(46., dy),
-                                                (row.width() - 46.).max(0.) * fraction,
-                                                12.,
-                                            ),
-                                            4,
-                                            fill,
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                    } else if !self.hub.ready && !self.hub.last_error.is_empty() {
-                        ui.colored_label(theme::red(), &self.hub.last_error);
-                    } else if !filter.is_empty() {
-                        ui.label("No matching plugins");
-                    } else {
-                        ui.label("No installed plugins found");
-                    }
-                }
-                if !plugins.is_empty() {
-                    ui.label(
-                        RichText::new(format!("Installed  {}", plugins.len())).font(semi(14.)),
-                    );
-                    ui.add_space(10.);
-                }
-                for pair in plugins.chunks(columns) {
-                    ui.columns(columns, |panes| {
-                        for (pane, plugin) in panes.iter_mut().zip(pair) {
-                            let (row, _) = pane.allocate_exact_size(
-                                vec2(pane.available_width(), 52.),
-                                Sense::hover(),
-                            );
-                            let tile = Rect::from_center_size(
-                                row.left_center() + vec2(18., 0.),
-                                vec2(36., 36.),
-                            );
-                            pane.painter().rect_filled(tile, 8, theme::desktop_card());
-                            snapicon::paint(
-                                pane.painter(),
-                                tile.center(),
-                                Icon::Folder,
-                                18.,
-                                theme::fg2(),
-                                0.,
-                            );
-                            let start = row.left_center() + vec2(46., 0.);
-                            let color = if plugin.active {
-                                theme::green()
-                            } else {
-                                theme::sub()
-                            };
-                            pane.painter()
-                                .circle_filled(start + vec2(4., 10.), 3.5, color);
-                            centered_label(
-                                pane,
-                                start - vec2(0., 10.),
-                                &plugin.name,
-                                semi(14.),
-                                theme::fg(),
-                                row.width() - 56.,
-                            );
-                            let status = if plugin.version.is_empty() {
-                                plugin.state.clone()
-                            } else if plugin.state.is_empty() {
-                                format!("v{}", plugin.version)
-                            } else {
-                                format!("v{} · {}", plugin.version, plugin.state)
-                            };
-                            centered_label(
-                                pane,
-                                start + vec2(15., 10.),
-                                &status,
-                                FontId::proportional(12.),
-                                theme::fg2(),
-                                row.width() - 70.,
-                            );
-                        }
-                    });
-                }
-            },
-        );
     }
 
     fn tools_rules_skills(&mut self, ui: &mut Ui) {
