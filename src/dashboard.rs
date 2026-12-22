@@ -80,6 +80,8 @@ fn usage_breakdown(ui: &mut Ui, title: &str, counts: &HashMap<String, u64>, empt
 }
 
 const GAP: f32 = 16.;
+/// The least space above and below everything on Home.
+const HOME_EDGE: f32 = 14.;
 
 /// Work and activity share a top edge. Empty sections take no space.
 struct HomeGrid {
@@ -112,7 +114,7 @@ impl HomeGrid {
         let stats_w = width - stats.x;
         // Beside the lists, Usage ends where they end. It spreads its rows or drops some to fit.
         let usage = if split {
-            let least = USAGE_ROWS + 3. * 22. + 10. + USAGE_TILES;
+            let least = USAGE_ROWS + 2. * 22. + 10. + USAGE_TILES;
             (work.y - GAP).clamp(least.min(usage), usage_most + 25.)
         } else {
             usage
@@ -176,24 +178,26 @@ impl App {
         let has_usage = self.cloud.snap.billing.cycle_used.is_some()
             || self.cloud.loading
             || !self.desktop.tokens.is_empty();
-        let list_height = |len: usize, show_status: bool| {
+        let list_height = |len: usize, rows: usize, show_status: bool| {
             if len > 0 {
-                48. + 44. * len.min(3) as f32
+                48. + 44. * len.min(rows) as f32
             } else if show_status {
                 76.
             } else {
                 0.
             }
         };
-        let grid = HomeGrid::new(
-            area.width(),
-            list_height(entries.len(), syncing),
-            list_height(
-                lines.len(),
-                self.github.loading || !self.github.error.is_empty(),
-            ),
-            if has_usage { [self.usage_height(5), self.usage_height(8)] } else { [0.; 2] },
-        );
+        let usage = if has_usage { [self.usage_height(5), self.usage_height(8)] } else { [0.; 2] };
+        let fetching = self.github.loading || !self.github.error.is_empty();
+        let lists = |[recent, changes]: [usize; 2]| {
+            HomeGrid::new(
+                area.width(),
+                list_height(entries.len(), recent, syncing),
+                list_height(lines.len(), changes, fetching),
+                usage,
+            )
+        };
+        let mut grid = lists([3, 3]);
         let look = self.prefs.desktop.look.clone();
         let activity_h = if (has_activity || syncing) && look.shows(HomeBlock::Activity) {
             self.activity_card_height(grid.width)
@@ -230,15 +234,21 @@ impl App {
             .collect();
         let home_bots = if look.shows(HomeBlock::Bots) { home_bots } else { Vec::new() };
         let bots_extra = if home_bots.is_empty() { 0. } else { harness::BOTS_H + 16. };
+        let prompt_h = 52. + comp_h + harness::TRAY_H + 22. + agents_block;
+        // Shorter windows get shorter lists, so that everything shows without scrolling.
+        if look.shows(HomeBlock::Cards) {
+            let room = area.height() - activity_block - prompt_h - bots_extra - 2. * HOME_EDGE;
+            for rows in [[3, 2], [2, 2], [2, 1], [1, 1]] {
+                if grid.height <= room {
+                    break;
+                }
+                grid = lists(rows);
+            }
+        }
         let block_h = activity_block
-            + 52.
-            + comp_h
-            + harness::TRAY_H
-            + 22.
-            + agents_block
+            + prompt_h
             + bots_extra
             + if look.shows(HomeBlock::Cards) { grid.height } else { 0. };
-        let prompt_h = 52. + comp_h + harness::TRAY_H + 22. + agents_block;
         let cards_h = if grid.height > 0. { grid.height + 16. } else { 0. };
         let block_top = look.stack(|block| match block {
             HomeBlock::Activity => activity_block,
@@ -248,7 +258,7 @@ impl App {
             HomeBlock::Cards => 0.,
         });
         let top_margin = if activity_h > 0. {
-            ((area.height() - block_h) * 0.35).clamp(16., 40.)
+            ((area.height() - block_h) * 0.35).clamp(HOME_EDGE, 40.)
         } else {
             ((area.height() - comp_h) * 0.5 - 52.)
                 .min(area.height() - block_h - 20.)
@@ -259,7 +269,7 @@ impl App {
             .auto_shrink([false, false])
             .show(&mut dashboard, |ui| {
                 let (content, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), top_margin + block_h + 36.),
+                    vec2(ui.available_width(), top_margin + block_h + HOME_EDGE),
                     Sense::hover(),
                 );
                 let col_left = content.center().x - grid.width / 2.;
@@ -1941,7 +1951,7 @@ impl App {
     fn recent_card(&mut self, ui: &mut Ui, r: Rect, entries: &[Entry]) {
         let icon = self.card(ui, r, "Recent sessions");
         art::glyph(ui.painter(), icon, '\u{e81c}', 12.5, theme::fg2());
-        let shown = 3;
+        let shown = ((r.height() - 48.) / 44.).round().clamp(1., 3.) as usize;
         let mut list = child(
             ui,
             Rect::from_min_max(r.min + vec2(6., 40.), r.max - vec2(6., 4.)),
@@ -2040,10 +2050,10 @@ impl App {
             };
             tiles.push(("Credit", format!("${:.2}", b.overage_dollars), note, None));
         }
-        let quota = [("Weekly quota", b.weekly_quota_pct), ("Daily quota", b.daily_quota_pct)];
-        if let Some((name, left)) = quota.into_iter().find_map(|(name, left)| Some((name, left?))) {
+        let quota = [("this week", b.weekly_quota_pct), ("today", b.daily_quota_pct)];
+        if let Some((when, left)) = quota.into_iter().find_map(|(when, left)| Some((when, left?))) {
             let used = (100 - left).clamp(0, 100) as f32 / 100.;
-            tiles.push((name, format!("{left}%"), "left".to_owned(), Some(used)));
+            tiles.push(("Quota", format!("{left}% left"), when.to_owned(), Some(used)));
         }
         tiles
     }
@@ -2377,7 +2387,7 @@ impl App {
         } else {
             art::pr_icon(ui.painter(), icon, theme::fg2());
         }
-        let shown = 3;
+        let shown = ((r.height() - 48.) / 44.).round().clamp(1., 3.) as usize;
         let mut open_url = None;
         let mut open_diff = None;
         for (i, line) in lines.iter().take(shown).enumerate() {
