@@ -139,6 +139,13 @@ enum Act {
     Cheer,
     Oops,
     Sleep,
+    /// Hangs by the clothes from the pointer.
+    Held,
+    /// The same, swung around fast.
+    Swung,
+    Fall,
+    Land,
+    Dizzy,
 }
 
 /// What the agents are doing, as far as the crew cares.
@@ -157,6 +164,7 @@ enum Eyes {
     Shut,
     Joy,
     Worried,
+    Dizzy,
 }
 
 struct Pose {
@@ -229,7 +237,7 @@ fn hexagon(x: f32, y: f32, r: f32) -> f32 {
     x.max(x * 0.5 + y * 0.866) - r
 }
 
-fn pose(act: Act, frame: u64, facing: f32, look: (f32, f32)) -> Pose {
+fn pose(act: Act, frame: u64, facing: f32, look: (f32, f32), sway: f32) -> Pose {
     // Held steps: `every` frames per value.
     let step = |every: u64, values: &[f32]| values[(frame / every) as usize % values.len()];
     let blink = matches!(frame % 53, 0 | 1) || matches!(frame % 139, 6 | 7);
@@ -337,12 +345,69 @@ fn pose(act: Act, frame: u64, facing: f32, look: (f32, f32)) -> Pose {
             pose.mouth = 2;
             pose.tail = 0.;
         }
+        Act::Held | Act::Swung => {
+            // Loose limbs trail behind the swing, and the feet paddle.
+            let kick = step(if act == Act::Swung { 1 } else { 3 }, &[0., 2., 0., -2.]);
+            pose.turn = facing;
+            pose.head = (2. * facing, 1.);
+            pose.arms = [(-7. + sway, 53.), (7. + sway, 53.)];
+            pose.feet = [(-3. + sway * 1.4 + kick, 60.), (4. + sway * 1.4 - kick, 60.)];
+            pose.tail = 1. + sway.abs();
+            pose.cape = 2. + sway.abs() * 2.;
+            pose.mouth = 2;
+            if act == Act::Swung {
+                pose.eyes = Eyes::Worried;
+                pose.mouth = 1;
+                pose.arms = [(-16., 44. + kick), (16., 44. - kick)];
+            }
+        }
+        Act::Fall => {
+            let flap = step(1, &[0., -4., 0., 4.]);
+            pose.arms = [(-18., 34. + flap), (18., 34. - flap)];
+            pose.feet = [(-6. + flap * 0.5, 59.), (6. + flap * 0.5, 59.)];
+            pose.eyes = Eyes::Worried;
+            pose.mouth = 1;
+            pose.tail = 7.;
+            pose.cape = 8.;
+        }
+        Act::Land => {
+            let down = [5., 6., 4., 2., 1., 0.][(frame as usize).min(5)];
+            pose.body = down * 0.6;
+            pose.head = (0., down * 0.7);
+            pose.feet = [(-7. - down * 0.5, 60.), (7. + down * 0.5, 60.)];
+            pose.arms = [(-15., 50.), (15., 50.)];
+            pose.eyes = Eyes::Shut;
+            pose.mouth = 3;
+        }
+        Act::Dizzy => {
+            let wobble = step(2, &[-2., -1., 0., 1., 2., 1., 0., -1.]);
+            pose.head = (wobble, breath);
+            pose.arms = [(-12., 49. + wobble * 0.5), (12., 49. - wobble * 0.5)];
+            pose.eyes = Eyes::Dizzy;
+            pose.mouth = 3;
+        }
     }
     pose
 }
 
+/// Where a hand grabs the clothes, behind the neck.
+fn scruff(facing: f32) -> (f32, f32) {
+    (MIDDLE - facing * 16., 36.)
+}
+
 fn draw(outfit: Outfit, act: Act, frame: u64, facing: f32, look: (f32, f32)) -> Canvas {
-    let pose = pose(act, frame, facing, look);
+    draw_swaying(outfit, act, frame, facing, look, 0.)
+}
+
+fn draw_swaying(
+    outfit: Outfit,
+    act: Act,
+    frame: u64,
+    facing: f32,
+    look: (f32, f32),
+    sway: f32,
+) -> Canvas {
+    let pose = pose(act, frame, facing, look, sway);
     let mut c = Canvas(vec![None; W * H]);
     let b = pose.body;
     let turn = pose.turn;
@@ -540,6 +605,21 @@ fn draw(outfit: Outfit, act: Act, frame: u64, facing: f32, look: (f32, f32)) -> 
             arm(&mut c, i);
         }
     }
+    if matches!(act, Act::Held | Act::Swung) {
+        // The clothes stretch up to the hand that holds them.
+        let (px, py) = scruff(facing);
+        let root = (bx - facing * 5., 43. + b);
+        let (light, dark) = cloth.unwrap_or((FUR, FUR_DARK));
+        c.part(
+            |x, y| {
+                let (dx, dy) = (px - root.0, py - root.1);
+                let t = ((x - root.0) * dx + (y - root.1) * dy) / (dx * dx + dy * dy);
+                let away = (x - root.0 - dx * t).hypot(y - root.1 - dy * t);
+                (0. ..1.).contains(&t) && away < 4.6 - 3.4 * t
+            },
+            |x, y| if (x + y) as i32 % 4 == 0 { dark } else { light },
+        );
+    }
     extras(&mut c, act, frame);
     c
 }
@@ -557,6 +637,7 @@ fn eye(c: &mut Canvas, pose: &Pose, side: f32, gx: f32, gy: f32) {
         }
         Eyes::Shut => c.rows(gx - 1.5, gy, &["#..#", ".##."], dark),
         Eyes::Joy => c.rows(gx - 1.5, gy - 1., &[".##.", "#..#"], dark),
+        Eyes::Dizzy => c.rows(gx - 2., gy - 2., &["#...#", ".#.#.", "..#..", ".#.#.", "#...#"], dark),
         Eyes::Worried => {
             let rows: &[&str] = if side < 0. {
                 &["...#", ".##.", ".##."]
@@ -889,8 +970,42 @@ fn extras(c: &mut Canvas, act: Act, frame: u64) {
                 }
             }
         }
+        Act::Dizzy => {
+            for i in 0..3 {
+                let turn = (frame as f32 / 12. + i as f32 / 3.) * std::f32::consts::TAU;
+                let (x, y) = (MIDDLE + turn.cos() * 17., 15. + turn.sin() * 4.);
+                c.rows(x - 1., y - 1., &[".#.", "###", ".#."], on([GOLD, WHITE, ORANGE][i]));
+            }
+        }
+        Act::Land if frame < 5 => {
+            for side in [-1., 1.] {
+                let x = MIDDLE + side * (13. + frame as f32 * 2.5);
+                c.rows(x - 1., 59. - (frame / 2) as f32, &["##", "##"], on(SHADE));
+            }
+        }
         _ => {}
     }
+}
+
+/// Side of the picture of an otter that can hang at any angle around its scruff.
+const SPAN: usize = 116;
+
+/// Turns the drawing around the scruff, which ends up in the middle.
+fn hang(canvas: &Canvas, facing: f32, angle: f32) -> ColorImage {
+    let (px, py) = scruff(facing);
+    let (sin, cos) = angle.sin_cos();
+    let half = SPAN as f32 / 2.;
+    let mut pixels = vec![Color32::TRANSPARENT; SPAN * SPAN];
+    for (i, pixel) in pixels.iter_mut().enumerate() {
+        let (u, v) = ((i % SPAN) as f32 + 0.5 - half, (i / SPAN) as f32 + 0.5 - half);
+        let (x, y) = (px + u * cos - v * sin, py + u * sin + v * cos);
+        if x >= 0. && y >= 0. && x < W as f32 && y < H as f32
+            && let Some([r, g, b]) = canvas.0[y as usize * W + x as usize]
+        {
+            *pixel = Color32::from_rgb(r, g, b);
+        }
+    }
+    ColorImage::new([SPAN, SPAN], pixels)
 }
 
 fn image(canvas: &Canvas) -> ColorImage {
@@ -921,6 +1036,49 @@ impl Default for Crew {
 
 const LEAP: u64 = 9;
 
+/// An otter that is off the ground because of the user.
+#[derive(Clone, Copy, Debug)]
+struct Lift {
+    held: bool,
+    /// Swing around the hand in radians, positive when the feet go right, and its speed.
+    angle: f32,
+    spin: f32,
+    /// Art pixels per second.
+    speed: Vec2,
+    /// Feet above the ground, in art pixels.
+    height: f32,
+    /// How much it was shaken. Enough makes it dizzy.
+    shaken: f32,
+}
+
+impl Lift {
+    /// How it hangs when nothing moves: the body sinks below the hand.
+    fn rest(facing: f32) -> f32 {
+        -0.35 * facing
+    }
+
+    /// A pendulum. A hand that speeds up leaves the feet behind.
+    fn swing(&mut self, facing: f32, push: f32, seconds: f32) {
+        self.spin = (self.spin - push * 0.028).clamp(-15., 15.);
+        let steps = (seconds / 0.008).ceil().clamp(1., 12.);
+        let dt = seconds.min(0.096) / steps;
+        for _ in 0..steps as usize {
+            let pull = -70. * (self.angle - Self::rest(facing)).sin() - 1.9 * self.spin;
+            self.spin += pull * dt;
+            self.angle = (self.angle + self.spin * dt).clamp(-2.4, 2.4);
+        }
+        self.shaken = (self.shaken + self.spin.abs() * seconds - 1.6 * seconds).max(0.);
+    }
+
+    /// Falls until the ground. Returns whether it landed.
+    fn fall(&mut self, seconds: f32) -> bool {
+        self.speed.y += 900. * seconds;
+        self.height -= self.speed.y * seconds;
+        self.angle *= (1. - 7. * seconds).max(0.);
+        self.height <= 0. && self.speed.y > 0.
+    }
+}
+
 #[derive(Clone)]
 struct Actor {
     outfit: Outfit,
@@ -929,6 +1087,7 @@ struct Actor {
     act: Act,
     since: u64,
     until: u64,
+    lift: Option<Lift>,
 }
 
 impl Actor {
@@ -982,6 +1141,9 @@ fn advance(crew: &mut [Actor], mood: Mood, tick: u64, width: f32, seed: &mut u64
             .map(|(_, other)| (other.x, other.act))
             .collect();
         let me = &mut crew[i];
+        if me.lift.is_some() {
+            continue;
+        }
         if tick >= me.until {
             // Landing from a leap keeps the run going.
             if me.act == Act::Leap && dice(seed) % 3 > 0 {
@@ -1020,7 +1182,7 @@ fn advance(crew: &mut [Actor], mood: Mood, tick: u64, width: f32, seed: &mut u64
 #[derive(Clone)]
 struct Stage {
     crew: Vec<Actor>,
-    looks: Vec<(TextureHandle, (Outfit, Act, u64, i32, i32, i32))>,
+    looks: Vec<(TextureHandle, Look)>,
     wanted: Crew,
     tick: u64,
     seed: u64,
@@ -1030,14 +1192,44 @@ struct Stage {
     slept: bool,
 }
 
-fn frame_key(actor: &Actor, tick: u64, look: (f32, f32)) -> (Outfit, Act, u64, i32, i32, i32) {
-    let frame = tick - actor.since;
-    (actor.outfit, actor.act, frame, actor.facing as i32, look.0 as i32, look.1 as i32)
+/// Everything a picture depends on.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    outfit: Outfit,
+    act: Act,
+    frame: u64,
+    facing: f32,
+    eyes: (i32, i32),
+    /// Swing in steps of 6 degrees, and how far the limbs trail. `None` on the ground.
+    tilt: Option<(i32, i32)>,
 }
 
-fn picture(key: (Outfit, Act, u64, i32, i32, i32)) -> ColorImage {
-    let (outfit, act, frame, facing, x, y) = key;
-    image(&draw(outfit, act, frame, facing as f32, (x as f32, y as f32)))
+const TILT: f32 = std::f32::consts::PI / 30.;
+
+impl Look {
+    fn new(actor: &Actor, clock: u64, eyes: (i32, i32)) -> Self {
+        Self {
+            outfit: actor.outfit,
+            act: actor.act,
+            frame: clock.saturating_sub(actor.since),
+            facing: actor.facing,
+            eyes,
+            tilt: actor.lift.map(|lift| {
+                let trail = (-lift.spin * 0.4).round().clamp(-4., 4.);
+                ((lift.angle / TILT).round() as i32, trail as i32)
+            }),
+        }
+    }
+
+    fn picture(self) -> ColorImage {
+        let eyes = (self.eyes.0 as f32, self.eyes.1 as f32);
+        let sway = self.tilt.map_or(0., |(_, sway)| sway as f32);
+        let art = draw_swaying(self.outfit, self.act, self.frame, self.facing, eyes, sway);
+        match self.tilt {
+            Some((tilt, _)) => hang(&art, self.facing, tilt as f32 * TILT),
+            None => image(&art),
+        }
+    }
 }
 
 const NAP: f64 = 75.;
@@ -1062,6 +1254,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     let (now, pointer, focused, touched) = ui.input(|i| {
         (i.time, i.pointer.pos, i.focused, i.pointer.pressed || !i.events.is_empty())
     });
+    let (seconds, down) = ui.input(|i| (i.stable_dt.clamp(0.001, 0.1), i.pointer.down));
     let still = appearance::motion_scale() <= 0.;
     let clock = (now * FPS) as u64;
     let mut stage = ctx.data(|d| d.get_temp::<Option<Stage>>(key)).flatten();
@@ -1076,11 +1269,12 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
                 act: Act::Wave,
                 since: clock,
                 until: clock + 14 + i as u64 * 9,
+                lift: None,
             })
             .collect();
         let looks = crew.iter().map(|actor| {
-            let look = frame_key(actor, clock, (0., 0.));
-            (ctx.load_texture("mascot", picture(look), TextureOptions::NEAREST), look)
+            let look = Look::new(actor, clock, (0, 0));
+            (ctx.load_texture("mascot", look.picture(), TextureOptions::NEAREST), look)
         });
         stage = Some(Stage {
             looks: looks.collect(),
@@ -1095,6 +1289,10 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         });
     }
     let Some(mut stage) = stage else { return };
+    let moved = match (pointer, stage.pointer) {
+        (Some(now), Some(before)) => (now - before) / unit / seconds,
+        _ => Vec2::ZERO,
+    };
     if touched || pointer != stage.pointer || mood != Mood::Calm {
         stage.active = now;
         stage.pointer = pointer;
@@ -1103,6 +1301,9 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         // Finished work is worth a party. Other news is acted on at once.
         let done = stage.mood == Mood::Busy && mood == Mood::Calm;
         for (i, actor) in stage.crew.iter_mut().enumerate() {
+            if actor.lift.is_some() {
+                continue;
+            }
             if done {
                 actor.play(Act::Cheer, clock, 32 + i as u64 * 4);
             } else {
@@ -1114,7 +1315,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     let sleepy = mood == Mood::Calm && now - stage.active > NAP;
     if sleepy != stage.slept {
         stage.slept = sleepy;
-        for actor in &mut stage.crew {
+        for actor in stage.crew.iter_mut().filter(|actor| actor.lift.is_none()) {
             let act = if sleepy { Act::Sleep } else { Act::Stand };
             actor.play(act, clock, if sleepy { u64::MAX / 2 } else { 8 });
         }
@@ -1139,34 +1340,102 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     let snap = |v: f32| (v * scale).round() / scale;
     let size = vec2(W as f32, H as f32) * unit;
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    let mut lifted = false;
     for i in 0..stage.crew.len() {
         let actor = &mut stage.crew[i];
-        let foot = pos2(left + actor.x * unit, y - actor.air(clock) * unit);
-        let corner = pos2(snap(foot.x - MIDDLE * unit), snap(foot.y - (FLOOR - 1.) * unit));
-        let r = Rect::from_min_size(corner, size);
-        let target = Rect::from_center_size(r.center() + vec2(0., 6. * unit), size * vec2(0.5, 0.75));
-        let resp = ui.interact(target, key.with(i), Sense::click());
-        if resp.clicked() {
+        // From the middle of the feet to the hand, when it hangs straight.
+        let (sx, sy) = scruff(actor.facing);
+        let hold = vec2(sx - MIDDLE, sy - (FLOOR - 1.)) * unit;
+        let air = actor.lift.map_or_else(|| actor.air(clock), |lift| lift.height);
+        let foot = pos2(left + actor.x * unit, y - air * unit);
+        let target = Rect::from_center_size(foot - vec2(0., 25. * unit), size * vec2(0.55, 0.78));
+        let resp = ui.interact(target, key.with(i), Sense::click_and_drag());
+        let held = actor.lift.is_some_and(|lift| lift.held);
+        if !held && resp.drag_started_by(PointerButton::Primary) {
+            let height = air.max(0.);
+            actor.lift = Some(Lift {
+                held: true,
+                angle: actor.lift.map_or(0., |lift| lift.angle),
+                spin: 0.,
+                speed: Vec2::ZERO,
+                height,
+                shaken: 0.,
+            });
+            actor.play(Act::Held, clock, 0);
+        } else if resp.clicked() && actor.lift.is_none() {
             stage.active = now;
             let act = if actor.act == Act::Wave { Act::Cheer } else { Act::Wave };
             actor.play(act, clock, 26);
         }
-        let name = actor.outfit.name();
-        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name);
+        let facing = actor.facing;
+        let mut next = None;
+        if let Some(lift) = &mut actor.lift {
+            stage.active = now;
+            lifted = true;
+            if lift.held && down && let Some(hand) = pointer {
+                lift.swing(facing, moved.x - lift.speed.x, seconds);
+                lift.speed = lift.speed * 0.4 + moved * 0.6;
+                let foot = hand - hold;
+                actor.x = (foot.x - left) / unit;
+                lift.height = (y - foot.y) / unit;
+                let act = if lift.spin.abs() > 5.5 { Act::Swung } else { Act::Held };
+                next = (actor.act != act).then_some((act, u64::MAX / 2));
+            } else if lift.held {
+                lift.held = false;
+                lift.height = lift.height.max(0.);
+                lift.speed = lift.speed.clamp(Vec2::splat(-420.), Vec2::splat(420.));
+                next = Some((Act::Fall, u64::MAX / 2));
+            } else {
+                actor.x += lift.speed.x * seconds;
+                if actor.x < 20. || actor.x > width - 20. {
+                    // Bounces off the ends of the composer.
+                    actor.x = actor.x.clamp(20., (width - 20.).max(20.));
+                    lift.speed.x *= -0.5;
+                }
+                if lift.fall(seconds) {
+                    let dizzy = lift.shaken > 9.;
+                    actor.lift = None;
+                    next = Some(if dizzy { (Act::Dizzy, 40) } else { (Act::Land, 7) });
+                }
+            }
+        }
+        if let Some((act, ticks)) = next {
+            actor.play(act, clock, ticks);
+        }
+
         let actor = &stage.crew[i];
-        let look = pointer.map_or((0., 0.), |p| {
+        let air = actor.lift.map_or_else(|| actor.air(clock), |lift| lift.height);
+        let foot = pos2(left + actor.x * unit, y - air * unit);
+        let r = if actor.lift.is_some() {
+            Rect::from_center_size(foot + hold, Vec2::splat(SPAN as f32 * unit))
+        } else {
+            Rect::from_min_size(foot - vec2(MIDDLE, FLOOR - 1.) * unit, size)
+        };
+        let r = Rect::from_min_size(pos2(snap(r.min.x), snap(r.min.y)), r.size());
+        let eyes = pointer.filter(|_| actor.lift.is_none()).map_or((0, 0), |p| {
             let d = p - r.center();
             let far = d.length().max(1.);
             let reach = (far / 60.).min(1.);
-            ((d.x / far * reach).round(), (d.y / far * reach).round())
+            ((d.x / far * reach).round() as i32, (d.y / far * reach).round() as i32)
         });
-        let wanted = frame_key(actor, clock.max(actor.since), look);
+        let look = Look::new(actor, clock, eyes);
         let (texture, shown) = &mut stage.looks[i];
-        if *shown != wanted {
-            texture.set(picture(wanted), TextureOptions::NEAREST);
-            *shown = wanted;
+        if *shown != look {
+            texture.set(look.picture(), TextureOptions::NEAREST);
+            *shown = look;
         }
-        ui.painter().image(texture.id(), r, uv, Color32::WHITE);
+        if actor.lift.is_some() {
+            // In the hand it passes over everything else.
+            ctx.layer_painter(LayerId::new(Order::Foreground, key.with("lifted")))
+                .image(texture.id(), r, uv, Color32::WHITE);
+        } else {
+            ui.painter().image(texture.id(), r, uv, Color32::WHITE);
+            resp.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(format!("{}. Drag to pick up", actor.outfit.name()));
+        }
+    }
+    if lifted {
+        ctx.request_repaint();
     }
     ctx.data_mut(|d| d.insert_temp(key, Some(stage)));
     if !still && focused {
@@ -1240,7 +1509,7 @@ pub fn wardrobe(ui: &mut Ui, crew: &mut Crew) {
 mod tests {
     use super::*;
 
-    const ACTS: [Act; 11] = [
+    const ACTS: [Act; 16] = [
         Act::Stand,
         Act::Walk,
         Act::Run,
@@ -1252,6 +1521,11 @@ mod tests {
         Act::Cheer,
         Act::Oops,
         Act::Sleep,
+        Act::Held,
+        Act::Swung,
+        Act::Fall,
+        Act::Land,
+        Act::Dizzy,
     ];
 
     #[test]
@@ -1285,6 +1559,7 @@ mod tests {
             act,
             since: 0,
             until: 1000,
+            lift: None,
         };
         let mut seed = 7;
         let mut crew = [actor(60., Act::Run), actor(100., Act::Stand)];
@@ -1308,6 +1583,41 @@ mod tests {
         assert!(acts.len() >= 5, "{acts:?}");
         advance(&mut crew, Mood::Busy, 9000, 400., &mut seed);
         assert_eq!(crew[0].act, Act::Type);
+    }
+
+    #[test]
+    fn a_held_otter_swings_and_a_dropped_one_lands() {
+        let mut lift = Lift {
+            held: true,
+            angle: 0.,
+            spin: 0.,
+            speed: Vec2::ZERO,
+            height: 80.,
+            shaken: 0.,
+        };
+        // A jerk to the right leaves the feet on the left.
+        lift.swing(1., 300., 1. / 60.);
+        assert!(lift.angle < 0. && lift.spin < -4., "{lift:?}");
+        for _ in 0..400 {
+            lift.swing(1., 0., 1. / 60.);
+        }
+        assert!((lift.angle - Lift::rest(1.)).abs() < 0.02 && lift.shaken == 0., "{lift:?}");
+        for i in 0..180 {
+            lift.swing(1., if i / 12 % 2 == 0 { 160. } else { -160. }, 1. / 60.);
+        }
+        assert!(lift.shaken > 9., "{lift:?}");
+        let frames = (1..300).find(|_| lift.fall(1. / 60.));
+        assert!(frames.is_some_and(|frames| (15..60).contains(&frames)), "{frames:?}");
+        // The hand stays on the clothes at every angle.
+        let art = draw(Outfit::Santa, Act::Held, 0, 1., (0., 0.));
+        for angle in [-2., -0.35, 0., 1.2] {
+            let turned = hang(&art, 1., angle);
+            let middle = SPAN / 2;
+            let near = (middle - 3..middle + 3)
+                .flat_map(|y| (middle - 3..middle + 3).map(move |x| y * SPAN + x))
+                .filter(|at| turned.pixels()[*at] != Color32::TRANSPARENT);
+            assert!(near.count() > 4, "{angle}");
+        }
     }
 
     /// `MASCOT_OUT=folder` writes a sheet of all outfits and strips of all acts.
@@ -1334,6 +1644,19 @@ mod tests {
             all.extend((0..8).map(|f| draw(outfit, Act::Cheer, f, 1., (0., 0.))));
             strip(outfit.name(), all);
         }
+        let mut sheet = image::RgbaImage::new((SPAN * 8) as u32, (SPAN * 2) as u32);
+        for i in 0..16 {
+            let outfit = Outfit::ALL[(i * 4 + 4) % 15];
+            let act = if i % 8 > 4 { Act::Swung } else { Act::Held };
+            let angle = [-0.35, -0.1, 0.4, -0.8, 0.2, 1.1, -1.4, 0.7][i % 8];
+            let facing = if i < 8 { 1. } else { -1. };
+            let art = draw_swaying(outfit, act, i as u64, facing, (0., 0.), -angle * 3.);
+            for (at, pixel) in hang(&art, facing, angle * facing).pixels().iter().enumerate() {
+                let (x, y) = (i % 8 * SPAN + at % SPAN, i / 8 * SPAN + at / SPAN);
+                sheet.put_pixel(x as u32, y as u32, image::Rgba(pixel.to_array()));
+            }
+        }
+        sheet.save(out.join("hanging.png")).unwrap();
         for act in ACTS {
             strip(&format!("{act:?}"), (0..16).map(|f| draw(Outfit::Classic, act, f, 1., (0., 0.))).collect());
         }

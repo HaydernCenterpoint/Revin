@@ -1457,7 +1457,7 @@ impl App {
                 hovered_cell = Some((i, date, cell_r, hit_r));
             }
         }
-        let popup_open = Popup::is_any_open(ui.ctx());
+        let popup_open = Popup::is_any_open(ui.ctx()) || ui.input(|i| i.pointer.dragging);
         if let Some((i, date, cell_r, hit_r)) = hovered_cell
             && !popup_open
         {

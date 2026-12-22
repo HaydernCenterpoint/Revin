@@ -517,7 +517,8 @@ impl Popup {
 }
 impl Response {
     pub fn on_hover_ui(self, f: impl FnOnce(&mut Ui)) -> Self {
-        if self.hovered() && !Popup::is_any_open(&self.ctx) {
+        let dragging = self.ctx.input(|i| i.pointer.dragging);
+        if self.hovered() && !dragging && !Popup::is_any_open(&self.ctx) {
             Popup::from_response(&self).width(260.).show(f);
         }
         self
