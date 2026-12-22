@@ -326,6 +326,10 @@ impl Default for BotsPageState {
 }
 
 impl BotsPageState {
+    pub fn forget_layout(&mut self) {
+        self.bubbles.clear();
+    }
+
     fn load_cached_chat(&mut self, id: &str) {
         self.bubbles.clear();
         if self.cached_bot_id != id {

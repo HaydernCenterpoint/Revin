@@ -161,7 +161,7 @@ fn code_block(ui: &mut Ui, code: &markdown::mdast::Code) {
                 Label::new(
                     RichText::new(&code.value)
                         .monospace()
-                        .size(12.5)
+                        .size(appearance::code_text())
                         .color(theme::fg()),
                 )
                 .wrap()
@@ -202,7 +202,7 @@ impl<'a> Paragraph<'a> {
             Node::Emphasis(_) => format.italics = true,
             Node::Delete(_) => format.strikethrough = Stroke::new(1., format.color),
             Node::InlineCode(_) => {
-                format.font_id = FontId::monospace(12.5);
+                format.font_id = FontId::monospace(appearance::code_text());
                 format.background = theme::tint(18);
             }
             _ => {}

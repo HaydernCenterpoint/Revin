@@ -47,6 +47,7 @@ impl Painter {
     }
     pub fn rect_filled(&self, r: Rect, radius: impl Into<CornerRadius>, color: Color32) {
         if r.is_positive() && color != Color32::TRANSPARENT {
+            let radius = crate::appearance::corners(r, radius.into());
             self.add(Shape::rect_filled(r, radius, color))
         }
     }
@@ -57,6 +58,7 @@ impl Painter {
         stroke: impl Into<Stroke>,
         kind: StrokeKind,
     ) {
+        let radius = crate::appearance::corners(r, radius.into());
         self.add(Shape::rect_stroke(r, radius, stroke, kind))
     }
     pub fn line_segment(&self, p: [Pos2; 2], s: impl Into<Stroke>) {

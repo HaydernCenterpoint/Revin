@@ -23,6 +23,10 @@ pub struct Horizon {
     /// the sidebar or the terminal reveals or covers it without stretching it.
     pub canvas: Rect,
     pub animated: bool,
+    pub speed: f32,
+    /// A picture to show instead of the theme's background.
+    pub picture: Option<std::path::PathBuf>,
+    pub wallpaper: crate::appearance::Wallpaper,
     worker: Option<horizon::Worker>,
 }
 
@@ -223,6 +227,9 @@ impl Horizon {
             grain: None,
             wave: None,
             animation_time: 0.,
+            speed: 1.,
+            picture: None,
+            wallpaper: Default::default(),
             glass,
             glass_theme: id,
             glass_horizon: horizon,
@@ -253,6 +260,10 @@ impl Horizon {
         // Fill the full visible height even while a screen transition slides `area` down.
         let painted = Rect::from_x_y_ranges(area.x_range(), area.y_range().union(ui.clip_rect().y_range()))
             .intersect(canvas);
+        if let Some(path) = self.picture.clone() {
+            self.wallpaper.paint(ui, &path, painted, canvas);
+            return painted;
+        }
         let horizon = theme::classic_horizon();
         if theme::glass() == Some(theme::Glass::Liquid) {
             self.lights(ui, painted);
@@ -273,7 +284,7 @@ impl Horizon {
         // A minimized window is never drawn, so this stops by itself there.
         let moving = self.animated;
         if moving {
-            self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
+            self.animation_time += ui.input(|i| i.stable_dt.min(0.1)) * self.speed;
             // The drift is slow, and every frame rebuilds the whole UI, so 30 fps is enough.
             // The horizon's worker wakes the window itself.
             if !horizon {
@@ -362,7 +373,7 @@ impl Horizon {
             self.grain = Some((texture, size, id, false));
         }
         if self.animated {
-            self.animation_time += ui.input(|i| i.stable_dt.min(0.1));
+            self.animation_time += ui.input(|i| i.stable_dt.min(0.1)) * self.speed;
             let worker = self.worker.get_or_insert_with(|| horizon::Worker::new(ui.ctx()));
             if let Some(frame) = worker.take()
                 && frame.size == size

@@ -96,6 +96,7 @@ pub struct Preferences {
     pub links_in_app: bool,
     pub chat_text: f32,
     pub auto_update: bool,
+    pub look: appearance::Look,
     pub instructions: String,
     pub servers: Vec<Server>,
     pub editor_size: f32,
@@ -137,6 +138,7 @@ impl Default for Preferences {
             links_in_app: false,
             chat_text: 13.,
             auto_update: true,
+            look: Default::default(),
             instructions: String::new(),
             servers: vec![],
             editor_size: 13.,
@@ -203,6 +205,7 @@ pub struct Desktop {
     pub inbox_filter: usize,
     pub properties: bool,
     pub acp_agents: Vec<agent::AcpAgent>,
+    pub appearance: appearance::Page,
     /// The shortcut waiting for new keys in Settings.
     pub recording: Option<&'static str>,
     pub agent_store: agents_settings::AgentStore,
@@ -493,32 +496,12 @@ impl App {
         self.app_controls(ui);
         let p = &mut self.prefs.desktop;
         let mut changed = false;
-        section(ui, "Appearance", |ui| {
-            if ui
-                .add(
-                    Slider::new(&mut p.zoom, 0.8..=1.65)
-                        .step_by(0.05)
-                        .text("Interface scale"),
-                )
-                .changed()
-            {
-                ui.ctx().set_zoom_factor(p.zoom);
-                changed = true;
-            }
+        section(ui, "Layout", |ui| {
             if ui.button("Reset session filters and layout").clicked() {
                 p.board = Default::default();
                 p.split_fraction = None;
                 p.explorer_width = None;
                 self.search.clear();
-                changed = true;
-            }
-            changed |= ui
-                .checkbox(&mut p.animated_bg, "Animated theme background")
-                .changed();
-            let mut horizon = theme::classic_horizon();
-            if ui.checkbox(&mut horizon, "Horizon background").changed() {
-                p.horizon = Some(horizon);
-                theme::set_horizon(p.horizon);
                 changed = true;
             }
         });
@@ -534,6 +517,9 @@ impl App {
         if changed {
             self.save_prefs();
         }
+    }
+
+    pub(super) fn theme_settings(&mut self, ui: &mut Ui) {
         let mut picked_theme = None;
         section(ui, "Theme", |ui| {
             ui.label(

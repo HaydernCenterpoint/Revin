@@ -5,6 +5,7 @@ mod agent;
 mod agents_settings;
 mod agents_window;
 mod app_settings;
+mod appearance;
 mod analysis;
 mod art;
 mod attachments;
@@ -744,6 +745,7 @@ impl App {
         self.prefs.theme = id;
         self.save_prefs();
         theme::apply_visuals(&self.ctx, id);
+        self.prefs.desktop.look.apply(id);
         self.art.sync_theme(&self.ctx, id);
         self.ide.sync_theme(id);
     }
@@ -761,7 +763,8 @@ impl App {
             return;
         }
         let bg = theme::bg();
-        let alpha = if theme::is_light() { 216 } else { 205 };
+        let cover = self.prefs.desktop.look.chat_cover + if theme::is_light() { 0.045 } else { 0. };
+        let alpha = (cover.clamp(0., 1.) * 255.) as u8;
         ui.painter().rect_filled(
             painted,
             0,
@@ -1877,6 +1880,10 @@ impl App {
         ui.painter().rect_filled(screen, 0, theme::base());
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
         self.art.animated = self.prefs.desktop.animated_bg;
+        let look = &self.prefs.desktop.look;
+        self.art.speed = look.background_speed;
+        self.art.picture.clone_from(&look.wallpaper);
+        self.art.wallpaper.cover = look.wallpaper_cover;
         if self.setup.is_some() {
             self.art.canvas = screen;
             self.setup_screen(ui);
@@ -2110,7 +2117,8 @@ fn main() {
     native::run();
 }
 
-fn workspace(ctx: &Context, host: native::Host) -> App {
+/// Fonts used to measure text. The same families are drawn by name.
+fn font_definitions() -> FontDefinitions {
     // The system UI font (Segoe UI, San Francisco, Ubuntu / Noto / DejaVu), its semibold,
     // and on Windows the Segoe MDL2 icon font. bundled fonts stay as fallbacks.
     let mut fonts = FontDefinitions::default();
@@ -2191,9 +2199,14 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     code_family.insert(0, "Plex".into());
     fonts
         .families
+        .insert(FontFamily::Monospace, code_family.clone());
+    fonts
+        .families
         .insert(FontFamily::Name("code".into()), code_family);
-    ctx.set_fonts(fonts);
+    fonts
+}
 
+fn workspace(ctx: &Context, host: native::Host) -> App {
     let dir = platform::app_dir();
     let path = dir.join("sessions.json");
     let prefs_path = dir.join("prefs.json");
@@ -2210,6 +2223,10 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
             .unwrap_or_else(platform::high_contrast),
     );
     theme::set_horizon(prefs.desktop.horizon());
+    prefs.desktop.look.apply(prefs.theme);
+    let mut fonts = font_definitions();
+    prefs.desktop.look.add_fonts(&mut fonts);
+    ctx.set_fonts(fonts);
     theme::apply_visuals(ctx, prefs.theme);
     if setup::requested() {
         theme::set_horizon(Some(true));

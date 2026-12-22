@@ -962,6 +962,24 @@ impl IdeState {
         let _ = sync_rscode_theme(&user_data, id);
     }
 
+    /// Use the same code font in the IDE, or give the choice back to it.
+    pub fn sync_font(&mut self, family: Option<&str>) {
+        let file = rscode_base_dir().join("rscode-data/User/settings.json");
+        let Ok(mut settings) = read_settings(&file) else { return };
+        for key in ["editor.fontFamily", "terminal.integrated.fontFamily"] {
+            match family {
+                Some(family) => {
+                    let list = format!("'{}', monospace", family.replace('\'', ""));
+                    settings.insert(key.into(), json!(list));
+                }
+                None => {
+                    settings.remove(key);
+                }
+            }
+        }
+        let _ = store::save_json(&file, &settings);
+    }
+
     pub fn sync_visibility(&mut self, ctx: &Context, active: bool) {
         let show = active
             && self.engine == IdeEngine::RsCode

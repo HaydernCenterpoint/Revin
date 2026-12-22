@@ -48,7 +48,7 @@ impl ThemeId {
         ThemeId::DevinDark,
     ];
 
-    fn index(self) -> usize {
+    pub fn index(self) -> usize {
         match self {
             ThemeId::Tide => 0,
             ThemeId::Ember => 1,
@@ -70,8 +70,9 @@ impl ThemeId {
         }
     }
 
+    /// Colors of this theme, with the user's changes when it is the one in use.
     pub fn palette(self) -> &'static Palette {
-        &PALETTES[self.index()]
+        if self == current_id() { current() } else { &PALETTES[self.index()] }
     }
 }
 
@@ -448,6 +449,9 @@ pub fn set_horizon(choice: Option<bool>) {
 }
 
 pub fn classic_horizon() -> bool {
+    if WALLPAPER.load(Ordering::Relaxed) {
+        return false;
+    }
     current().classic_horizon
         || match HORIZON.load(Ordering::Relaxed) {
             0 => current_id() == ThemeId::DesktopDark,
@@ -466,7 +470,25 @@ pub fn current_id() -> ThemeId {
     PALETTES[idx].id
 }
 
+static CUSTOM: std::sync::RwLock<Option<&'static Palette>> = std::sync::RwLock::new(None);
+static WALLPAPER: AtomicBool = AtomicBool::new(false);
+
+/// Replace the colors of the theme in use. A palette is about 80 bytes and changes only while
+/// someone edits colors, so old ones are not freed.
+pub fn set_custom(palette: Option<Palette>) {
+    *CUSTOM.write().unwrap() = palette.map(|p| &*Box::leak(Box::new(p)));
+}
+
+pub fn set_wallpaper(on: bool) {
+    WALLPAPER.store(on, Ordering::Relaxed);
+}
+
 pub fn current() -> &'static Palette {
+    if let Some(p) = *CUSTOM.read().unwrap()
+        && p.id == current_id()
+    {
+        return p;
+    }
     let idx = (ACTIVE_IDX.load(Ordering::Relaxed) as usize).min(PALETTES.len() - 1);
     &PALETTES[idx]
 }
@@ -529,7 +551,9 @@ pub fn desktop_card() -> Color32 {
     // Menus and dialogs have to stay readable over anything.
     if glass().is_some() {
         with_alpha(current().surface, 240)
-    } else if current_id() == ThemeId::DesktopDark {
+    } else if current_id() == ThemeId::DesktopDark
+        && current().surface == PALETTES[ThemeId::DesktopDark.index()].surface
+    {
         Color32::from_gray(37)
     } else {
         surface()

@@ -32,6 +32,10 @@ pub fn merge_confetti(ctx: &Context, screen: Rect, elapsed: f32) -> bool {
 
 /// Eased 0..1 progress `elapsed` seconds into an animation lasting `seconds`, repainting until done.
 pub fn progress(ctx: &Context, elapsed: f64, seconds: f32) -> f32 {
+    let seconds = seconds * crate::appearance::motion_scale();
+    if seconds <= 0. {
+        return 1.;
+    }
     let t = (elapsed as f32 / seconds).clamp(0., 1.);
     if t < 1. {
         ctx.request_repaint();

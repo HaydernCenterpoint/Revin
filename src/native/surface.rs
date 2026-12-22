@@ -58,7 +58,8 @@ impl Surface {
 
     pub(super) fn apply(&mut self, frame: Frame, window: &mut Window, cx: &mut Context<Self>) {
         if self.frame.as_ref().is_some_and(|prev| {
-            (prev.theme, prev.zoom, prev.contrast) != (frame.theme, frame.zoom, frame.contrast)
+            (prev.theme, prev.zoom, prev.contrast, prev.look)
+                != (frame.theme, frame.zoom, frame.contrast, frame.look)
         }) {
             let theme = frame.theme;
             let zoom = frame.zoom;
@@ -189,6 +190,9 @@ pub(super) fn apply_theme_values(
     let color = color32_to_hsla;
     Theme::update(cx, |theme| {
         theme.font_size = px(15. * zoom);
+        let (text, code) = crate::appearance::families();
+        theme.font_family = text.into();
+        theme.mono_font_family = code.into();
         let t = &mut theme.colors;
         // The window shows the desktop through this color in glass themes.
         t.background = color(p.bg);

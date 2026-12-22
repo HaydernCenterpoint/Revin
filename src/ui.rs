@@ -873,6 +873,7 @@ impl Context {
         self.tween(id, v, d, emath::easing::cubic_out)
     }
     fn tween(&self, id: Id, target: f32, d: f32, ease: fn(f32) -> f32) -> f32 {
+        let d = d * crate::appearance::motion_scale();
         let now = self.input(|i| i.time);
         let (start, then) = self.data_mut(|data| {
             let anim = data.get_temp_mut_or_insert_with(id.with("anim"), || (target, target, now));

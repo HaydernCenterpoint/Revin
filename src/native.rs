@@ -35,6 +35,7 @@ struct Frame {
     zoom: f32,
     theme: theme::ThemeId,
     contrast: bool,
+    look: u64,
     focus: bool,
     regions: Vec<Region>,
 }
@@ -162,6 +163,7 @@ impl App {
             zoom: self.ctx.zoom_factor(),
             theme: self.prefs.theme,
             contrast: theme::high_contrast(),
+            look: crate::appearance::revision(),
             focus: host.focus && !ui::Popup::is_any_open(&self.ctx),
             regions: std::mem::take(&mut host.regions),
         }

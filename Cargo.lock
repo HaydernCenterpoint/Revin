@@ -5800,6 +5800,7 @@ dependencies = [
  "chrono",
  "cpal",
  "epaint",
+ "fontdb 0.24.0",
  "gpui-fast-platform",
  "gpui-kit",
  "image",

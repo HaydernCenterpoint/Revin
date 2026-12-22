@@ -9,6 +9,7 @@ pub const DEVIN_WEB: &str = "https://app.devin.ai";
 pub enum SettingsTab {
     #[default]
     Account,
+    Appearance,
     Shortcuts,
     Analytics,
     Desktop,
@@ -73,13 +74,19 @@ impl SettingsTab {
     }
 }
 
-fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 12] {
+fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 13] {
     [
         (
             SettingsTab::Account,
             '\u{e77b}',
             if desktop { "Preferences" } else { "Account" },
             "Account, profile, theme, high contrast, error notifications, celebration effects, chat width, plan usage, connected services, and sign-in",
+        ),
+        (
+            SettingsTab::Appearance,
+            '\u{e790}',
+            "Appearance",
+            "Fonts, code font, text size, scale, zoom, colors, accent, theme, corners, animation, motion, wallpaper, background, horizon, home layout, export, import",
         ),
         (
             SettingsTab::Shortcuts,
@@ -480,7 +487,7 @@ impl App {
             Some(AccountAction::ManageUsage) => self.open_tools(tools_view::ToolsTab::Account),
             Some(AccountAction::OrgSettings) => self.open_settings(SettingsTab::Organization),
             Some(AccountAction::DevinSettings) => self.open_settings(SettingsTab::Account),
-            Some(AccountAction::Appearance) => self.open_settings(SettingsTab::Desktop),
+            Some(AccountAction::Appearance) => self.open_settings(SettingsTab::Appearance),
             Some(AccountAction::SwitchAccount) => self.switch_account(),
             Some(AccountAction::LogOut) => self.log_out(),
             None => {}
@@ -1025,6 +1032,7 @@ impl App {
                         self.settings_analytics(ui, !desktop || subtitle_width < 460.)
                     }
                     SettingsTab::Desktop => self.desktop_settings(ui),
+                    SettingsTab::Appearance => self.appearance_settings(ui),
                     SettingsTab::Connections => {
                         if desktop && !mirroring && ui.button("Access Mirroring").clicked() {
                             cloud::open_url(&format!("{DEVIN_WEB}/settings/access-mirroring"));

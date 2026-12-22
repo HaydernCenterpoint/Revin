@@ -250,6 +250,9 @@ impl Pass<'_> {
         let mut offset = 0;
         let mut section = 0;
         let scale = self.t.scaling;
+        let (text_family, code_family) = crate::appearance::families();
+        let text_family = SharedString::from(text_family);
+        let code_family = SharedString::from(code_family);
         for row in &text.galley.rows {
             let origin = text.pos + row.pos.to_vec2();
             if origin.y > clip.bottom() {
@@ -294,9 +297,9 @@ impl Pass<'_> {
                     ink = text.fallback_color;
                 }
                 let mut face = match &style.font_id.family {
-                    FontFamily::Monospace => font("IBM Plex Mono"),
-                    FontFamily::Name(n) if n.as_ref() == "code" => font("IBM Plex Mono"),
-                    _ => font("Inter"),
+                    FontFamily::Monospace => font(code_family.clone()),
+                    FontFamily::Name(n) if n.as_ref() == "code" => font(code_family.clone()),
+                    _ => font(text_family.clone()),
                 };
                 if icon_run {
                     face = font(if cfg!(windows) {

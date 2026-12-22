@@ -1,4 +1,5 @@
 use super::*;
+use appearance::HomeBlock;
 use chrono::{Datelike, Days, Local, Months, NaiveDate, Weekday};
 use std::collections::{HashMap, HashSet};
 
@@ -188,7 +189,8 @@ impl App {
             },
             if has_usage { 112. } else { 0. },
         );
-        let activity_h = if has_activity || syncing {
+        let look = self.prefs.desktop.look.clone();
+        let activity_h = if (has_activity || syncing) && look.shows(HomeBlock::Activity) {
             self.activity_card_height(grid.width)
         } else {
             0.
@@ -221,6 +223,7 @@ impl App {
             .take(((grid.width + 12.) / 168.).floor().clamp(1., 3.) as usize)
             .cloned()
             .collect();
+        let home_bots = if look.shows(HomeBlock::Bots) { home_bots } else { Vec::new() };
         let bots_extra = if home_bots.is_empty() { 0. } else { harness::BOTS_H + 16. };
         let block_h = activity_block
             + 52.
@@ -229,7 +232,16 @@ impl App {
             + 22.
             + agents_block
             + bots_extra
-            + grid.height;
+            + if look.shows(HomeBlock::Cards) { grid.height } else { 0. };
+        let prompt_h = 52. + comp_h + harness::TRAY_H + 22. + agents_block;
+        let cards_h = if grid.height > 0. { grid.height + 16. } else { 0. };
+        let block_top = look.stack(|block| match block {
+            HomeBlock::Activity => activity_block,
+            HomeBlock::Prompt => prompt_h,
+            HomeBlock::Bots => bots_extra,
+            HomeBlock::Cards if look.shows(block) => cards_h,
+            HomeBlock::Cards => 0.,
+        });
         let top_margin = if activity_h > 0. {
             ((area.height() - block_h) * 0.35).clamp(16., 40.)
         } else {
@@ -242,14 +254,14 @@ impl App {
             .auto_shrink([false, false])
             .show(&mut dashboard, |ui| {
                 let (content, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), top_margin + block_h + 20.),
+                    vec2(ui.available_width(), top_margin + block_h + 36.),
                     Sense::hover(),
                 );
                 let col_left = content.center().x - grid.width / 2.;
                 let composer = rect(
                     pos2(
                         col_left,
-                        content.top() + top_margin + activity_block + 52.,
+                        content.top() + top_margin + block_top(HomeBlock::Prompt) + 52.,
                     ),
                     grid.width,
                     comp_h,
@@ -262,20 +274,23 @@ impl App {
                     let r = rect(pos2(col_left, agents_top), grid.width, agents_h);
                     self.agents_card(ui, r, agents);
                 }
-                // Activity comes first, then the prompt.
-                let activity_top = content.top() + top_margin;
+                let top = |block| content.top() + top_margin + block_top(block);
+                let activity_top = top(HomeBlock::Activity);
                 if activity_h > 0. {
                     let activity = rect(pos2(col_left, activity_top), grid.width, activity_h);
                     self.activity_card(ui, activity);
                 }
-                let bots_top = agents_top + agents_block;
+                let bots_top = top(HomeBlock::Bots);
                 if !home_bots.is_empty() {
                     let r = rect(pos2(col_left, bots_top), grid.width, harness::BOTS_H);
                     motion::card_enter(ui, Id::unique("home_bots_enter"), 0.03, r, |ui, r| {
                         self.home_bots(ui, r, &home_bots);
                     });
                 }
-                let grid_top = bots_top + bots_extra;
+                if !look.shows(HomeBlock::Cards) {
+                    return;
+                }
+                let grid_top = top(HomeBlock::Cards);
                 let offset = vec2(col_left, grid_top);
                 if grid.recent.is_positive() {
                     let r = grid.recent.translate(offset);

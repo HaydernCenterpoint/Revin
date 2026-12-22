@@ -95,7 +95,7 @@ fn write(file: &std::path::Path, root: &Value) -> std::io::Result<()> {
     temp.persist(file).map(|_| ()).map_err(|e| e.error)
 }
 
-fn switch(ui: &mut Ui, title: &str, about: &str, on: &mut bool) -> bool {
+pub(super) fn switch(ui: &mut Ui, title: &str, about: &str, on: &mut bool) -> bool {
     let slot = settings_row(ui, title, about, 38.);
     let bounds = Rect::from_center_size(slot.center(), vec2(38., 21.));
     let mut toggle = child(ui, bounds, title);
@@ -179,12 +179,7 @@ impl App {
             "Leave out the thought process of the agent",
             &mut p.hide_thoughts,
         );
-        let slot = settings_row(ui, "Chat text size", "Size of messages in the conversation", 170.);
-        changed |= ui
-            .place(slot, Slider::new(&mut p.chat_text, 12. ..=18.).step_by(1.))
-            .changed();
         if changed {
-            chat_markdown::set_text_size(p.chat_text);
             chat_markdown::set_links_in_app(p.links_in_app);
             self.save_prefs();
         }
