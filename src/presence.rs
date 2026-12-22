@@ -18,6 +18,10 @@ use std::{
 const PACE: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 256 * 1024;
+/// Revin's own application on Discord. The ID is public: Discord shows it to everyone.
+const REVIN: &str = "1414504150275719218";
+/// The pictures come from the repository, so nobody has to upload them.
+const PICTURES: &str = "https://raw.githubusercontent.com/HaydernCenterpoint/Revin/main/assets/discord";
 const HELP: &str = "https://discord.com/developers/applications";
 const WORDS: &str = "{status} {model} {agent} {tokens} {month} {sessions} {project}";
 
@@ -48,8 +52,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// An application of the user's own, or else Revin's.
+    fn id(&self) -> &str {
+        Some(self.app_id.trim()).filter(|id| !id.is_empty()).unwrap_or(REVIN)
+    }
+
     fn valid_id(&self) -> bool {
-        let id = self.app_id.trim();
+        let id = self.id();
         (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
     }
 }
@@ -104,21 +113,17 @@ fn activity(settings: &Settings, now: &Now, started: i64, art: &HashSet<String>)
     if settings.timer {
         out["timestamps"] = json!({ "start": started });
     }
-    // A picture that is not in the application would show as a question mark.
-    let mut images = serde_json::Map::new();
+    // Pictures uploaded to the user's own application win over those of the repository.
     let otter = ART[now.mood];
-    let large = [otter, LOGO].into_iter().find(|name| art.contains(*name));
-    if let Some(large) = large {
-        images.insert("large_image".into(), json!(large));
-        images.insert("large_text".into(), json!("Revin"));
-        if large != LOGO && art.contains(LOGO) {
-            images.insert("small_image".into(), json!(LOGO));
-            images.insert("small_text".into(), json!(now.status));
-        }
-    }
-    if !images.is_empty() {
-        out["assets"] = Value::Object(images);
-    }
+    let picture = |name: &str| {
+        if art.contains(name) { name.to_owned() } else { format!("{PICTURES}/{name}.png") }
+    };
+    out["assets"] = json!({
+        "large_image": picture(otter),
+        "large_text": "Revin",
+        "small_image": picture(LOGO),
+        "small_text": now.status,
+    });
     let (label, link) = (settings.button.trim(), settings.link.trim());
     if !label.is_empty() && (link.starts_with("https://") || link.starts_with("http://")) {
         out["buttons"] = json!([{ "label": short(label, 30), "url": link }]);
@@ -246,7 +251,6 @@ type Wanted = Option<(Settings, Now)>;
 struct Report {
     text: String,
     live: bool,
-    missing_art: bool,
 }
 
 /// Keeps one connection and sends the newest state, at Discord's pace.
@@ -255,8 +259,8 @@ fn work(wanted: mpsc::Receiver<Wanted>, report: &Mutex<Report>, ctx: &Context, s
     let mut link: Option<(Pipe, String, HashSet<String>)> = None;
     let mut shown = Value::Null;
     let mut nonce = 0;
-    let tell = |text: &str, live: bool, missing_art: bool| {
-        let new = Report { text: text.to_owned(), live, missing_art };
+    let tell = |text: &str, live: bool| {
+        let new = Report { text: text.to_owned(), live };
         let mut report = report.lock().unwrap();
         if *report != new {
             *report = new;
@@ -278,17 +282,17 @@ fn work(wanted: mpsc::Receiver<Wanted>, report: &Mutex<Report>, ctx: &Context, s
             // Closing the connection clears the card.
             link = None;
             shown = Value::Null;
-            tell("", false, false);
+            tell("", false);
             continue;
         };
-        let app_id = settings.app_id.trim();
+        let app_id = settings.id();
         if link.as_ref().is_none_or(|(_, id, _)| id != app_id) {
             shown = Value::Null;
             link = None;
             match connect(app_id) {
                 Ok(pipe) => link = Some((pipe, app_id.to_owned(), uploaded(app_id))),
                 Err(error) => {
-                    tell(&error, false, false);
+                    tell(&error, false);
                     continue;
                 }
             }
@@ -298,7 +302,7 @@ fn work(wanted: mpsc::Receiver<Wanted>, report: &Mutex<Report>, ctx: &Context, s
         if next != shown {
             nonce += 1;
             if let Err(error) = publish(pipe, &next, nonce) {
-                tell(&error, false, false);
+                tell(&error, false);
                 link = None;
                 pause = PACE;
                 continue;
@@ -307,7 +311,7 @@ fn work(wanted: mpsc::Receiver<Wanted>, report: &Mutex<Report>, ctx: &Context, s
             std::thread::sleep(PACE);
             pause = Duration::from_millis(50);
         }
-        tell("Showing on your Discord profile", true, art.is_empty());
+        tell("Showing on your Discord profile", true);
     }
 }
 
@@ -423,7 +427,6 @@ impl App {
                 let edit = TextEdit::singleline(text).id_salt(title).hint_text(hint);
                 ui.place(slot, edit.desired_width(slot.width()));
             };
-            field(ui, "Application ID", "Discord gives you one for free", "17 to 20 digits", &mut p.app_id);
             field(ui, "First line", "What Revin is doing", "{status}", &mut p.first);
             field(ui, "Second line", "Leave it empty to hide it", "{model}", &mut p.second);
             ui.add(
@@ -443,24 +446,23 @@ impl App {
             ui.add_space(8.);
             preview(ui, p, &now);
             ui.add_space(8.);
-            let (text, ink) = if p.app_id.trim().is_empty() {
-                ("Make an application named Revin on Discord's page, then paste its Application ID above.".to_owned(), theme::sub())
-            } else if !p.valid_id() {
+            let (text, ink) = if !p.valid_id() {
                 ("An Application ID has 17 to 20 digits.".to_owned(), theme::amber())
             } else if report.text.is_empty() {
                 ("Connecting to Discord…".to_owned(), theme::sub())
-            } else if report.missing_art {
-                (format!("{}. To add the otters, save the pictures and upload them under Rich Presence, Art Assets.", report.text), theme::green())
             } else {
                 (report.text.clone(), if report.live { theme::green() } else { theme::amber() })
             };
             ui.add(Label::new(RichText::new(text).size(12.5).color(ink)).wrap());
             ui.add_space(6.);
-            ui.horizontal(|ui| {
-                if ui.button("Open Discord's page").clicked() {
-                    link = Some(HELP);
-                }
-                export = ui.button("Save the pictures…").clicked();
+            ui.collapsing("Use your own Discord application", |ui| {
+                field(ui, "Application ID", "Changes the name on the card. Empty means Revin", "17 to 20 digits", &mut p.app_id);
+                ui.horizontal(|ui| {
+                    if ui.button("Open Discord's page").clicked() {
+                        link = Some(HELP);
+                    }
+                    export = ui.button("Save the pictures…").clicked();
+                });
             });
         }
         if *p != before {
@@ -604,7 +606,8 @@ mod tests {
         (settings.button, settings.link) = ("Get it".into(), "https://example.com".into());
         let card = activity(&settings, &now(), 50, &HashSet::new());
         assert_eq!(card["details"], "In secret");
-        assert!(card["state"].is_null() && card["timestamps"].is_null() && card["assets"].is_null());
+        assert!(card["state"].is_null() && card["timestamps"].is_null());
+        assert_eq!(card["assets"]["large_image"], format!("{PICTURES}/otter_working.png"));
         assert_eq!(card["buttons"][0]["label"], "Get it");
         settings.link = "javascript:alert(1)".into();
         assert!(activity(&settings, &now(), 50, &art)["buttons"].is_null());
@@ -612,9 +615,39 @@ mod tests {
 
     #[test]
     fn application_ids_are_checked() {
-        for (id, valid) in [("", false), ("123", false), (" 111111111111111111 ", true), ("11111111111111111x", false)] {
+        for (id, valid) in [("", true), ("123", false), (" 111111111111111111 ", true), ("11111111111111111x", false)] {
             assert_eq!(Settings { app_id: id.into(), ..Default::default() }.valid_id(), valid, "{id}");
         }
+    }
+
+    #[test]
+    fn the_pictures_of_the_card_are_in_the_repository() {
+        for name in ART.into_iter().chain([LOGO]) {
+            assert!(std::path::Path::new("assets/discord").join(format!("{name}.png")).is_file(), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "writes assets/discord"]
+    fn write_pictures() {
+        fs::create_dir_all("assets/discord").unwrap();
+        save_art(std::path::Path::new("assets/discord")).unwrap();
+    }
+
+    /// Shows the card on the profile of whoever is signed in, for a few seconds.
+    #[test]
+    #[ignore = "needs Discord to be open, and shows a card there"]
+    fn live_card() {
+        let mut pipe = connect(REVIN).unwrap();
+        let card = activity(&Settings::default(), &now(), chrono::Utc::now().timestamp(), &HashSet::new());
+        let body = json!({ "cmd": "SET_ACTIVITY", "args": { "pid": std::process::id(), "activity": card }, "nonce": "1" });
+        send(&mut pipe, 1, body.to_string().as_bytes()).unwrap();
+        wait(&mut pipe, |message| {
+            println!("{message}");
+            message["nonce"] == "1"
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_secs(8));
     }
 
     /// Discord answers a made-up ID, which proves the connection without showing anything.
