@@ -5,7 +5,7 @@
   <p>A fast, native desktop app for your coding agents.<br>
   Run Devin on your computer or in the cloud, or bring your own model.</p>
   <p>
-    <a href="https://github.com/HaydernCenterpoint/Revin/releases/latest"><img src="https://img.shields.io/badge/Download-Windows_and_Linux-5b8cff?style=for-the-badge" alt="Download for Windows and Linux"></a>
+    <a href="https://github.com/HaydernCenterpoint/Revin/releases/latest"><img src="https://img.shields.io/badge/Download-Windows_·_macOS_·_Linux-5b8cff?style=for-the-badge" alt="Download for Windows, macOS and Linux"></a>
     <img src="https://img.shields.io/badge/Rust-native-f0803c?style=for-the-badge&logo=rust&logoColor=white" alt="Written in Rust">
     <img src="https://img.shields.io/badge/status-beta-8a63d2?style=for-the-badge" alt="Beta">
   </p>
@@ -84,7 +84,7 @@ An editor, a terminal, search, Git changes and a browser open beside the chat.
 | **Plugins and MCP** | Browse the marketplace, and add, sign in to or switch off MCP servers. |
 | **Usage** | Tokens by model for this month and overall, counted on your computer. |
 | **Computer Use** | On Windows, let other agents operate the apps you approve. Off by default, and Esc stops it. |
-| **Discord** | Show what you are up to, in your own words. Off by default. |
+| **Discord** | Show what you are up to, in your own words, with an otter. Off by default. |
 
 ## Install
 
@@ -93,15 +93,19 @@ Get the newest version from [Releases](https://github.com/HaydernCenterpoint/Rev
 | System | File | How to start |
 | --- | --- | --- |
 | **Windows** x64 | `RevinSetup.exe` | Run it and choose **Install**. |
-| **Windows** x64, no setup | `Revin-Windows-x64.zip` | Extract it and run `Revin.exe`. |
+| **Windows** ARM64 | `RevinSetup-arm64.exe` | Run it and choose **Install**. |
+| **Windows**, no setup | `Revin-Windows-x64.zip` or `-arm64.zip` | Extract it and run `Revin.exe`. |
+| **macOS**, Apple Silicon | `Revin-macOS-arm64.dmg` or `.zip` | Open it and drag Revin to Applications. |
+| **macOS**, Intel | `Revin-macOS-x64.dmg` or `.zip` | Open it and drag Revin to Applications. |
 | **Ubuntu and Debian** x64 | `Revin-Linux.deb` | `sudo apt install ./Revin-Linux.deb` |
 | **Other Linux** x64 | `Revin-Linux.tar.gz` | Extract it and run `./revin`. Needs glibc 2.35 or newer. |
-| **macOS** | | Build it from source for now. |
 
 > [!IMPORTANT]
 > The Windows setup is signed with a self-made certificate, so SmartScreen warns about an unknown publisher. Choose **More info**, then **Run anyway**.
+>
+> Revin is not notarized by Apple. If macOS refuses to open it, go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
-**Updates.** On Windows, a Revin that you installed looks for a new version when it starts and shows a button to install it. It checks the download against its SHA-256 first. You can turn this off in **Settings > About**.
+**Updates.** On Windows, a Revin that you installed looks for a new version when it starts and shows a button to install it. It checks the download against its SHA-256 first. You can turn this off in **Settings > About**. On macOS and Linux, download the new file.
 
 <details>
 <summary><strong>Build from source</strong></summary>
