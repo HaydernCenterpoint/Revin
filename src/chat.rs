@@ -2501,7 +2501,7 @@ impl App {
         if open_ground {
             let mood = if !self.chat.permissions.is_empty() {
                 mascot::Mood::Ask
-            } else if self.chat.waiting {
+            } else if self.chat.waiting || self.swarm_busy() {
                 mascot::Mood::Busy
             } else if matches!(self.chat.items.last(), Some(ChatItem::Notice(text)) if text.starts_with("Error")) {
                 mascot::Mood::Oops

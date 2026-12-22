@@ -378,7 +378,11 @@ fn overlap(a: &[String], b: &[String]) -> bool {
 fn startable(tasks: &[Task]) -> Vec<usize> {
     let mut busy: Vec<usize> = (0..tasks.len()).filter(|i| tasks[*i].state.running()).collect();
     let mut out = Vec::new();
-    for (i, task) in tasks.iter().enumerate() {
+    // Short tasks go first, so they do not wait behind long ones.
+    let mut order: Vec<usize> = (0..tasks.len()).collect();
+    order.sort_by_key(|i| tasks[*i].engine != Engine::Flash);
+    for i in order {
+        let task = &tasks[i];
         let met = task.after.iter().all(|a| !tasks[*a].enabled || tasks[*a].state.ended());
         let free = !busy.iter().any(|b| overlap(&task.files, &tasks[*b].files));
         if task.enabled && task.state == State::Waiting && met && free && busy.len() < PARALLEL {
@@ -386,6 +390,7 @@ fn startable(tasks: &[Task]) -> Vec<usize> {
             out.push(i);
         }
     }
+    out.sort();
     out
 }
 
@@ -453,7 +458,7 @@ pub(crate) fn readable_plan(body: &str) -> Option<String> {
 fn plan_prompt(goal: &str) -> String {
     format!(
         "{PLAN_HEAD} Look at this repository and split the goal below into tasks that \
-         can be done side by side. Only read for now: change nothing.          Plan quickly: file lists, a few searches and the main files are enough. The workers read the code they need.\n\nGoal:\n{goal}\n\nRules:\n\
+         can be done side by side. Only read for now: change nothing.          Plan quickly: file lists, a few searches and the main files are enough, at most ten tool calls. The workers read the code they need.\n\nGoal:\n{goal}\n\nRules:\n\
          - 1 to {MAX_TASKS} tasks. Use one task when the goal is small. Never invent extra work.\n\
          - Each task is worked on alone, in its own copy of the repository, by an agent that sees only its prompt. Write \
          prompts that stand on their own: what to change, where, and how to check it.\n\
@@ -651,7 +656,7 @@ impl App {
             "Sign in to Devin first. The swarm runs on Devin's SWE models."
         } else if self.catalog.models.is_empty() {
             "The model list is still loading. Try again in a moment."
-        } else if Engine::Full.model(true, &self.catalog.models).is_none() {
+        } else if Engine::Full.model(false, &self.catalog.models).is_none() {
             "Your plan has no free SWE-2.1 model, so the swarm did not start."
         } else {
             ""
@@ -711,7 +716,7 @@ impl App {
             Job::Prepared(Ok((repo, base, dirty))) => {
                 (swarm.repo, swarm.base, swarm.dirty) = (repo, base, dirty);
                 let title = format!("Swarm: {}", short(&swarm.goal, 48));
-                let model = Engine::Full.model(true, &self.catalog.models).unwrap_or_default();
+                let model = Engine::Full.model(false, &self.catalog.models).unwrap_or_default();
                 match self.swarm_session(&swarm.lead_dir(), title, &model, &swarm.mode, None) {
                     Ok(tab) => {
                         swarm.lead = tab;
@@ -871,10 +876,14 @@ impl App {
                 }
                 State::Working => {
                     let (chat, connected) = self.swarm_tab(tab).unzip();
-                    if let Some(chat) = chat {
-                        swarm.tasks[i].session.clone_from(&chat.id);
+                    // Without a name of its own the list shows the start of the instructions.
+                    let named = chat.and_then(|chat| chat.id.clone()).filter(|id| swarm.tasks[i].session.as_ref() != Some(id));
+                    let end = turn(chat, connected.unwrap_or(false));
+                    if let Some(id) = named {
+                        self.hub.rename_session(&id, &swarm.tasks[i].title);
+                        swarm.tasks[i].session = Some(id);
                     }
-                    let Some(end) = turn(chat, connected.unwrap_or(false)) else {
+                    let Some(end) = end else {
                         continue;
                     };
                     let flash = swarm.tasks[i].engine == Engine::Flash;
@@ -992,6 +1001,13 @@ impl App {
                 Job::Cleaned
             });
         }
+    }
+
+    pub(crate) fn swarm_busy(&self) -> bool {
+        self.desktop
+            .swarm
+            .as_ref()
+            .is_some_and(|swarm| swarm.owns(self.chat.tab_id) && matches!(swarm.stage, Stage::Running))
     }
 
     pub(crate) fn swarm_height(&self) -> f32 {

@@ -229,16 +229,28 @@ pub fn short_number(n: u64) -> String {
 
 /// A name for a model that the catalog no longer lists.
 pub fn plain_name(id: &str) -> String {
-    let words = id.split('-').map(|word| match word {
-        "gpt" | "swe" | "glm" => word.to_uppercase(),
-        "xhigh" => "XHigh".into(),
-        _ => {
-            let mut letters = word.chars();
-            let first = letters.next().map(|c| c.to_ascii_uppercase());
-            first.into_iter().chain(letters).collect()
+    let mut out = String::new();
+    let mut before = "";
+    let digits = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+    for word in id.split('-').filter(|word| !word.is_empty()) {
+        out.push_str(match before {
+            "" => "",
+            _ if before.ends_with(|c: char| c.is_ascii_digit()) && digits(word) => ".",
+            "gpt" | "swe" | "glm" => "-",
+            _ => " ",
+        });
+        match word {
+            "gpt" | "swe" | "glm" => out.push_str(&word.to_uppercase()),
+            "xhigh" => out.push_str("XHigh"),
+            _ => {
+                let mut letters = word.chars();
+                out.extend(letters.next().map(|c| c.to_ascii_uppercase()));
+                out.push_str(letters.as_str());
+            }
         }
-    });
-    words.collect::<Vec<String>>().join(" ")
+        before = word;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -287,7 +299,14 @@ mod tests {
         for (n, text) in numbers {
             assert_eq!(short_number(n), text);
         }
-        assert_eq!(plain_name("gpt-5-sol-xhigh"), "GPT 5 Sol XHigh");
+        for (id, name) in [
+            ("gpt-6-3-astra-xhigh", "GPT-6.3 Astra XHigh"),
+            ("claude-opus-5-6-low", "Claude Opus 5.6 Low"),
+            ("swe-2-flash-max", "SWE-2 Flash Max"),
+            ("kimi-k3-1-pro", "Kimi K3.1 Pro"),
+        ] {
+            assert_eq!(plain_name(id), name);
+        }
     }
 
     #[test]

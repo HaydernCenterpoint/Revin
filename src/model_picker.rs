@@ -122,6 +122,7 @@ pub struct PickerOutcome {
 #[derive(Clone, Debug)]
 pub struct ModelVariant {
     pub value: String,
+    pub name: String,
     pub default_effort: String,
     pub priority: bool,
     pub thinking: bool,
@@ -249,6 +250,7 @@ fn parse_variant(choice: &ConfigChoice) -> (String, ModelVariant) {
         base_name,
         ModelVariant {
             value: choice.value.clone(),
+            name: choice.name.clone(),
             default_effort,
             priority,
             thinking,
@@ -374,6 +376,12 @@ fn catalog_entry<'a>(
     effort: &str,
     speed: &str,
 ) -> Option<&'a ModelEntry> {
+    // Every Fusion pair has its own price.
+    if group.is_fusion
+        && let Some(pair) = catalog.iter().find(|e| e.id == variant_id)
+    {
+        return Some(pair);
+    }
     let want_fast = !speed.is_empty() && speed != "standard";
     let fam: Vec<&ModelEntry> = catalog
         .iter()
@@ -511,8 +519,14 @@ pub fn button_label(
         } else {
             model_id
         });
-    if custom || model_id.is_empty() || model_id == "adaptive" || model_id.starts_with("fusion-") {
+    if custom || model_id.is_empty() || model_id == "adaptive" {
         return raw_name.to_string();
+    }
+    if model_id.starts_with("fusion-") {
+        return match fusion_names(model_id, raw_name) {
+            Some([lead, _]) => format!("Fusion · {lead}"),
+            None => "Fusion".into(),
+        };
     }
     let base = clean_base_name(raw_name);
     let mut tags: Vec<&str> = Vec::new();
@@ -1645,6 +1659,88 @@ fn paint_left_model_row(
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// The ids of the main model and the sidekick of a Fusion pair.
+fn fusion_ids(value: &str) -> Option<(&str, &str)> {
+    value.strip_prefix("fusion-")?.split_once("-sidekick-")
+}
+
+/// Their names, from "Fusion (A + B)" or else from the ids.
+fn fusion_names(value: &str, name: &str) -> Option<[String; 2]> {
+    let (lead, sidekick) = fusion_ids(value)?;
+    let inner = name.strip_prefix("Fusion (").and_then(|rest| rest.strip_suffix(')'));
+    let clean = |name: &str| name.trim().replace(" Thinking", "");
+    Some(match inner.and_then(|inner| inner.split_once(" + ")) {
+        Some((a, b)) => [clean(a), clean(b)],
+        None => [tokens::plain_name(lead), tokens::plain_name(sidekick)],
+    })
+}
+
+/// The pair with this main model and sidekick, or the closest one that keeps `keep_lead`'s side.
+fn fusion_pair<'a>(group: &'a ModelGroup, lead: &str, sidekick: &str, keep_lead: bool) -> Option<&'a str> {
+    let pairs = || group.variants.iter().filter_map(|v| Some((v.value.as_str(), fusion_ids(&v.value)?)));
+    pairs()
+        .find(|(_, pair)| *pair == (lead, sidekick))
+        .or_else(|| pairs().find(|(_, pair)| if keep_lead { pair.0 == lead } else { pair.1 == sidekick }))
+        .map(|(value, _)| value)
+}
+
+/// Picks the two models of a Fusion pair on their own. Returns the pair to switch to.
+fn fusion_lists(ui: &mut Ui, group: &ModelGroup, model_id: &str, current: bool) -> Option<String> {
+    let (lead, sidekick) = fusion_ids(model_id)?;
+    let mut picked = None;
+    for side in 0..2 {
+        let (title, about) = [
+            ("Main model", "Plans and decides"),
+            ("Sidekick", "Does the routine work at a lower cost"),
+        ][side];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.;
+            ui.label(RichText::new(title).font(semi(12.5)).color(theme::fg()));
+            ui.label(RichText::new(about).size(11.5).color(theme::sub()));
+        });
+        ui.add_space(3.);
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        for v in &group.variants {
+            let (Some(ids), Some(names)) = (fusion_ids(&v.value), fusion_names(&v.value, &v.name)) else {
+                continue;
+            };
+            let id = [ids.0, ids.1][side];
+            if !rows.iter().any(|(other, _)| *other == id) {
+                let [a, b] = names;
+                rows.push((id, if side == 0 { a } else { b }));
+            }
+        }
+        let chosen = [lead, sidekick][side];
+        ScrollArea::vertical()
+            .max_height([142., 114.][side])
+            .id_salt(("fusion", side))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                for (id, name) in &rows {
+                    let (r, resp) = hover_row(ui, 28.);
+                    let on = *id == chosen;
+                    if on {
+                        ui.painter().rect_filled(r, 6, theme::primary().gamma_multiply(0.18));
+                    }
+                    paint_brand(ui, pos2(r.left() + 15., r.center().y), 14., id);
+                    let ink = if on { theme::fg() } else { theme::fg2() };
+                    let font = FontId::proportional(12.5);
+                    centered_label(ui, pos2(r.left() + 29., r.center().y), name, font, ink, r.width() - 54.);
+                    if on && current {
+                        let at = pos2(r.right() - 14., r.center().y);
+                        snapicon::paint(ui.painter(), at, snapicon::Icon::Check, 12., theme::primary(), 0.);
+                    }
+                    if resp.clicked() {
+                        let (a, b) = if side == 0 { (*id, sidekick) } else { (lead, *id) };
+                        picked = fusion_pair(group, a, b, side == 0).map(str::to_owned);
+                    }
+                }
+            });
+        ui.add_space(8.);
+    }
+    picked
+}
+
 fn card_style() -> Frame {
     Frame::new()
         .fill(theme::surface())
@@ -1756,36 +1852,9 @@ fn paint_detail_card(
                         .color(theme::sub()),
                 );
             } else if group.is_fusion {
-                ui.label(RichText::new("Fusion pair").size(12.).color(theme::sub()));
-                ui.add_space(4.);
-                ScrollArea::vertical()
-                    .max_height(150.)
-                    .id_salt("fusion_pairs")
-                    .show(ui, |ui| {
-                        for v in group.variants.iter().take(30) {
-                            let label = v
-                                .value
-                                .strip_prefix("fusion-")
-                                .unwrap_or(&v.value)
-                                .replace("-sidekick-", " + ");
-                            let (r, resp) = hover_row(ui, 26.);
-                            let sel = v.value == current_model;
-                            if sel {
-                                ui.painter().rect_filled(r, 6, theme::primary().gamma_multiply(0.22));
-                            }
-                            text_fit(
-                                ui,
-                                pos2(r.left() + 8., r.center().y - 7.5),
-                                &label,
-                                12.,
-                                if sel { theme::fg() } else { theme::fg2() },
-                                r.width() - 16.,
-                            );
-                            if resp.clicked() {
-                                out.model = Some(v.value.clone());
-                            }
-                        }
-                    });
+                if let Some(pair) = fusion_lists(ui, group, model_id, is_current_group) {
+                    out.model = Some(pair);
+                }
             } else {
                 // Row 1: Reasoning Effort (Medium ⌄ -> list that unfolds below)
                 if !thoughts.is_empty() {
@@ -2414,6 +2483,27 @@ mod tests {
             identify("custom", "Claude Opus", "").unwrap().provider,
             "Anthropic"
         );
+    }
+
+    #[test]
+    fn fusion_pairs_split_into_two_named_models() {
+        let mk = |a: &str, b: &str, name: &str| choice(&format!("fusion-{a}-sidekick-{b}"), name);
+        let models = [
+            mk("claude-opus-5-5-medium", "swe-2-medium", "Fusion (Claude Opus 5.5 Medium + SWE-2 Medium)"),
+            mk("gpt-6-3-astra-high", "swe-2-1-medium", "Fusion (GPT-6.3 Astra High Thinking + SWE-2.1 Medium)"),
+            mk("gpt-6-3-astra-high", "swe-2-medium", "Fusion (GPT-6.3 Astra High Thinking + SWE-2 Medium)"),
+        ];
+        let id = models[1].value.as_str();
+        assert_eq!(fusion_ids(id), Some(("gpt-6-3-astra-high", "swe-2-1-medium")));
+        assert_eq!(fusion_names(id, &models[1].name).unwrap(), ["GPT-6.3 Astra High", "SWE-2.1 Medium"]);
+        assert_eq!(fusion_names(id, id).unwrap(), ["GPT-6.3 Astra High", "SWE-2.1 Medium"]);
+        assert_eq!(button_label(&models, id, "", "", false), "Fusion · GPT-6.3 Astra High");
+        let groups = group_models(&models, "", "");
+        let pair = |a, b, keep| fusion_pair(&groups[0], a, b, keep);
+        assert_eq!(pair("gpt-6-3-astra-high", "swe-2-medium", true), Some(models[2].value.as_str()));
+        // Opus has no pair with SWE-2.1, so the side that was clicked wins.
+        assert_eq!(pair("claude-opus-5-5-medium", "swe-2-1-medium", true), Some(models[0].value.as_str()));
+        assert_eq!(pair("claude-opus-5-5-medium", "swe-2-1-medium", false), Some(id));
     }
 
     #[test]
