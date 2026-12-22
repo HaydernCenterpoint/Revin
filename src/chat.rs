@@ -370,6 +370,7 @@ impl App {
 
         self.poll_tabs();
         self.poll_swarm();
+        self.poll_copies();
         self.poll_presence();
         self.poll_call();
         self.poll_bots_page();
@@ -958,6 +959,8 @@ impl App {
 enum ResponseAction {
     Undo(usize),
     Branch(usize),
+    /// A copy that ends before this message.
+    Copy { before: usize, rewrite: bool, worktree: bool },
     Apply(String),
 }
 
@@ -984,6 +987,15 @@ impl Chat {
             && !self.waiting
             && self.id.is_some()
             && self.undo.is_none();
+        // Only Devin can do this, and it can while it works.
+        let can_copy = self.supports_undo
+            && self.connected
+            && matches!(self.backend, Backend::Local)
+            && self.id.is_some()
+            && self.copying.is_none();
+        let prompt = |item: &ChatItem| matches!(item, ChatItem::User(_));
+        let first_prompt = self.items.iter().position(prompt).unwrap_or(0);
+        let last_prompt = self.items.iter().rposition(prompt).unwrap_or(0);
         let bubble_w = (column_width * 0.8).max(120.);
         let scroll = ScrollArea::vertical().id_salt(self.tab_id).stick_to_bottom(true);
         scroll_column(
@@ -1110,9 +1122,19 @@ impl Chat {
                                 pos2(bubble.left() - 20., bubble.center().y),
                                 Vec2::splat(26.),
                             );
+                            let copy = button.translate(vec2(if can_undo { -28. } else { 0. }, 0.));
                             let near = ui.input(|i| {
-                                i.pointer.pos.is_some_and(|p| bubble.union(button).contains(p))
+                                i.pointer.pos.is_some_and(|p| bubble.union(copy).contains(p))
                             });
+                            if can_copy && near && i > first_prompt {
+                                let resp = hit(ui, copy, "copy_to_here")
+                                    .on_hover_text("Write this message again in a copy of the session");
+                                let ink = theme::sub();
+                                art::icon_resp(ui, copy.center(), snapicon::Icon::GitBranch, 13., ink, &resp);
+                                if resp.clicked() {
+                                    action = Some(ResponseAction::Copy { before: i, rewrite: true, worktree: false });
+                                }
+                            }
                             if can_undo && near {
                                 let resp = hit(ui, button, "undo_to_here")
                                     .on_hover_text("Undo back to this message");
@@ -1195,6 +1217,18 @@ impl Chat {
                                     if ui.button("Copy response").clicked() {
                                         ui.ctx().copy_text(body.clone());
                                         ui.close();
+                                    }
+                                    if can_copy && i < last_prompt {
+                                        let copies = [
+                                            ("Duplicate from here", "A copy with everything the agent knew after this turn. The original goes on"),
+                                            ("Duplicate in a worktree", "The same, in its own folder made from the last commit, so both can edit files"),
+                                        ];
+                                        for (at, (label, about)) in copies.into_iter().enumerate() {
+                                            if ui.button(label).on_hover_text(about).clicked() {
+                                                action = Some(ResponseAction::Copy { before: i, rewrite: false, worktree: at == 1 });
+                                                ui.close();
+                                            }
+                                        }
                                     }
                                     if ui.button("Branch into new draft")
                                         .on_hover_text("Attach the conversation up to this response")
@@ -2440,6 +2474,20 @@ impl App {
                 && let Some(t) = &self.transport
             {
                 t.send(call);
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+        if let Some(ResponseAction::Copy { before, rewrite, worktree }) = action {
+            // After a reply, the copy ends where the next message begins.
+            let next = self.chat.items[before..].iter().position(|item| matches!(item, ChatItem::User(_)));
+            if worktree && !self.git.info.is_repo {
+                self.notice = "This folder is not a Git repository, so it cannot have a worktree.".into();
+            } else if let Some(next) = next
+                && let Some(call) = self.chat.start_copy(before + next, rewrite, worktree)
+                && let Some(transport) = &self.transport
+            {
+                transport.send(call);
             }
             ui.ctx().request_repaint();
             return;

@@ -283,6 +283,8 @@ pub struct Chat {
     pub supports_undo: bool,
     pub undo: Option<crate::requests::Undo>,
     pub undone: Option<crate::requests::Undone>,
+    pub copying: Option<crate::duplicate::Request>,
+    pub copied: Option<Result<crate::duplicate::Ready, String>>,
     pub waiting: bool,
     pub connected: bool,
     pub supports_images: bool,
@@ -797,6 +799,11 @@ impl Chat {
             && self.undo.as_ref().is_some_and(|undo| undo.answers(msg["id"].as_u64()))
         {
             return Ok(self.undo_reply(&msg));
+        }
+        if msg.get("method").is_none()
+            && self.copying.as_ref().is_some_and(|copy| copy.answers(msg["id"].as_u64()))
+        {
+            return Ok(self.copy_reply(&msg));
         }
         if let Some(err) = msg.get("error") {
             let is_config_err = msg["id"]

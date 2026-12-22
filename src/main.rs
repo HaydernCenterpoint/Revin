@@ -29,6 +29,7 @@ mod computer;
 mod dashboard;
 mod desktop;
 mod directory;
+mod duplicate;
 mod editor;
 mod git;
 mod github;

@@ -191,7 +191,7 @@ impl Swarm {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
     let out = platform::background(&mut cmd)
         .args(args)

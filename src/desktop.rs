@@ -200,6 +200,7 @@ pub struct Desktop {
     pub(super) closed_tab: Option<sessions::ClosedTab>,
     pub(super) tab_strip: agents_window::TabStrip,
     pub(super) panes: sessions::panes::Panes,
+    pub(super) checkout: Option<duplicate::Checkout>,
     pub analysis: Option<analysis::Request>,
     pub query: String,
     cursor: usize,

@@ -92,6 +92,14 @@ enum Destination {
     Remote(Remote),
 }
 
+/// A new branch of this computer's repository in a folder of its own.
+pub fn local_worktree(repo: PathBuf, branch: String) -> Result<PathBuf, String> {
+    match create_worktree(repo, Remote::default(), branch)? {
+        Destination::Local(path) => Ok(path),
+        Destination::Remote(_) => Err("The worktree is on another computer.".into()),
+    }
+}
+
 fn create_worktree(repo: PathBuf, remote: Remote, branch: String) -> Result<Destination, String> {
     if !valid_host(&branch) || branch.contains('@') {
         return Err("Use letters, numbers, dashes, dots or underscores for the new branch.".into());
