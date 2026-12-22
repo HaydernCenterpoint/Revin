@@ -165,7 +165,10 @@ impl App {
                     .prs
                     .iter()
                     .any(|pr| pr.author.eq_ignore_ascii_case(&self.github.login));
-        let has_usage = self.cloud.snap.billing.cycle_used.is_some() || self.cloud.loading;
+        self.desktop.tokens.refresh(ui.ctx());
+        let has_usage = self.cloud.snap.billing.cycle_used.is_some()
+            || self.cloud.loading
+            || !self.desktop.tokens.is_empty();
         let list_height = |len: usize, show_status: bool| {
             if len > 0 {
                 48. + 44. * len.min(3) as f32
@@ -187,7 +190,7 @@ impl App {
             } else {
                 0.
             },
-            if has_usage { 112. } else { 0. },
+            if has_usage { self.usage_height() } else { 0. },
         );
         let look = self.prefs.desktop.look.clone();
         let activity_h = if (has_activity || syncing) && look.shows(HomeBlock::Activity) {
@@ -1989,83 +1992,274 @@ impl App {
         }
     }
 
-    /// This billing cycle's spend from /personal-analytics/usage-limit, like the Devin Usage widget.
+    /// The billing cycle, or the calendar month when it is unknown.
+    fn this_month(&self) -> std::ops::Range<NaiveDate> {
+        let (start, end) = self.cloud.snap.billing.cycle_window.unwrap_or_else(|| {
+            let today = Local::now().date_naive();
+            let first = today.with_day(1).unwrap_or(today);
+            (first, first + Months::new(1))
+        });
+        start..end
+    }
+
+    fn model_name(&self, id: &str) -> String {
+        let known = self.catalog.models.iter().find(|model| model.id == id);
+        known.map_or_else(|| tokens::plain_name(id), |model| model.name.clone())
+    }
+
+    /// The model without its effort, so that "High" and "Low" share a row.
+    fn model_family(&self, id: &str) -> String {
+        if let Some(model) = self.catalog.models.iter().find(|model| model.id == id) {
+            return model.family.clone();
+        }
+        let name = tokens::plain_name(id);
+        let efforts = [" Low", " Medium", " High", " XHigh", " Max"];
+        let short = efforts.iter().find_map(|effort| name.strip_suffix(effort));
+        short.unwrap_or(&name).to_owned()
+    }
+
+    /// Money, balance and quotas: a label, a value and how much is used, from 0 to 1.
+    fn usage_lines(&self) -> Vec<(String, String, Option<f32>)> {
+        let b = &self.cloud.snap.billing;
+        let mut lines = Vec::new();
+        if let Some(used) = b.cycle_used {
+            let amount = |v: f64| {
+                if b.cycle_in_dollars { format!("${v:.2}") } else { format!("{v:.2} ACUs") }
+            };
+            let value = match b.cycle_limit {
+                Some(limit) => format!("{} of {}", amount(used), amount(limit)),
+                None => amount(used),
+            };
+            let label = if b.cycle_resets.is_empty() {
+                "Spent this cycle".to_owned()
+            } else {
+                format!("Spent, resets {}", b.cycle_resets)
+            };
+            let share = b.cycle_limit.filter(|limit| *limit > 0.);
+            lines.push((label, value, share.map(|limit| (used / limit) as f32)));
+        }
+        if b.cycle_used.is_some() || !b.plan_name.is_empty() {
+            let mut credit = vec![format!("${:.2}", b.overage_dollars)];
+            if b.available_flex_credits > 0 {
+                credit.push(format!("{} flex", b.available_flex_credits));
+            }
+            if b.credit_balance > 0. {
+                credit.push(format!("{:.2} ACUs", b.credit_balance));
+            }
+            lines.push(("Credit left".into(), credit.join(" · "), None));
+        }
+        for (name, left) in [("Weekly quota", b.weekly_quota_pct), ("Daily quota", b.daily_quota_pct)] {
+            if let Some(left) = left {
+                let used = (100 - left).clamp(0, 100);
+                lines.push((name.into(), format!("{left}% left"), Some(used as f32 / 100.)));
+            }
+        }
+        lines
+    }
+
+    pub(super) fn usage_height(&self) -> f32 {
+        let tokens = &self.desktop.tokens;
+        let money: f32 = self
+            .usage_lines()
+            .iter()
+            .map(|(_, _, share)| if share.is_some() { 32. } else { 22. })
+            .sum();
+        let models = tokens::ranked(&tokens.models(None), |id| self.model_family(id));
+        let models = if models.is_empty() { 0. } else { 34. + models.len().min(5) as f32 * 30. };
+        let empty = tokens.is_empty() && money == 0.;
+        if empty { 80. } else { 104. + money + models + 10. }
+    }
+
+    /// Tokens by month and overall, spend, credit, quotas and the models that used most.
     pub(super) fn usage_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Usage");
         art::gauge_icon(ui.painter(), icon, theme::fg2());
-        let b = &self.cloud.snap.billing;
-        // The number counts up as the card appears.
         let t = self.reveal(ui, 0.3);
-        let amount = |v: f64| {
-            let shown = v * t as f64;
-            if b.cycle_in_dollars {
-                format!("${shown:.2}")
+        let (left, right) = (r.left() + 16., r.right() - 16.);
+        let width = right - left;
+        let lines = self.usage_lines();
+        let tokens = &self.desktop.tokens;
+        if lines.is_empty() && tokens.is_empty() {
+            let note = if self.cloud.loading || tokens.loading() {
+                "Syncing..."
             } else {
-                format!("{shown:.2}")
-            }
-        };
-        let (value, sub) = match b.cycle_used {
-            None if self.cloud.loading => ("Syncing...".to_string(), "Devin Cloud".to_string()),
-            None => ("No usage this cycle".to_string(), String::new()),
-            Some(used) => {
-                let value = match (b.cycle_limit, b.cycle_in_dollars) {
-                    (Some(limit), true) => format!("{} of {}", amount(used), amount(limit)),
-                    (Some(limit), false) => format!("{} of {} ACUs", amount(used), amount(limit)),
-                    (None, true) => amount(used),
-                    (None, false) => format!("{} ACUs", amount(used)),
-                };
-                let sub = if b.cycle_resets.is_empty() {
-                    String::new()
-                } else {
-                    format!("Resets {}", b.cycle_resets)
-                };
-                (value, sub)
-            }
-        };
-        let center_y = r.center().y;
-        text_fit_font(
-            ui,
-            pos2(r.left() + 16., center_y - 15.),
-            &value,
-            semi(18.),
-            theme::fg(),
-            r.width() - 28.,
-        );
-        if let (Some(used), Some(limit)) = (b.cycle_used, b.cycle_limit.filter(|l| *l > 0.)) {
-            let track = rect(pos2(r.left() + 16., center_y + 14.), r.width() - 32., 4.);
-            ui.painter()
-                .rect_filled(track, 2, theme::tint(18));
-            let fill = track.width() * (used / limit).clamp(0., 1.) as f32 * t;
-            ui.painter().rect_filled(rect(track.min, fill, 4.), 2, theme::primary());
+                "No usage yet"
+            };
+            text_fit(ui, pos2(left, r.top() + 42.), note, 13., theme::sub(), width);
+            return;
         }
-        text_fit(
-            ui,
-            pos2(r.left() + 16., center_y + 24.),
-            &sub,
-            12.,
-            theme::sub(),
-            r.width() - 28.,
-        );
-        let detail = format!(
-            "{} · daily quota {} · {} flex credits",
-            if b.plan_name.is_empty() {
-                "Devin"
-            } else {
-                &b.plan_name
-            },
-            b.daily_quota_pct
-                .map(|v| format!("{v}% left"))
-                .unwrap_or_else(|| "unknown".into()),
-            b.available_flex_credits
-        );
-        if ui
-            .interact(r, ui.scope_id().with("usage_card"), Sense::click())
-            .on_hover_text(detail)
+        // The rest of the card opens the details.
+        let rest = Rect::from_min_max(pos2(r.left(), r.top() + 100.), r.max);
+        let open = ui
+            .interact(rest, ui.scope_id().with("usage_card"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
-            .clicked()
+            .clicked();
+
+        let month = tokens.models(Some(self.this_month()));
+        let all = tokens.models(None);
+        let switch = ui.scope_id().with("usage_all_time");
+        let mut overall = ui.data(|data| data.get_temp::<bool>(switch).unwrap_or(false));
+        for (i, (label, models)) in [("Tokens this month", &month), ("Tokens overall", &all)]
+            .into_iter()
+            .enumerate()
         {
-            self.open_tools(tools_view::ToolsTab::Account);
+            let half = width / 2.;
+            let slot = rect(pos2(left + half * i as f32, r.top() + 38.), half - 4., 58.);
+            let sum = tokens::sum(models);
+            let picked = overall == (i == 1);
+            let resp = hit(ui, slot, label).on_hover_text(format!(
+                "{} new input, {} output, {} read from cache, in {} replies.\nCounts Devin sessions on this computer{}.",
+                tokens::short_number(sum.input),
+                tokens::short_number(sum.output),
+                tokens::short_number(sum.cached),
+                sum.replies,
+                tokens
+                    .since()
+                    .filter(|_| i == 1)
+                    .map(|day| format!(" since {}", day.format("%b %-d, %Y")))
+                    .unwrap_or_default(),
+            ));
+            if resp.clicked() {
+                overall = i == 1;
+                ui.data_mut(|data| data.insert_temp(switch, overall));
+            }
+            text_fit(ui, slot.min, label, 12., theme::sub(), slot.width());
+            let shown = if tokens.loading() {
+                "…".to_owned()
+            } else {
+                tokens::short_number((sum.total() as f64 * t as f64) as u64)
+            };
+            let ink = if picked { theme::primary() } else { theme::fg() };
+            text_fit_font(ui, slot.min + vec2(0., 16.), &shown, semi(20.), ink, slot.width());
+            let fresh = format!("{} without cache", tokens::short_number(sum.input + sum.output));
+            text_fit(ui, slot.min + vec2(0., 41.), &fresh, 11., theme::sub(), slot.width());
         }
+
+        let mut y = r.top() + 104.;
+        let row = |ui: &mut Ui, y: f32, name: &str, value: &str, bar: Option<(f32, Color32)>| {
+            let font = FontId::proportional(12.5);
+            let room = text_width(ui, value, font.clone());
+            text_fit(ui, pos2(left, y), name, 12.5, theme::fg2(), width - room - 10.);
+            ui.painter()
+                .text(pos2(right, y), Align2::RIGHT_TOP, value, font, theme::fg());
+            if let Some((share, ink)) = bar {
+                let track = rect(pos2(left, y + 19.), width, 4.);
+                ui.painter().rect_filled(track, 2, theme::tint(18));
+                let fill = width * share.clamp(0., 1.) * t;
+                ui.painter().rect_filled(rect(track.min, fill, 4.), 2, ink);
+            }
+        };
+        for (name, value, share) in &lines {
+            let bar = share.map(|share| {
+                let ink = match share {
+                    0.9.. => theme::red(),
+                    0.7.. => theme::amber(),
+                    _ => theme::green(),
+                };
+                (share, ink)
+            });
+            row(ui, y, name, value, bar);
+            y += if share.is_some() { 32. } else { 22. };
+        }
+        let models = if overall { &all } else { &month };
+        let models = tokens::ranked(models, |id| self.model_family(id));
+        if !all.is_empty() {
+            ui.painter()
+                .hline(left..=right, y + 4., Stroke::new(1., theme::border_subtle()));
+            let title = if overall { "Top models overall" } else { "Top models this month" };
+            text_fit(ui, pos2(left, y + 12.), title, 12., theme::sub(), width);
+            y += 34.;
+        }
+        let most = models.first().map_or(1, |(_, count)| count.total().max(1));
+        for (name, count) in models.iter().take(5) {
+            let share = count.total() as f32 / most as f32;
+            let value = tokens::short_number(count.total());
+            row(ui, y, name, &value, Some((share, theme::primary())));
+            y += 30.;
+        }
+        if open {
+            self.open_settings(account::SettingsTab::Analytics);
+        }
+    }
+
+    /// Every model with its tokens, on the analytics page.
+    pub(super) fn token_table(&mut self, ui: &mut Ui) {
+        self.desktop.tokens.refresh(ui.ctx());
+        ui.label(RichText::new("Tokens by model").font(semi(15.)));
+        let tokens = &self.desktop.tokens;
+        let since = tokens.since().map(|day| format!(" since {}", day.format("%b %-d, %Y")));
+        ui.label(
+            RichText::new(format!(
+                "Devin sessions on this computer{}. Cloud sessions and other agents are not included.",
+                since.unwrap_or_default()
+            ))
+            .color(theme::fg2()),
+        );
+        ui.add_space(6.);
+        let id = ui.scope_id().with("token_table_all");
+        let mut overall = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+        ui.horizontal(|ui| {
+            for (value, label) in [(false, "This month"), (true, "Overall")] {
+                if ui.selectable_label(overall == value, label).clicked() {
+                    overall = value;
+                    ui.data_mut(|data| data.insert_temp(id, value));
+                }
+            }
+        });
+        ui.add_space(6.);
+        let models = tokens.models((!overall).then(|| self.this_month()));
+        let rows = tokens::ranked(&models, |id| self.model_name(id));
+        card_frame().inner_margin(16).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if rows.is_empty() {
+                let note = if tokens.loading() {
+                    "Counting tokens…"
+                } else if tokens.failed {
+                    "Devin's session history could not be read"
+                } else {
+                    "No tokens yet"
+                };
+                ui.label(RichText::new(note).color(theme::sub()));
+                return;
+            }
+            let wide = ui.available_width() >= 520.;
+            let line = |ui: &mut Ui, name: &str, cells: [String; 5], head: bool| {
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
+                let step = 76.;
+                let columns: &[usize] = if wide { &[0, 1, 2, 3, 4] } else { &[4] };
+                let ink = if head { theme::sub() } else { theme::fg2() };
+                for (place, column) in columns.iter().rev().enumerate() {
+                    let ink = if *column == 4 && !head { theme::fg() } else { ink };
+                    ui.painter().text(
+                        pos2(row.right() - place as f32 * step, row.center().y),
+                        Align2::RIGHT_CENTER,
+                        &cells[*column],
+                        FontId::proportional(12.5),
+                        ink,
+                    );
+                }
+                let room = row.width() - columns.len() as f32 * step;
+                let ink = if head { theme::sub() } else { theme::fg() };
+                centered_label(ui, row.left_center(), name, FontId::proportional(13.), ink, room);
+            };
+            let cells = |count: &tokens::Count| {
+                [
+                    count.replies.to_string(),
+                    tokens::short_number(count.input),
+                    tokens::short_number(count.output),
+                    tokens::short_number(count.cached),
+                    tokens::short_number(count.total()),
+                ]
+            };
+            let heads = ["Replies", "New input", "Output", "Cached", "Total"].map(str::to_owned);
+            line(ui, "Model", heads, true);
+            for (name, count) in &rows {
+                line(ui, name, cells(count), false);
+            }
+            ui.separator();
+            line(ui, "All models", cells(&tokens::sum(&models)), false);
+        });
+        ui.add_space(16.);
     }
 
     fn pr_lines(&self) -> Vec<PrLine> {
@@ -2238,11 +2432,7 @@ impl App {
         let icon = self.card(ui, r, "This month");
         art::glyph(ui.painter(), icon, '\u{e8bd}', 12.5, theme::fg2());
         // Local sessions use Devin's billing cycle, or the calendar month when it is unknown.
-        let (start, end) = self.cloud.snap.billing.cycle_window.unwrap_or_else(|| {
-            let today = Local::now().date_naive();
-            let first = today.with_day(1).unwrap_or(today);
-            (first, first + Months::new(1))
-        });
+        let std::ops::Range { start, end } = self.this_month();
         let previous_start = start - (end - start);
         let local_days = self.local_session_days();
         let (_, merged_days) = self.github_pr_days();

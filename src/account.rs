@@ -1345,6 +1345,7 @@ impl App {
         if has_history {
             ui.add_space(13.);
         }
+        self.token_table(ui);
         self.local_usage(ui);
         ui.add_space(16.);
         let act_h = self.activity_card_height(ui.available_width());
@@ -1354,7 +1355,7 @@ impl App {
         if !self.cloud.quota.show_previous && self.cloud.snap.billing.cycle_used.is_some() {
             ui.add_space(12.);
             let (usage, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 112.), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), self.usage_height()), Sense::hover());
             self.usage_card(ui, usage);
         }
         ui.hyperlink_to(

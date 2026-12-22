@@ -758,6 +758,15 @@ impl Context {
     pub fn take_repaint(&self) -> bool {
         self.0.repaint.swap(false, Ordering::AcqRel)
     }
+    /// Whether something wants the user's attention, for a window that is not drawn.
+    pub fn take_attention(&self) -> bool {
+        let mut scene = self.0.scene.lock();
+        let before = scene.commands.len();
+        scene
+            .commands
+            .retain(|command| !matches!(command, ViewportCommand::RequestUserAttention(_)));
+        scene.commands.len() != before
+    }
     pub fn request_repaint_after(&self, d: Duration) {
         let mut s = self.0.scene.lock();
         s.delay = Some(s.delay.map_or(d, |old| old.min(d)));

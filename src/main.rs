@@ -63,6 +63,7 @@ mod shortcuts;
 mod theme;
 mod thinking;
 mod update;
+mod tokens;
 mod tools_view;
 mod voice;
 mod winter;

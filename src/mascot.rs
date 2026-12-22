@@ -1600,8 +1600,8 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         return;
     }
     let key = Id::unique(("mascots", id));
-    let (now, pointer, focused, touched) = ui.input(|i| {
-        (i.time, i.pointer.pos, i.focused, i.pointer.pressed || !i.events.is_empty())
+    let (now, pointer, touched) = ui.input(|i| {
+        (i.time, i.pointer.pos, i.pointer.pressed || !i.events.is_empty())
     });
     let (seconds, down) = ui.input(|i| (i.stable_dt.clamp(0.001, 0.1), i.pointer.down));
     let still = appearance::motion_scale() <= 0.;
@@ -1812,7 +1812,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         ctx.request_repaint();
     }
     ctx.data_mut(|d| d.insert_temp(key, Some(stage)));
-    if !still && focused {
+    if !still {
         // Sleeping otters let the app rest too.
         let wait = if sleepy { 0.6 } else { 1. / FPS };
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));

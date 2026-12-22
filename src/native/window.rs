@@ -124,10 +124,33 @@ pub(crate) fn run() {
                         return;
                     }
                 };
+                // A minimized window draws nothing, so sessions are looked after from here.
+                let hidden = view.clone();
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(500))
+                            .await;
+                        let done = window.update(cx, |_, window, cx| {
+                            if !window.is_visible() {
+                                hidden.update(cx, |view, _| view.work_hidden(window));
+                            }
+                        });
+                        if done.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
                 while repaints.recv().await.is_ok() {
                     if window
                         .update(cx, |_, window, cx| {
-                            view.update(cx, |_, cx| wake_window(window, cx));
+                            view.update(cx, |view, cx| {
+                                if !window.is_visible() {
+                                    view.work_hidden(window);
+                                }
+                                wake_window(window, cx);
+                            });
                         })
                         .is_err()
                     {
@@ -171,6 +194,14 @@ fn modifiers(m: Modifiers) -> ui::Modifiers {
     }
 }
 impl Surface {
+    /// Agents, queued prompts and alerts keep going while the window is minimized.
+    fn work_hidden(&mut self, window: &Window) {
+        self.output.ctx.input_mut(|input| input.focused = false);
+        self.runtime.workspace.poll_background();
+        if self.output.ctx.take_attention() {
+            window.request_attention();
+        }
+    }
     fn field_changed(&mut self, id: Id, event: &InputEvent, value: String, cx: &mut Context<Self>) {
         let ctx = &self.output.ctx;
         match event {

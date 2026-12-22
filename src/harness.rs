@@ -165,9 +165,7 @@ impl App {
                 let pulse = 0.5 + 0.5 * (t * 3.).sin();
                 ui.painter()
                     .circle_filled(dot, 4. + 3. * pulse, color.gamma_multiply(0.28 * (1. - pulse) + 0.08));
-                if ui.input(|i| i.focused) {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             }
             ui.painter().circle_filled(dot, 3.5, color);
             let status_w = text_width(ui, &line.status, semi(12.));
