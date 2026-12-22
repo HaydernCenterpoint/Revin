@@ -92,7 +92,7 @@ impl App {
     pub(crate) fn poll_copies(&mut self) {
         match self.chat.copied.take() {
             Some(Ok(copy)) => {
-                let title = format!("{} (copy)", self.chat.title.trim_end_matches(" (copy)"));
+                let title = format!("Copy of {}", self.chat.title.trim_start_matches("Copy of "));
                 if copy.worktree {
                     let (tx, rx) = std::sync::mpsc::channel();
                     let (ctx, folder) = (self.ctx.clone(), self.folder.clone());

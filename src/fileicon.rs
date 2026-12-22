@@ -120,7 +120,7 @@ fn language(name: &str, light: bool) -> Option<&'static str> {
 fn program(command: &str) -> Option<&'static str> {
     let words = command.split_whitespace();
     // Variables in front of a command are not the command.
-    let first = words.map(|word| word.trim_matches(['"', '\''])).find(|word| !word.contains('='))?;
+    let first = words.map(|word| word.trim_matches(['"', '\'', ','])).find(|word| !word.contains('='))?;
     let first = first.rsplit(['/', '\\']).next()?.to_lowercase();
     let first = first.strip_suffix(".exe").or(first.strip_suffix(".cmd")).unwrap_or(&first);
     Some(match first {
@@ -217,7 +217,7 @@ pub fn paint_program(ui: &Ui, center: Pos2, side: f32, command: &str) -> bool {
 /// Writes the icons as an extension for the IDE view. Returns its folder name and version.
 pub fn write_extension(extensions: &Path) -> io::Result<(String, String)> {
     let mut hash = std::hash::DefaultHasher::new();
-    std::hash::Hash::hash(PACK, &mut hash);
+    std::hash::Hash::hash(&(PACK, 3), &mut hash);
     let version = format!("1.0.{}", std::hash::Hasher::finish(&hash) % 1_000_000);
     let name = format!("revin.{THEME}-{version}");
     let folder = extensions.join(&name);
@@ -235,6 +235,15 @@ pub fn write_extension(extensions: &Path) -> io::Result<(String, String)> {
         definitions.insert(icon.clone(), json!({ "iconPath": format!("./icons/{icon}.svg") }));
     }
     pack["theme"]["iconDefinitions"] = Value::Object(definitions);
+    // RSCode ignores whole names, but it takes ".npmrc" for a file that ends in "npmrc".
+    let names = pack["theme"]["fileNames"].as_object().cloned().unwrap_or_default();
+    if let Some(endings) = pack["theme"]["fileExtensions"].as_object_mut() {
+        for (name, icon) in names {
+            if let Some(ending) = name.strip_prefix('.').filter(|ending| !ending.contains('/')) {
+                endings.insert(ending.to_lowercase(), icon);
+            }
+        }
+    }
     fs::write(folder.join("icons.json"), pack["theme"].to_string())?;
     fs::write(folder.join("LICENSE"), LICENSE)?;
     let about = json!({
@@ -284,6 +293,7 @@ mod tests {
             ("NODE_ENV=x npm.cmd run build", Some("npm")),
             ("\"C:/Python/python.exe\" a.py", Some("python")),
             ("pnpm i", Some("pnpm")),
+            ("cargo, npm", Some("rust")),
             ("ls -la", None),
             ("", None),
         ] {
@@ -323,6 +333,7 @@ mod tests {
         let theme = read("icons.json");
         let all = theme["iconDefinitions"].as_object().unwrap();
         assert!(all.values().all(|icon| folder.join(icon["iconPath"].as_str().unwrap()).is_file()));
+        assert_eq!(theme["fileExtensions"]["npmrc"], theme["fileNames"][".npmrc"]);
         assert!(all.contains_key(theme["fileExtensions"]["rs"].as_str().unwrap()));
         fs::remove_file(folder.join("icons/rust.svg")).unwrap();
         write_extension(home.path()).unwrap();
