@@ -167,13 +167,16 @@ impl ModelGroup {
         self.variants.iter().any(|v| v.long_ctx) && self.variants.iter().any(|v| !v.long_ctx)
     }
 
-    pub fn resolve(&self, priority: bool, thinking: bool, long_ctx: bool) -> String {
+    /// The variant with these switches. Some models have one for every effort, so `effort` decides
+    /// between those that fit equally well.
+    pub fn resolve(&self, effort: &str, priority: bool, thinking: bool, long_ctx: bool) -> String {
         self.variants
             .iter()
             .min_by_key(|v| {
-                usize::from(v.priority != priority)
+                let switches = usize::from(v.priority != priority)
                     + usize::from(v.thinking != thinking)
-                    + usize::from(v.long_ctx != long_ctx)
+                    + usize::from(v.long_ctx != long_ctx);
+                (switches, !v.default_effort.eq_ignore_ascii_case(effort))
             })
             .map(|v| v.value.clone())
             .unwrap_or_default()
@@ -1936,6 +1939,7 @@ fn paint_detail_card(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "priority_toggle", active_var.priority).clicked() {
                                 out.model = Some(group.resolve(
+                                    effective_thought,
                                     !active_var.priority,
                                     active_var.thinking,
                                     active_var.long_ctx,
@@ -1951,6 +1955,7 @@ fn paint_detail_card(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "thinking_toggle", active_var.thinking).clicked() {
                                 out.model = Some(group.resolve(
+                                    effective_thought,
                                     active_var.priority,
                                     !active_var.thinking,
                                     active_var.long_ctx,
@@ -1966,6 +1971,7 @@ fn paint_detail_card(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "long_ctx_toggle", active_var.long_ctx).clicked() {
                                 out.model = Some(group.resolve(
+                                    effective_thought,
                                     active_var.priority,
                                     active_var.thinking,
                                     !active_var.long_ctx,
@@ -2057,29 +2063,30 @@ fn paint_detail_card(
 
             ui.add_space(6.);
             if let Some(entry) = cat {
-                if entry.is_free {
-                    Frame::new()
-                        .fill(theme::tint(8))
-                        .corner_radius(7)
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Free").font(semi(13.5)).color(theme::primary()));
-                                ui.label(RichText::new("·  $0 / 1M tokens").size(12.).color(theme::sub()));
-                            });
-                        });
-                } else if !entry.input_label.is_empty() {
-                    let cols = [
-                        ("Input", entry.input_label.as_str(), true),
-                        ("Cached input", entry.cached_label.as_str(), false),
-                        ("Output", entry.output_label.as_str(), false),
-                    ];
-                    let col_w = (ui.available_width() - 12.) / 3.;
+                // One shape for both, so that the card keeps its height when a switch makes it free.
+                let price = |title, value: &str| {
+                    let value = if value.is_empty() { "—" } else { value };
+                    (title, value.to_owned(), "/ 1M")
+                };
+                let cols = if entry.is_free {
+                    vec![("Input and output", "Free".to_owned(), "·  $0 / 1M tokens")]
+                } else if entry.input_label.is_empty() {
+                    vec![]
+                } else {
+                    vec![
+                        price("Input", &entry.input_label),
+                        price("Cached input", &entry.cached_label),
+                        price("Output", &entry.output_label),
+                    ]
+                };
+                if !cols.is_empty() {
+                    let count = cols.len() as f32;
+                    let col_w = (ui.available_width() - 6. * (count - 1.)) / count;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.;
-                        for (title, val, highlight) in cols {
-                            let val = if val.is_empty() { "—" } else { val };
+                        for (i, (title, val, unit)) in cols.into_iter().enumerate() {
+                            let highlight = i == 0;
+                            let ink = if entry.is_free { theme::primary() } else { theme::fg() };
                             let frame = if highlight {
                                 Frame::new()
                                     .fill(theme::surface_alt())
@@ -2096,8 +2103,8 @@ fn paint_detail_card(
                                     ui.add_space(2.);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.;
-                                        ui.label(RichText::new(val).font(semi(13.5)).color(theme::fg()));
-                                        ui.label(RichText::new("/ 1M").size(11.).color(theme::sub()));
+                                        ui.label(RichText::new(val).font(semi(13.5)).color(ink));
+                                        ui.label(RichText::new(unit).size(11.).color(theme::sub()));
                                     });
                                 });
                             });
@@ -2507,6 +2514,22 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_keeps_the_effort() {
+        let ids = [("medium", ""), ("low", ""), ("medium", "-priority"), ("low", "-priority")];
+        let models = ids.map(|(effort, end)| choice(&format!("swe-2-1-{effort}{end}"), &format!("SWE-2.1 {effort}{}", end.replace('-', " "))));
+        let groups = group_models(&models, "", "");
+        assert_eq!(groups.len(), 1);
+        for (effort, priority, id) in [
+            ("low", true, "swe-2-1-low-priority"),
+            ("Low", false, "swe-2-1-low"),
+            ("medium", true, "swe-2-1-medium-priority"),
+        ] {
+            assert_eq!(groups[0].resolve(effort, priority, false, false), id);
+        }
+        assert!(groups[0].resolve("max", true, false, false).ends_with("-priority"));
+    }
+
+    #[test]
     fn groups_variants_cleanly_and_collapses_fusion() {
         let mk = |v: &str, n: &str| ConfigChoice {
             value: v.into(),
@@ -2534,9 +2557,9 @@ mod tests {
             vec!["Adaptive", "SWE-2.1", "SWE-2", "Claude Opus 4.6", "Fusion"]
         );
         assert_eq!(groups[4].variants.len(), 2);
-        assert_eq!(groups[2].resolve(true, false, false), "swe-2-medium-priority");
+        assert_eq!(groups[2].resolve("medium", true, false, false), "swe-2-medium-priority");
         assert_eq!(
-            groups[3].resolve(false, true, true),
+            groups[3].resolve("", false, true, true),
             "claude-opus-4-6-thinking-1m"
         );
     }

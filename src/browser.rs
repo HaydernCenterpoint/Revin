@@ -56,6 +56,23 @@ fn web_url(address: &str) -> bool {
     })
 }
 
+/// What people type as an address: "github.com" and "localhost:3000" work without http.
+fn complete(address: &str) -> Option<String> {
+    let address = address.trim();
+    if address.contains("://") {
+        return Some(address.to_owned()).filter(|address| web_url(address));
+    }
+    let uri: wry::http::Uri = format!("http://{address}").parse().ok()?;
+    let host = uri.host()?.trim_matches(['[', ']']);
+    // Servers on this computer or in the local network rarely have a certificate.
+    let local = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok();
+    if !local && !host.trim_matches('.').contains('.') {
+        return None;
+    }
+    let scheme = if local { "http" } else { "https" };
+    Some(format!("{scheme}://{address}")).filter(|address| web_url(address))
+}
+
 // A one-shot picker. Read only visible text and the element's position, never input values.
 const PICK: &str = r#"
 (() => {
@@ -131,10 +148,8 @@ impl Browser {
         ctx: &Context,
         bounds: wry::Rect,
     ) -> Result<(), String> {
-        self.address = self.address.trim().to_owned();
-        if !web_url(&self.address) {
-            return Err("Enter a full http:// or https:// address.".into());
-        }
+        self.address = complete(&self.address)
+            .ok_or("That is not a web address. Try one like github.com or localhost:3000.")?;
         if let Some(view) = &self.view {
             return view.load_url(&self.address).map_err(|e| e.to_string());
         }
@@ -220,7 +235,7 @@ impl Browser {
                     .align(Align2::LEFT_CENTER)
                     .font(FontId::proportional(13.))
                     .desired_width(f32::INFINITY)
-                    .hint_text("https:// or http://localhost:port"),
+                    .hint_text("github.com or localhost:3000"),
             );
             self.navigate |= ui.button("Go").clicked()
                 || (address.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
@@ -325,4 +340,21 @@ fn only_web_pages_are_navigable() {
     assert!(web_url("https://app.devin.ai/bots"));
     assert!(!web_url("file:///C:/Windows"));
     assert!(!web_url("javascript:alert(1)"));
+}
+
+#[test]
+fn typed_addresses_are_completed() {
+    for (typed, address) in [
+        (" github.com ", "https://github.com"),
+        ("docs.rs/egui?q=a#b", "https://docs.rs/egui?q=a#b"),
+        ("localhost:3000/x", "http://localhost:3000/x"),
+        ("127.0.0.1:8080", "http://127.0.0.1:8080"),
+        ("[::1]:5173", "http://[::1]:5173"),
+        ("http://example.com", "http://example.com"),
+    ] {
+        assert_eq!(complete(typed).as_deref(), Some(address), "{typed}");
+    }
+    for typed in ["", "hello", "two words", "javascript:alert(1)", "file:///C:/Windows", "C:\\Windows", "me@site.com"] {
+        assert_eq!(complete(typed), None, "{typed}");
+    }
 }

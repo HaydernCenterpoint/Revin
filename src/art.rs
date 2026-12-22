@@ -343,7 +343,7 @@ impl Horizon {
                 texture.set(frame.grain, TextureOptions::NEAREST);
                 self.glass.set(frame.glass, TextureOptions::LINEAR);
             }
-            worker.request(size, time);
+            worker.request(size, time, ui.input(|i| i.focused));
         } else if !self.animated {
             self.worker = None;
         }
@@ -406,7 +406,7 @@ impl Horizon {
             {
                 texture.set(frame.grain, TextureOptions::LINEAR);
             }
-            worker.request(size, self.animation_time);
+            worker.request(size, self.animation_time, ui.input(|i| i.focused));
         }
         if let Some((texture, ..)) = &self.grain {
             ui.painter().image(texture.id(), painted, self.uv(painted), Color32::WHITE);

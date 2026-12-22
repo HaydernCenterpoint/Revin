@@ -107,19 +107,24 @@ pub fn clean_up() {
     });
 }
 
-/// The paths travel in the environment, so they cannot become part of the script.
-fn shortcuts(exe: &Path, desktop: bool) -> Result<(), String> {
+/// The paths travel in the environment, so they cannot become part of the script. It ends with its
+/// own exit code, because PowerShell reports a missing old shortcut as a failure.
+fn shortcuts(exe: &Path, desktop: bool, menu: Option<&Path>) -> Result<(), String> {
     const SCRIPT: &str = "$ErrorActionPreference='Stop';\
-        $menu=[Environment]::GetFolderPath('Programs');$to=@($menu);\
+        $menu=if($env:REVIN_MENU){$env:REVIN_MENU}else{[Environment]::GetFolderPath('Programs')};$to=@($menu);\
         if($env:REVIN_DESKTOP){$to+=[Environment]::GetFolderPath('Desktop')};\
         foreach($d in $to){\
         $l=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'Revin.lnk'));\
         $l.TargetPath=$env:REVIN_EXE;$l.WorkingDirectory=$env:USERPROFILE;\
         $l.Description='Revin';$l.Save()};\
-        Remove-Item -LiteralPath (Join-Path $menu 'Devin Rust.lnk') -ErrorAction SilentlyContinue";
+        Remove-Item -LiteralPath (Join-Path $menu 'Devin Rust.lnk') -ErrorAction SilentlyContinue;\
+        exit 0";
     let mut cmd = std::process::Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .env("REVIN_EXE", exe);
+    if let Some(menu) = menu {
+        cmd.env("REVIN_MENU", menu);
+    }
     if desktop {
         cmd.env("REVIN_DESKTOP", "1");
     }
@@ -151,7 +156,7 @@ fn install(desktop: bool, update: bool, report: impl Fn(f32, &'static str)) -> R
     let exe = target.join(FILES[0]);
     if !update {
         report(0.7, "Adding shortcuts");
-        shortcuts(&exe, desktop)?;
+        shortcuts(&exe, desktop, None)?;
     }
     report(0.9, "Finishing");
     let path = exe.to_string_lossy().into_owned();
@@ -368,6 +373,20 @@ fn primary(ui: &mut Ui, r: Rect, label: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn shortcuts_work_with_and_without_an_old_one() {
+        let menu = tempfile::tempdir().unwrap();
+        let exe = env::current_exe().unwrap();
+        let old = menu.path().join("Devin Rust.lnk");
+        shortcuts(&exe, false, Some(menu.path())).unwrap();
+        assert!(menu.path().join("Revin.lnk").is_file());
+        fs::write(&old, "").unwrap();
+        shortcuts(&exe, false, Some(menu.path())).unwrap();
+        assert!(!old.exists());
+        assert!(shortcuts(&exe, false, Some(&menu.path().join("missing"))).is_err());
+    }
 
     #[test]
     fn files_are_replaced_without_leaving_copies() {

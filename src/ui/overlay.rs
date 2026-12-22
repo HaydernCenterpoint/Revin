@@ -450,6 +450,22 @@ impl Popup {
             return None;
         }
         let screen = ctx.content_rect();
+        // A choice in the menu can resize the button it hangs from. The menu stays where it opened,
+        // so that the next click still hits what the user aims at.
+        let rect = if self.tooltip {
+            rect
+        } else {
+            let frame = ctx.cumulative_frame_nr();
+            ctx.data_mut(|data| {
+                let fresh = || (frame, screen.size(), rect);
+                let opened = data.get_temp_mut_or_insert_with(id.with("opened_at"), fresh);
+                if opened.0 + 1 < frame || opened.1 != screen.size() {
+                    *opened = fresh();
+                }
+                opened.0 = frame;
+                opened.2
+            })
+        };
         let layer = LayerId::new(
             if self.tooltip {
                 Order::Tooltip
@@ -745,6 +761,71 @@ impl SubMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_finishes_a_field() {
+        let ctx = Context::default();
+        let id = Id::unique("field");
+        let frame = |key: Option<Key>| {
+            let event = |key| Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let input = RawInput { events: key.map(event).into_iter().collect(), ..Default::default() };
+            let mut done = false;
+            let mut scene = ctx.run_ui(input, |ui| {
+                let r = Rect::from_min_size(Pos2::ZERO, vec2(80., 20.));
+                done = ui.interact(r, id, Sense::click()).lost_focus();
+            });
+            scene.textures_delta.clear();
+            done
+        };
+        assert!(!frame(Some(Key::Enter)));
+        ctx.memory_mut(|m| m.request_focus(id));
+        assert!(!frame(None));
+        assert!(frame(Some(Key::Enter)));
+        assert!(!frame(None));
+        ctx.memory_mut(|m| m.focus = None);
+        frame(None);
+        assert!(!frame(Some(Key::Enter)));
+    }
+
+    #[test]
+    fn an_open_menu_stays_when_its_button_changes_size() {
+        let ctx = Context::default();
+        let id = Id::unique("sized");
+        let frame = |width: f32, window: f32, open: bool| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(window, 600.))),
+                ..Default::default()
+            };
+            let mut left = 0.;
+            let mut scene = ctx.run_ui(input, |ui| {
+                if open {
+                    Popup::open_id(ui.ctx(), id);
+                } else {
+                    ui.ctx().memory_mut(|m| m.popup = None);
+                }
+                // The button keeps its right edge, like the model button does.
+                let r = Rect::from_min_size(pos2(400. - width, 100.), vec2(width, 20.));
+                let anchor = ui.interact(r, Id::unique("model"), Sense::click());
+                let shown = Popup::menu(&anchor).id(id).show(|ui| ui.label("Priority"));
+                left = shown.map_or(0., |shown| shown.response.rect.left());
+            });
+            scene.textures_delta.clear();
+            left
+        };
+        assert_eq!(frame(120., 800., true), 280.);
+        assert_eq!(frame(200., 800., true), 280.);
+        // A new window size or opening it again places it anew.
+        assert_eq!(frame(200., 900., true), 200.);
+        frame(200., 900., false);
+        frame(200., 900., false);
+        assert_eq!(frame(150., 900., true), 250.);
+    }
 
     #[test]
     fn opening_a_menu_does_not_pick_the_row_under_the_pointer() {

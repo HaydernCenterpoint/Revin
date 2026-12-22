@@ -187,9 +187,11 @@ impl Response {
     pub fn has_focus(&self) -> bool {
         self.ctx.memory(|m| m.has_focus(self.id))
     }
+    /// Whether the user left the field, or finished it with Enter. The keyboard stays there then.
     pub fn lost_focus(&self) -> bool {
         self.ctx
             .memory(|m| m.last_focus == Some(self.id) && !m.has_focus(self.id))
+            || self.has_focus() && self.ctx.input(|i| i.key_pressed(Key::Enter))
     }
     pub fn on_hover_cursor(self, c: CursorIcon) -> Self {
         if self.hover {

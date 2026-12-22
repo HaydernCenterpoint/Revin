@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FRAME: Duration = Duration::from_millis(50);
+/// The light drifts slowly, and every frame also draws the whole window again.
+const FRAME: Duration = Duration::from_millis(83);
+/// Behind another window few frames are enough.
+const FRAME_BEHIND: Duration = Duration::from_millis(250);
 pub const GLASS: [usize; 2] = [240, 160];
 /// Soft lights behind Liquid Glass. The window scales them up.
 pub const LIGHTS: [usize; 2] = [96, 60];
@@ -213,28 +216,28 @@ pub struct Frame {
     pub glass: ColorImage,
 }
 
-/// Renders one frame per request, at most one every `FRAME`, and wakes the UI when it is ready.
+/// Renders one frame per request, at a slow pace, and wakes the UI when it is ready.
 /// The thread ends when this is dropped.
 pub struct Worker {
-    requests: Sender<([usize; 2], f32)>,
+    requests: Sender<([usize; 2], f32, Duration)>,
     frames: Receiver<Frame>,
     busy: bool,
 }
 
 impl Worker {
     pub fn new(ctx: &Context) -> Self {
-        let (requests, jobs) = channel::<([usize; 2], f32)>();
+        let (requests, jobs) = channel::<([usize; 2], f32, Duration)>();
         let (done, frames) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let mut renderer: Option<Renderer> = None;
             let mut next = Instant::now();
-            while let Ok((size, t)) = jobs.recv() {
+            while let Ok((size, t, pace)) = jobs.recv() {
                 if size == LIGHTS {
                     let image = lights(t);
                     let frame = Frame { size, glass: image.clone(), grain: image };
                     std::thread::sleep(next.saturating_duration_since(Instant::now()));
-                    next = Instant::now() + FRAME;
+                    next = Instant::now() + pace;
                     if done.send(frame).is_err() {
                         return;
                     }
@@ -247,7 +250,7 @@ impl Worker {
                 let Some(r) = &renderer else { continue };
                 let frame = Frame { size, grain: r.grain(t), glass: r.glass(t) };
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
-                next = Instant::now() + FRAME;
+                next = Instant::now() + pace;
                 if done.send(frame).is_err() {
                     return;
                 }
@@ -263,9 +266,10 @@ impl Worker {
         Some(frame)
     }
 
-    pub fn request(&mut self, size: [usize; 2], t: f32) {
+    pub fn request(&mut self, size: [usize; 2], t: f32, in_front: bool) {
         if !self.busy {
-            self.busy = self.requests.send((size, t)).is_ok();
+            let pace = if in_front { FRAME } else { FRAME_BEHIND };
+            self.busy = self.requests.send((size, t, pace)).is_ok();
         }
     }
 }
@@ -290,8 +294,8 @@ mod tests {
     #[test]
     fn the_worker_renders_one_frame_per_request() {
         let mut worker = Worker::new(&Context::default());
-        worker.request([32, 20], 1.);
-        worker.request([64, 40], 1.);
+        worker.request([32, 20], 1., true);
+        worker.request([64, 40], 1., true);
         let frame = worker.frames.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(frame.size, [32, 20]);
         assert!(worker.frames.recv_timeout(Duration::from_millis(120)).is_err());
