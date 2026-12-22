@@ -12,7 +12,8 @@ set "stage=%output%\stage"
 if not exist "%stage%" mkdir "%stage%" || exit /b 1
 copy /y "%source%\revin.exe" "%stage%\Revin.exe" >nul || exit /b 1
 copy /y "%~dp0..\assets\models\LICENSE" "%stage%\LICENSE-models.txt" >nul || exit /b 1
-set files="%stage%\Revin.exe" "%stage%\LICENSE-models.txt"
+copy /y "%~dp0..\assets\FREEFALL-LICENSE" "%stage%\LICENSE-freefall.txt" >nul || exit /b 1
+set files="%stage%\Revin.exe" "%stage%\LICENSE-models.txt" "%stage%\LICENSE-freefall.txt"
 if exist "%source%\WebView2Loader.dll" copy /y "%source%\WebView2Loader.dll" "%stage%\" >nul
 if exist "%stage%\WebView2Loader.dll" set files=%files% "%stage%\WebView2Loader.dll"
 call "%~dp0..\build.cmd" build --release --locked --manifest-path installer\Cargo.toml || exit /b 1

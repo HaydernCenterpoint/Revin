@@ -22,7 +22,8 @@ pub struct Setup {
 }
 
 pub const SIZE: [f32; 2] = [720., 440.];
-const FILES: [&str; 3] = ["Revin.exe", "WebView2Loader.dll", "LICENSE-models.txt"];
+const FILES: [&str; 4] =
+    ["Revin.exe", "WebView2Loader.dll", "LICENSE-models.txt", "LICENSE-freefall.txt"];
 const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Revin";
 
 pub fn requested() -> bool {
