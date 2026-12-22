@@ -182,6 +182,41 @@ pub enum Key {
     OpenBracket,
     CloseBracket,
     Backtick,
+    D,
+    M,
+    O,
+    Q,
+    R,
+    U,
+    Num0,
+    Num1,
+    Num2,
+    Num3,
+    Num4,
+    Num5,
+    Num6,
+    Num7,
+    Num8,
+    Num9,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    Minus,
+    Equals,
+    Semicolon,
+    Period,
+    Backslash,
+    PageUp,
+    PageDown,
 }
 impl Key {
     pub fn name(self) -> &'static str {
@@ -225,6 +260,41 @@ impl Key {
             Self::OpenBracket => "OpenBracket",
             Self::CloseBracket => "CloseBracket",
             Self::Backtick => "Backtick",
+            Self::D => "D",
+            Self::M => "M",
+            Self::O => "O",
+            Self::Q => "Q",
+            Self::R => "R",
+            Self::U => "U",
+            Self::Num0 => "0",
+            Self::Num1 => "1",
+            Self::Num2 => "2",
+            Self::Num3 => "3",
+            Self::Num4 => "4",
+            Self::Num5 => "5",
+            Self::Num6 => "6",
+            Self::Num7 => "7",
+            Self::Num8 => "8",
+            Self::Num9 => "9",
+            Self::F1 => "F1",
+            Self::F2 => "F2",
+            Self::F3 => "F3",
+            Self::F4 => "F4",
+            Self::F5 => "F5",
+            Self::F6 => "F6",
+            Self::F7 => "F7",
+            Self::F8 => "F8",
+            Self::F9 => "F9",
+            Self::F10 => "F10",
+            Self::F11 => "F11",
+            Self::F12 => "F12",
+            Self::Minus => "Minus",
+            Self::Equals => "Equals",
+            Self::Semicolon => "Semicolon",
+            Self::Period => "Period",
+            Self::Backslash => "Backslash",
+            Self::PageUp => "PageUp",
+            Self::PageDown => "PageDown",
         }
     }
 
@@ -258,17 +328,52 @@ impl Key {
             "delete" => Self::Delete,
             "home" => Self::Home,
             "end" => Self::End,
-            "left" => Self::ArrowLeft,
-            "right" => Self::ArrowRight,
-            "up" => Self::ArrowUp,
-            "down" => Self::ArrowDown,
-            "," => Self::Comma,
-            "'" => Self::Quote,
-            "/" => Self::Slash,
-            "?" => Self::Questionmark,
-            "[" => Self::OpenBracket,
-            "]" => Self::CloseBracket,
-            "`" => Self::Backtick,
+            "left" | "arrowleft" => Self::ArrowLeft,
+            "right" | "arrowright" => Self::ArrowRight,
+            "up" | "arrowup" => Self::ArrowUp,
+            "down" | "arrowdown" => Self::ArrowDown,
+            "," | "comma" => Self::Comma,
+            "'" | "quote" => Self::Quote,
+            "/" | "slash" => Self::Slash,
+            "?" | "questionmark" => Self::Questionmark,
+            "[" | "openbracket" => Self::OpenBracket,
+            "]" | "closebracket" => Self::CloseBracket,
+            "`" | "backtick" => Self::Backtick,
+            "d" => Self::D,
+            "m" => Self::M,
+            "o" => Self::O,
+            "q" => Self::Q,
+            "r" => Self::R,
+            "u" => Self::U,
+            "0" => Self::Num0,
+            "1" => Self::Num1,
+            "2" => Self::Num2,
+            "3" => Self::Num3,
+            "4" => Self::Num4,
+            "5" => Self::Num5,
+            "6" => Self::Num6,
+            "7" => Self::Num7,
+            "8" => Self::Num8,
+            "9" => Self::Num9,
+            "f1" => Self::F1,
+            "f2" => Self::F2,
+            "f3" => Self::F3,
+            "f4" => Self::F4,
+            "f5" => Self::F5,
+            "f6" => Self::F6,
+            "f7" => Self::F7,
+            "f8" => Self::F8,
+            "f9" => Self::F9,
+            "f10" => Self::F10,
+            "f11" => Self::F11,
+            "f12" => Self::F12,
+            "-" | "minus" => Self::Minus,
+            "=" | "equals" => Self::Equals,
+            ";" | "semicolon" => Self::Semicolon,
+            "." | "period" => Self::Period,
+            "\\" | "backslash" => Self::Backslash,
+            "pageup" => Self::PageUp,
+            "pagedown" => Self::PageDown,
             _ => return None,
         })
     }
@@ -542,8 +647,9 @@ pub struct Memory {
     pub last_focus: Option<Id>,
     pub modal: Option<LayerId>,
     pub popup: Option<Id>,
-    pub areas: HashMap<LayerId, Rect>,
-    pub previous: HashMap<LayerId, Rect>,
+    /// In drawing order, so the last one under the pointer is on top.
+    pub areas: Vec<(LayerId, Rect)>,
+    pub previous: Vec<(LayerId, Rect)>,
     pub blocked: Option<LayerId>,
     pub close: bool,
     pub popup_opened: bool,
@@ -571,7 +677,7 @@ impl Memory {
         self.modal
     }
     pub fn layer_ids(&self) -> impl Iterator<Item = LayerId> + '_ {
-        self.areas.keys().copied()
+        self.areas.iter().map(|(layer, _)| *layer)
     }
     pub fn area_rect(&self, id: Id) -> Option<Rect> {
         self.areas.iter().find(|(l, _)| l.id == id).map(|(_, r)| *r)
@@ -809,6 +915,7 @@ impl Context {
             m.blocked = m.modal.take().or_else(|| {
                 m.previous
                     .iter()
+                    .rev()
                     .find(|(l, r)| {
                         l.order == Order::Foreground && pointer.pos.is_some_and(|p| r.contains(p))
                     })
@@ -853,5 +960,46 @@ impl Context {
             self.0.repaint.store(true, Ordering::Release);
         }
         scene
+    }
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_area_drawn_gets_the_click() {
+        let ctx = Context::default();
+        let at = pos2(50., 50.);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut clicks = (0, 0);
+        let frames = [vec![], vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)]];
+        for (i, events) in frames.into_iter().enumerate() {
+            let input = RawInput {
+                time: Some(i as f64 * 0.1),
+                events,
+                ..Default::default()
+            };
+            let mut scene = ctx.run_ui(input, |ui| {
+                let layer = |name: &str, count: &mut i32| {
+                    Area::new(Id::unique(name))
+                        .order(Order::Foreground)
+                        .fixed_pos(Pos2::ZERO)
+                        .show(ui.ctx(), |ui| {
+                            let r = Rect::from_min_size(Pos2::ZERO, vec2(100., 100.));
+                            *count += i32::from(ui.allocate_rect(r, Sense::click()).clicked());
+                        });
+                };
+                layer("scrim", &mut clicks.0);
+                layer("panel", &mut clicks.1);
+            });
+            scene.textures_delta.clear();
+        }
+        assert_eq!(clicks, (0, 1));
     }
 }

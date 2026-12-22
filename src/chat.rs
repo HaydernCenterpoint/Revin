@@ -880,23 +880,6 @@ enum ResponseAction {
     Apply(String),
 }
 
-fn thought_steps(text: &str) -> Vec<&str> {
-    let paragraphs: Vec<&str> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if paragraphs.len() > 1 {
-        return paragraphs;
-    }
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if lines.len() > 1 { lines } else { paragraphs }
-}
-
 impl Chat {
     fn transcript(
         &mut self,
@@ -1091,8 +1074,7 @@ impl Chat {
                         }
                         ChatItem::Thought { text, expanded } => {
                             let is_live = live_thought_idx == Some(i);
-                            let steps = thought_steps(text);
-                            let words = text.split_whitespace().count() as u64;
+                            let steps = thinking::steps(text);
                             let (row_r, resp) = hover_row(ui, 26.);
                             let resp_id = resp.id;
                             let dir = chevron_dir(ui, &resp, *expanded);
@@ -1102,41 +1084,45 @@ impl Chat {
                                 dir,
                                 theme::sub(),
                             );
-                            let pulse = if is_live {
+                            let mark = pos2(row_r.left() + 26., row_r.center().y);
+                            let text_at = pos2(row_r.left() + 40., row_r.center().y);
+                            let label_right = if is_live {
+                                // The turn row below counts the time and tells the jokes.
+                                let time = ui.input(|i| i.time);
+                                art::devin_loader_at(
+                                    ui.painter(),
+                                    mark,
+                                    15.,
+                                    theme::accent(),
+                                    time,
+                                );
                                 ui.ctx().request_repaint();
-                                0.55 + 0.45 * ((ui.input(|i| i.time) * 4.5).sin() as f32)
+                                thinking::shimmer(ui, text_at, "Thinking", semi(12.5), time)
                             } else {
-                                0.75
+                                art::icon_resp(
+                                    ui,
+                                    mark,
+                                    snapicon::Icon::Sparkles,
+                                    13.,
+                                    theme::accent(),
+                                    &resp,
+                                );
+                                ui.painter()
+                                    .text(
+                                        text_at,
+                                        Align2::LEFT_CENTER,
+                                        "Thought process",
+                                        semi(12.5),
+                                        theme::fg2(),
+                                    )
+                                    .right()
                             };
-                            ui.painter().circle_filled(
-                                pos2(row_r.left() + 22., row_r.center().y),
-                                if is_live { 3.2 } else { 2.6 },
-                                theme::accent().gamma_multiply(pulse),
-                            );
-                            let label = if is_live {
-                                "Thinking…"
-                            } else {
-                                "Thought process"
-                            };
-                            let label_r = ui.painter().text(
-                                pos2(row_r.left() + 31., row_r.center().y),
-                                Align2::LEFT_CENTER,
-                                label,
-                                semi(12.),
-                                if is_live { theme::fg() } else { theme::fg2() },
-                            );
                             let meta = if steps.len() > 1 {
-                                format!(
-                                    "{} · {}",
-                                    count_label(steps.len() as u64, "step", "steps"),
-                                    count_label(words, "word", "words"),
-                                )
-                            } else if words > 0 {
-                                count_label(words, "word", "words")
+                                count_label(steps.len() as u64, "step", "steps")
                             } else {
                                 String::new()
                             };
-                            let mut cursor_x = label_r.right() + 8.;
+                            let mut cursor_x = label_right + 8.;
                             if !meta.is_empty() && row_r.right() - cursor_x > 70. {
                                 let meta_r = ui.painter().text(
                                     pos2(cursor_x, row_r.center().y),
@@ -1148,18 +1134,16 @@ impl Chat {
                                 cursor_x = meta_r.right() + 10.;
                             }
                             if !*expanded {
-                                let preview = if is_live {
-                                    steps.last().copied().unwrap_or(text.trim())
-                                } else {
-                                    steps.first().copied().unwrap_or(text.trim())
-                                };
+                                // The newest step while it streams; afterwards, where it ended up.
+                                let preview =
+                                    steps.last().map(|s| thinking::summary(*s)).unwrap_or_default();
                                 let avail = row_r.right() - cursor_x - 8.;
                                 if avail > 40. && !preview.is_empty() {
                                     centered_label(
                                         ui,
                                         pos2(cursor_x, row_r.center().y),
-                                        preview,
-                                        FontId::proportional(11.5),
+                                        &preview,
+                                        FontId::proportional(12.),
                                         theme::sub(),
                                         avail,
                                     );
@@ -1181,68 +1165,7 @@ impl Chat {
                                     resp_id.with("details"),
                                     motion::OPEN,
                                 ));
-                                Frame::new()
-                                    .fill(theme::surface_alt())
-                                    .stroke(Stroke::new(1., theme::border_subtle()))
-                                    .corner_radius(10)
-                                    .inner_margin(Margin::symmetric(12, 9))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.spacing_mut().item_spacing.y = 7.;
-                                        let mut rail_x = 0.;
-                                        let mut first_dot_y = None;
-                                        let mut last_dot_y = None;
-                                        let shown_steps: Vec<&str> = if steps.is_empty() {
-                                            vec![text.trim()]
-                                        } else {
-                                            steps
-                                        };
-                                        for (step_idx, step) in shown_steps.iter().enumerate() {
-                                            ui.horizontal_top(|ui| {
-                                                let (dot_r, _) = ui.allocate_exact_size(
-                                                    vec2(12., 16.),
-                                                    Sense::hover(),
-                                                );
-                                                let dot_c = pos2(dot_r.center().x, dot_r.top() + 8.);
-                                                rail_x = dot_c.x;
-                                                if first_dot_y.is_none() {
-                                                    first_dot_y = Some(dot_c.y);
-                                                }
-                                                last_dot_y = Some(dot_c.y);
-                                                let is_active_step =
-                                                    is_live && step_idx + 1 == shown_steps.len();
-                                                ui.painter().circle_filled(
-                                                    dot_c,
-                                                    if is_active_step { 3.2 } else { 2.4 },
-                                                    if is_active_step {
-                                                        theme::accent()
-                                                    } else {
-                                                        theme::sub()
-                                                    },
-                                                );
-                                                ui.add(
-                                                    Label::new(
-                                                        RichText::new(*step)
-                                                            .size(12.5)
-                                                            .color(theme::fg2()),
-                                                    )
-                                                    .wrap()
-                                                    .selectable(true),
-                                                );
-                                            });
-                                        }
-                                        if let (Some(y0), Some(y1)) = (first_dot_y, last_dot_y)
-                                            && y1 > y0
-                                        {
-                                            ui.painter().line_segment(
-                                                [pos2(rail_x, y0 + 3.), pos2(rail_x, y1 - 3.)],
-                                                Stroke::new(
-                                                    1.5,
-                                                    theme::accent().gamma_multiply(0.35),
-                                                ),
-                                            );
-                                        }
-                                    });
+                                thinking::show(ui, text, is_live);
                             }
                             ui.add_space(6.);
                         }
@@ -1331,16 +1254,19 @@ impl Chat {
                         ui.data_mut(|d| d.insert_temp(clock, Some(now)));
                         now
                     });
+                    let mut busy = false;
                     let label = if !self.connected {
                         format!("Connecting to {speaker_name}")
                     } else if self.stopped {
                         "Stopping".into()
                     } else if !self.permissions.is_empty() {
                         "Waiting for your approval".into()
-                    } else if live_thought_idx.is_some() {
-                        "Thinking".into()
                     } else {
-                        "Working".into()
+                        busy = true;
+                        let plain =
+                            if live_thought_idx.is_some() { "Thinking" } else { "Working" };
+                        let seed = self.tab_id ^ (started as u64);
+                        thinking::label(plain, now - started, seed).to_owned()
                     };
                     ui.add_space(12.);
                     let (r, _) =
@@ -1353,13 +1279,14 @@ impl Chat {
                         theme::primary(),
                         now,
                     );
-                    let shown = ui.painter().text(
-                        pos2(r.left() + 32., y),
-                        Align2::LEFT_CENTER,
-                        label,
-                        semi(13.),
-                        theme::fg2(),
-                    );
+                    let at = pos2(r.left() + 32., y);
+                    let shown = if busy {
+                        thinking::shimmer(ui, at, &label, semi(13.), now)
+                    } else {
+                        ui.painter()
+                            .text(at, Align2::LEFT_CENTER, label, semi(13.), theme::fg2())
+                            .right()
+                    };
                     let seconds = (now - started) as u64;
                     if seconds >= 3 {
                         let elapsed = if seconds < 60 {
@@ -1368,7 +1295,7 @@ impl Chat {
                             format!("{}m {:02}s", seconds / 60, seconds % 60)
                         };
                         ui.painter().text(
-                            pos2(shown.right() + 8., y),
+                            pos2(shown + 8., y),
                             Align2::LEFT_CENTER,
                             elapsed,
                             FontId::proportional(12.),

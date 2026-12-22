@@ -321,7 +321,13 @@ impl App {
                 .unwrap_or(View::Sessions);
             self.goto_view(previous);
         } else {
-            self.open_editor_mode(ide::IdeEngine::BuiltIn);
+            // Extensions need RSCode. Unsaved edits in the built-in editor stay in front.
+            let engine = if self.editor.has_unsaved() {
+                ide::IdeEngine::BuiltIn
+            } else {
+                ide::IdeEngine::RsCode
+            };
+            self.open_editor_mode(engine);
         }
     }
 

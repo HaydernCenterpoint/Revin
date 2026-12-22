@@ -458,7 +458,7 @@ impl Popup {
             },
             id,
         );
-        let last = ctx.memory(|m| m.previous.get(&layer).copied());
+        let last = ctx.memory(|m| m.previous.iter().find(|(l, _)| *l == layer).map(|(_, r)| *r));
         let size = last.map_or(vec2(self.width, 100.), |r| r.size());
         let mut p = match self.align {
             RectAlign::BottomStart => rect.left_bottom() + vec2(0., self.gap),
@@ -487,7 +487,8 @@ impl Popup {
         });
         let r = result.response.rect;
         ctx.memory_mut(|m| {
-            m.areas.insert(layer, r);
+            m.areas.retain(|(l, _)| *l != layer);
+            m.areas.push((layer, r));
         });
         if last != Some(r) {
             ctx.request_repaint();
@@ -585,7 +586,7 @@ impl Area {
     pub fn show<R>(self, ctx: &Context, f: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         let screen = ctx.content_rect();
         let layer = LayerId::new(self.order, self.id);
-        let last = ctx.memory(|m| m.previous.get(&layer).copied());
+        let last = ctx.memory(|m| m.previous.iter().find(|(l, _)| *l == layer).map(|(_, r)| *r));
         let size = last
             .map_or(vec2(480., 300.), |r| r.size())
             .min(screen.size());
@@ -597,7 +598,8 @@ impl Area {
         let inner = f(&mut ui);
         let r = ui.min_rect();
         ctx.memory_mut(|m| {
-            m.areas.insert(layer, r);
+            m.areas.retain(|(l, _)| *l != layer);
+            m.areas.push((layer, r));
         });
         if last != Some(r) {
             ctx.request_repaint();

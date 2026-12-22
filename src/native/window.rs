@@ -446,7 +446,7 @@ impl Surface {
             && !self
                 .output
                 .ctx
-                .memory(|m| m.modal.is_some() || m.areas.values().any(|r| r.contains(pos)))
+                .memory(|m| m.modal.is_some() || m.areas.iter().any(|(_, r)| r.contains(pos)))
     }
     /// A prompt that overflows scrolls itself.
     fn over_scroller(&self, pos: ui::Pos2) -> bool {
@@ -724,7 +724,7 @@ impl Render for Surface {
                 if m.modal.is_some() {
                     vec![ctx.content_rect()]
                 } else {
-                    m.areas.values().copied().collect()
+                    m.areas.iter().map(|(_, r)| *r).collect()
                 }
             });
             for r in blockers {

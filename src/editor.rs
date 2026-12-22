@@ -238,6 +238,10 @@ impl Editor {
         self.search = FolderSearch::default();
     }
 
+    pub fn has_unsaved(&self) -> bool {
+        self.tabs.iter().any(|tab| tab.dirty())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty() && self.diff_view.is_none()
     }

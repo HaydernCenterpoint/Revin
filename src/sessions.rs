@@ -1065,6 +1065,8 @@ impl App {
             .show(ctx, |ui| {
                 ui.multiply_opacity(open_t);
                 let panel_r = rect(pos2(x, screen.top() + TOP_BAR), w, drawer_h);
+                // Claim the space, or the scrim below takes every click.
+                ui.allocate_rect(panel_r, Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(panel_r, 0, theme::surface());
                 p.line_segment(
@@ -1361,6 +1363,7 @@ impl App {
                     [panel_r.left_top(), panel_r.left_bottom()],
                     Stroke::new(1., theme::border()),
                 );
+                ui.allocate_rect(panel_r, Sense::hover());
                 let mut panel = ui.new_child(UiBuilder::new().id_salt("props_body").max_rect(panel_r));
                 panel.set_clip_rect(panel_r.intersect(screen));
                 let hdr_r = rect(panel_r.min, w, 52.);

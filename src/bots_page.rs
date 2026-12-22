@@ -2501,7 +2501,16 @@ impl App {
                     }
                 }
 
+                let clock = Id::unique(("bot_turn", self.chat.tab_id));
+                if !self.chat.waiting {
+                    ui.data_mut(|d| d.insert_temp(clock, None::<f64>));
+                }
                 if self.chat.waiting {
+                    let started = ui.data_mut(|d| {
+                        *d.get_temp_mut_or_insert_with(clock, || None).get_or_insert(now)
+                    });
+                    let seed = self.chat.tab_id ^ (started as u64);
+                    let thinking_label = thinking::label("Thinking", now - started, seed);
                     let row_left = ui.cursor().left();
                     let mut bubble_rect = Rect::NOTHING;
                     ui.horizontal_top(|ui| {
@@ -2527,9 +2536,9 @@ impl App {
                                                 .add(
                                                     Label::new(
                                                         RichText::new(if *live_reasoning_open {
-                                                            "Reasoning ▾"
+                                                            format!("{thinking_label} ▾")
                                                         } else {
-                                                            "Thinking ▸"
+                                                            format!("{thinking_label} ▸")
                                                         })
                                                         .size(12.)
                                                         .color(theme::fg2()),
@@ -2548,14 +2557,7 @@ impl App {
                                     {
                                         ui.add_space(6.);
                                         ui.set_max_width((col_w - 86.).max(160.));
-                                        ui.add(
-                                            Label::new(
-                                                RichText::new(short(thought.trim(), 360))
-                                                    .size(11.5)
-                                                    .color(theme::sub()),
-                                            )
-                                            .wrap(),
-                                        );
+                                        thinking::show(ui, thought, true);
                                     }
                                 });
                             });

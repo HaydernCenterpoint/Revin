@@ -259,19 +259,19 @@ impl App {
                     let r = rect(pos2(col_left, agents_top), grid.width, agents_h);
                     self.agents_card(ui, r, agents);
                 }
-                let bots_top = agents_top + agents_block;
+                let activity_top = agents_top + agents_block;
+                if activity_h > 0. {
+                    let activity = rect(pos2(col_left, activity_top), grid.width, activity_h);
+                    self.activity_card(ui, activity);
+                }
+                let bots_top = activity_top + activity_block;
                 if !home_bots.is_empty() {
                     let r = rect(pos2(col_left, bots_top), grid.width, harness::BOTS_H);
                     motion::card_enter(ui, Id::unique("home_bots_enter"), 0.03, r, |ui, r| {
                         self.home_bots(ui, r, &home_bots);
                     });
                 }
-                let activity_top = bots_top + bots_extra;
-                let grid_top = activity_top + activity_block;
-                if activity_h > 0. {
-                    let activity = rect(pos2(col_left, activity_top), grid.width, activity_h);
-                    self.activity_card(ui, activity);
-                }
+                let grid_top = bots_top + bots_extra;
                 let offset = vec2(col_left, grid_top);
                 if grid.recent.is_positive() {
                     let r = grid.recent.translate(offset);
@@ -423,7 +423,12 @@ impl App {
         let active_models: &[agent::ConfigChoice] = if self.aicore_mode {
             &aicore_models
         } else if cloud {
-            &self.prefs.cloud.models
+            // Devin lists these only in new Cloud sessions. The CLI knows the same models.
+            if self.prefs.cloud.models.is_empty() {
+                &self.hub.config.model.choices
+            } else {
+                &self.prefs.cloud.models
+            }
         } else {
             &self.hub.config.model.choices
         };
@@ -445,7 +450,11 @@ impl App {
             &model,
             &mut self.model_picker_state,
             active_models,
-            cloud.then_some(&self.prefs.cloud.groups),
+            cloud.then_some(if self.prefs.cloud.models.is_empty() {
+                &self.hub.config.model.groups
+            } else {
+                &self.prefs.cloud.groups
+            }),
             &self.catalog.models,
             &self.prefs.pinned_models,
             &self.prefs.recent_models,

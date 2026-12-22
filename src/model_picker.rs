@@ -1294,7 +1294,8 @@ pub fn model_rect(composer: Rect, mode: Rect, voice_left: f32, width: f32) -> Re
     let gap = if theme::desktop() && extra_height(composer.width()) == 0. && composer.width() >= 420. {
         58.
     } else {
-        26.
+        // The folder icon is 26 wide with 4 on each side.
+        34.
     };
     let width = width.min((right - mode.right() - gap).max(0.));
     rect(pos2(right - width, mode.top()), width, 26.)
@@ -2143,7 +2144,7 @@ pub fn show_menu(
                                 ui.add_space(8.);
                                 ui.label(
                                     RichText::new(if models.is_empty() && cloud_groups.is_some() {
-                                        "Cloud models are listed after your first Cloud session. Until then Devin picks one."
+                                        "Loading models. Until they arrive Devin picks one."
                                     } else if models.is_empty() {
                                         "Loading models..."
                                     } else {

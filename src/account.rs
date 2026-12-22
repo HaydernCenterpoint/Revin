@@ -216,36 +216,20 @@ fn resets_in(b: &cloud::CloudBilling) -> String {
     }
 }
 
-/// Menu line with a fading hover highlight; returns true when clicked.
-fn menu_row(ui: &mut Ui, label: &str) -> bool {
-    let (r, resp) = hover_row(ui, 30.);
-    ui.painter().text(
-        pos2(r.left() + 10., r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.5),
-        theme::fg(),
-    );
-    resp.clicked()
-}
+const MENU_W: f32 = 272.;
 
-/// Line with a label on the left and a value on the right.
-fn value_row(ui: &mut Ui, label: &str, value: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-    ui.painter().text(
-        pos2(r.left() + 10., r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.5),
-        theme::fg(),
-    );
-    ui.painter().text(
-        pos2(r.right() - 10., r.center().y),
-        Align2::RIGHT_CENTER,
-        value,
-        semi(13.5),
-        theme::fg(),
-    );
+/// Menu line with an icon and an optional value on the right; returns true when clicked.
+fn menu_row(ui: &mut Ui, icon: snapicon::Icon, label: &str, value: &str) -> bool {
+    let (r, resp) = hover_row(ui, 32.);
+    let at = r.left_center();
+    art::icon_resp(ui, at + vec2(20., 0.), icon, 14., theme::fg2(), &resp);
+    let p = ui.painter();
+    let font = FontId::proportional(13.5);
+    p.text(at + vec2(40., 0.), Align2::LEFT_CENTER, label, font, theme::fg());
+    let font = FontId::proportional(12.);
+    let at = r.right_center() - vec2(12., 0.);
+    p.text(at, Align2::RIGHT_CENTER, value, font, theme::sub());
+    resp.clicked()
 }
 
 /// Titled card used by every Settings tab.
@@ -400,91 +384,97 @@ impl App {
         let b = self.cloud.snap.billing.clone();
         let mut action = None;
         let show_menu = |ui: &mut Ui| {
-            ui.set_min_width(300.);
-            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
-            avatar(
-                ui.painter(),
-                pos2(head.left() + 22., head.center().y),
-                15.,
-                &name,
-            );
-            text_fit(
-                ui,
-                pos2(head.left() + 46., head.top() + 5.),
-                &name,
-                13.5,
-                theme::fg(),
-                head.width() - 52.,
-            );
-            text_fit(
-                ui,
-                pos2(head.left() + 46., head.top() + 23.),
-                &email,
-                12.,
-                theme::sub(),
-                head.width() - 52.,
-            );
-            ui.separator();
-
-            if let Some((label, used)) = quota_used(&b) {
-                let (r, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
-                let p = ui.painter();
-                p.text(
-                    pos2(r.left() + 10., r.top() + 10.),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(13.5),
-                    theme::fg(),
+            use snapicon::Icon;
+            ui.set_width(MENU_W);
+            ui.spacing_mut().item_spacing.y = 2.;
+            let width = ui.available_width();
+            let (head, _) = ui.allocate_exact_size(vec2(width, 46.), Sense::hover());
+            avatar(ui.painter(), head.left_center() + vec2(24., 0.), 16., &name);
+            let at = head.left_center() + vec2(50., 0.);
+            let plan_w = if b.plan_name.is_empty() {
+                0.
+            } else {
+                text_width(ui, &b.plan_name, semi(11.)).min(90.) + 16.
+            };
+            let room = width - 62. - plan_w;
+            let small = FontId::proportional(12.);
+            centered_label(ui, at - vec2(0., 9.), &name, semi(14.), theme::fg(), room);
+            centered_label(ui, at + vec2(0., 9.), &email, small.clone(), theme::sub(), room);
+            if plan_w > 0. {
+                let badge = Rect::from_center_size(
+                    head.right_center() - vec2(8. + plan_w * 0.5, 0.),
+                    vec2(plan_w, 20.),
                 );
-                p.text(
-                    pos2(r.right() - 10., r.top() + 10.),
-                    Align2::RIGHT_CENTER,
-                    format!("{used}% used"),
-                    semi(13.5),
-                    theme::fg(),
-                );
-                let track = rect(pos2(r.left() + 10., r.top() + 22.), r.width() - 20., 5.);
-                p.rect_filled(track, 3, theme::tint(22));
-                let fill = track.width()
-                    * (used.clamp(0, 100) as f32 / 100.)
-                    * motion::appear(ui.ctx(), Id::unique("quota_bar"), 0.5);
-                p.rect_filled(rect(track.min, fill, 5.), 3, theme::primary());
-                p.text(
-                    pos2(r.left() + 10., r.top() + 40.),
-                    Align2::LEFT_CENTER,
-                    resets_in(&b),
-                    FontId::proportional(12.),
-                    theme::sub(),
-                );
+                ui.painter().rect_filled(badge, 10, theme::tint(18));
+                let at = badge.left_center() + vec2(8., 0.);
+                centered_label(ui, at, &b.plan_name, semi(11.), theme::fg2(), plan_w - 14.);
             }
-            value_row(ui, "Extra usage balance", &dollars(b.overage_dollars));
-            ui.separator();
-            for (label, act) in [
-                ("Manage usage", AccountAction::ManageUsage),
-                ("Organization settings", AccountAction::OrgSettings),
-                ("Devin settings", AccountAction::DevinSettings),
+
+            let quota = quota_used(&b);
+            let card_h = if quota.is_some() { 98. } else { 36. };
+            let (card, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
+            let p = ui.painter().clone();
+            p.rect_filled(card, 10, theme::tint(8));
+            let (left, right) = (card.left() + 12., card.right() - 12.);
+            let mut balance_y = card.center().y;
+            if let Some((label, used)) = quota {
+                let used = used.clamp(0, 100);
+                let ink = match used {
+                    100.. => theme::red(),
+                    80.. => theme::amber(),
+                    _ => theme::primary(),
+                };
+                let y = card.top() + 17.;
+                let font = FontId::proportional(13.);
+                p.text(pos2(left, y), Align2::LEFT_CENTER, label, font, theme::fg());
+                let value = if used == 100 { "Used up".into() } else { format!("{used}%") };
+                p.text(pos2(right, y), Align2::RIGHT_CENTER, value, semi(13.), ink);
+                let track = rect(pos2(left, card.top() + 31.), right - left, 6.);
+                p.rect_filled(track, 3, theme::tint(24));
+                let fill = track.width()
+                    * (used as f32 / 100.)
+                    * motion::appear(ui.ctx(), Id::unique("quota_bar"), 0.5);
+                p.rect_filled(rect(track.min, fill, 6.), 3, ink);
+                let at = pos2(left, card.top() + 50.);
+                p.text(at, Align2::LEFT_CENTER, resets_in(&b), small.clone(), theme::sub());
+                let y = card.top() + 64.;
+                p.line_segment(
+                    [pos2(left, y), pos2(right, y)],
+                    Stroke::new(1., theme::border_subtle()),
+                );
+                balance_y = card.top() + 81.;
+            }
+            let at = pos2(left, balance_y);
+            p.text(at, Align2::LEFT_CENTER, "Extra usage balance", small, theme::fg2());
+            let at = pos2(right, balance_y);
+            let balance = dollars(b.overage_dollars);
+            p.text(at, Align2::RIGHT_CENTER, balance, semi(13.), theme::fg());
+            ui.add_space(4.);
+            let theme_name = self.prefs.theme.palette().name;
+            for (icon, label, value, act) in [
+                (Icon::Gauge, "Manage usage", "", AccountAction::ManageUsage),
+                (Icon::Users, "Organization", "", AccountAction::OrgSettings),
+                (Icon::Settings, "Settings", "", AccountAction::DevinSettings),
+                (Icon::Eye, "Theme", theme_name, AccountAction::Appearance),
             ] {
-                if menu_row(ui, label) {
+                if menu_row(ui, icon, label, value) {
                     action = Some(act);
                 }
             }
             ui.separator();
-            if menu_row(ui, "Switch account") {
-                action = Some(AccountAction::SwitchAccount);
-            }
-            let theme_row = format!("Theme · {}", self.prefs.theme.palette().name);
-            if menu_row(ui, &theme_row) {
-                action = Some(AccountAction::Appearance);
-            }
-            if menu_row(ui, "Log out") {
-                action = Some(AccountAction::LogOut);
+            for (icon, label, act) in [
+                (Icon::Repeat, "Switch account", AccountAction::SwitchAccount),
+                (Icon::ArrowLeft, "Log out", AccountAction::LogOut),
+            ] {
+                if menu_row(ui, icon, label, "") {
+                    action = Some(act);
+                }
             }
         };
         if anchor.rect.center().x > anchor.ctx.content_rect().center().x {
-            motion::menu_end(anchor, 300., show_menu);
+            motion::menu_end(anchor, MENU_W, show_menu);
         } else {
-            motion::menu(anchor, 300., show_menu);
+            motion::menu(anchor, MENU_W, show_menu);
         }
         match action {
             Some(AccountAction::ManageUsage) => self.open_tools(tools_view::ToolsTab::Account),
@@ -942,10 +932,10 @@ impl App {
                 let button =
                     Button::new(RichText::new("Reset all").size(12.)).min_size(reset.size());
                 if actions
-                    .add_enabled(!self.prefs.desktop.shifted_shortcuts.is_empty(), button)
+                    .add_enabled(!self.prefs.desktop.shortcuts.is_empty(), button)
                     .clicked()
                 {
-                    self.prefs.desktop.shifted_shortcuts.clear();
+                    self.prefs.desktop.shortcuts.clear();
                     self.save_prefs();
                 }
             }

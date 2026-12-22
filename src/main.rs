@@ -51,7 +51,9 @@ mod snapicon;
 #[allow(clippy::approx_constant)]
 mod snapicons_data;
 mod store;
+mod shortcuts;
 mod theme;
+mod thinking;
 mod tools_view;
 mod voice;
 mod workspaces;
@@ -1857,6 +1859,7 @@ impl App {
         self.native.begin();
         self.poll_background();
         let ctx = ui.ctx().clone();
+        self.apply_shortcuts(&ctx);
         if self.prefs.desktop.high_contrast.is_none()
             && ctx.input(|i| i.events.contains(&Event::WindowFocused(true)))
         {
@@ -2276,6 +2279,8 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         rename_buf: String::new(),
     };
     app.sync_agents();
+    let desktop = &mut app.prefs.desktop;
+    shortcuts::migrate(&mut desktop.shifted_shortcuts, &mut desktop.shortcuts);
     chat_markdown::set_text_size(app.prefs.desktop.chat_text);
     chat_markdown::set_links_in_app(app.prefs.desktop.links_in_app);
     app
