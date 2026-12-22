@@ -1355,7 +1355,7 @@ impl App {
         if !self.cloud.quota.show_previous && self.cloud.snap.billing.cycle_used.is_some() {
             ui.add_space(12.);
             let (usage, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), self.usage_height()), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), self.usage_height(8)), Sense::hover());
             self.usage_card(ui, usage);
         }
         ui.hyperlink_to(
