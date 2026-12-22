@@ -263,13 +263,6 @@ pub struct Activity {
     pub days: Vec<ActivityDay>,
 }
 
-/// One billing cycle of /personal-analytics/pr-stats.
-#[derive(Clone, Debug, Default)]
-pub struct PrCycle {
-    pub sessions_created: i64,
-    pub merged: i64,
-}
-
 #[derive(Clone, Debug)]
 pub struct CloudSession {
     pub pinned: bool,
@@ -306,7 +299,6 @@ pub struct CloudSnapshot {
     pub sessions: Vec<CloudSession>,
     pub prs: Vec<CloudPr>,
     pub activity: Option<Activity>,
-    pub pr_cycles: Vec<PrCycle>,
     pub orgs: Vec<OrgInfo>,
     pub members: Vec<OrgMember>,
     pub bots: Vec<Bot>,
@@ -542,18 +534,6 @@ pub fn parse_usage_limit(v: &Value, billing: &mut CloudBilling) {
             .map(|t| t.with_timezone(&Local).date_naive())
     };
     billing.cycle_window = local_day("cycle_start").zip(local_day("cycle_end"));
-}
-
-pub fn parse_pr_cycles(v: &Value) -> Vec<PrCycle> {
-    v["cycles"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|c| PrCycle {
-            sessions_created: c["sessions_created"].as_i64().unwrap_or(0),
-            merged: c["merged"].as_i64().unwrap_or(0),
-        })
-        .collect()
 }
 
 /// Parses the timestamp formats returned by Devin ACP and api.devin.ai (RFC 3339, naive UTC, or a bare date).
@@ -1436,7 +1416,6 @@ pub fn fetch_snapshot(org_pref: &str) -> CloudSnapshot {
             "usage_limit",
             "/personal-analytics/usage-limit?include_unlimited_usage=true".to_string(),
         ),
-        ("pr_stats", "/personal-analytics/pr-stats".to_string()),
         ("bots", "/poke/bots".to_string()),
         ("chats", "/poke/chats".to_string()),
         ("sessions", "/sessions/folder?view=contents".to_string()),
@@ -1475,9 +1454,6 @@ pub fn fetch_snapshot(org_pref: &str) -> CloudSnapshot {
     snap.activity = response("activity").and_then(parse_activity);
     if let Some(usage) = response("usage_limit") {
         parse_usage_limit(usage, &mut snap.billing);
-    }
-    if let Some(stats) = response("pr_stats") {
-        snap.pr_cycles = parse_pr_cycles(stats);
     }
     if let Some(members) = response("members") {
         snap.members = parse_members(members);
@@ -1892,13 +1868,6 @@ mod tests {
                 billing.cycle_limit
             ),
             (false, Some(880.29), Some(1000.0))
-        );
-        let cycles = parse_pr_cycles(
-            &json!({"cycles": [{"sessions_created": 213, "merged": 57}, {"sessions_created": 36, "merged": 7}]}),
-        );
-        assert_eq!(
-            cycles[1].sessions_created - cycles[0].sessions_created,
-            -177
         );
     }
     #[test]

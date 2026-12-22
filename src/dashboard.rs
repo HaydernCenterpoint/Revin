@@ -87,35 +87,36 @@ struct HomeGrid {
     height: f32,
     recent: Rect,
     changes: Rect,
-    month: Rect,
     usage: Rect,
 }
+
+/// Room for the tokens, money, quota and three models.
+const USAGE_MIN: f32 = 262.;
 
 impl HomeGrid {
     fn new(
         available: f32,
         recent: f32,
         changes: f32,
-        month: f32,
         usage: f32,
     ) -> Self {
         let margin = if available < 544. { 20. } else { 32. };
         let width = (available - 2. * margin).clamp(0., 700.);
-        let split = width >= 620. && recent + changes > 0. && month + usage > 0.;
+        let split = width >= 620. && recent + changes > 0. && usage > 0.;
         let work_w = if split { (width - GAP) * 0.55 } else { width };
         let mut work = pos2(0., 0.);
         let recent = Self::section(&mut work, work_w, recent);
         let changes = Self::section(&mut work, work_w, changes);
         let mut stats = if split { pos2(work_w + GAP, 0.) } else { work };
         let stats_w = width - stats.x;
-        let month = Self::section(&mut stats, stats_w, month);
+        // Beside the lists, Usage ends where they end. It drops models to fit.
+        let usage = if split { usage.min((work.y - GAP).max(USAGE_MIN)) } else { usage };
         let usage = Self::section(&mut stats, stats_w, usage);
         Self {
             width,
             height: (work.y.max(stats.y) - GAP).max(0.),
             recent,
             changes,
-            month,
             usage,
         }
     }
@@ -185,11 +186,6 @@ impl App {
                 lines.len(),
                 self.github.loading || !self.github.error.is_empty(),
             ),
-            if has_activity || !self.cloud.snap.pr_cycles.is_empty() {
-                98.
-            } else {
-                0.
-            },
             if has_usage { self.usage_height() } else { 0. },
         );
         let look = self.prefs.desktop.look.clone();
@@ -319,15 +315,9 @@ impl App {
                         self.prs_card(ui, r, &lines);
                     });
                 }
-                if grid.month.is_positive() {
-                    let r = grid.month.translate(offset);
-                    motion::card_enter(ui, Id::unique("home_month_enter"), 0.12, r, |ui, r| {
-                        self.month_card(ui, r);
-                    });
-                }
                 if grid.usage.is_positive() {
                     let r = grid.usage.translate(offset);
-                    motion::card_enter(ui, Id::unique("home_usage_enter"), 0.15, r, |ui, r| {
+                    motion::card_enter(ui, Id::unique("home_usage_enter"), 0.12, r, |ui, r| {
                         self.usage_card(ui, r);
                     });
                 }
@@ -2062,12 +2052,12 @@ impl App {
         let money: f32 = self
             .usage_lines()
             .iter()
-            .map(|(_, _, share)| if share.is_some() { 32. } else { 22. })
+            .map(|(_, _, share)| if share.is_some() { 26. } else { 20. })
             .sum();
         let models = tokens::ranked(&tokens.models(None), |id| self.model_family(id));
-        let models = if models.is_empty() { 0. } else { 34. + models.len().min(5) as f32 * 30. };
+        let models = if models.is_empty() { 0. } else { 27. + models.len().min(5) as f32 * 24. };
         let empty = tokens.is_empty() && money == 0.;
-        if empty { 80. } else { 104. + money + models + 10. }
+        if empty { 80. } else { 92. + money + models + 8. }
     }
 
     /// Tokens by month and overall, spend, credit, quotas and the models that used most.
@@ -2089,7 +2079,7 @@ impl App {
             return;
         }
         // The rest of the card opens the details.
-        let rest = Rect::from_min_max(pos2(r.left(), r.top() + 100.), r.max);
+        let rest = Rect::from_min_max(pos2(r.left(), r.top() + 90.), r.max);
         let open = ui
             .interact(rest, ui.scope_id().with("usage_card"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -2104,7 +2094,7 @@ impl App {
             .enumerate()
         {
             let half = width / 2.;
-            let slot = rect(pos2(left + half * i as f32, r.top() + 38.), half - 4., 58.);
+            let slot = rect(pos2(left + half * i as f32, r.top() + 36.), half - 4., 52.);
             let sum = tokens::sum(models);
             let picked = overall == (i == 1);
             let resp = hit(ui, slot, label).on_hover_text(format!(
@@ -2130,12 +2120,12 @@ impl App {
                 tokens::short_number((sum.total() as f64 * t as f64) as u64)
             };
             let ink = if picked { theme::primary() } else { theme::fg() };
-            text_fit_font(ui, slot.min + vec2(0., 16.), &shown, semi(20.), ink, slot.width());
+            text_fit_font(ui, slot.min + vec2(0., 14.), &shown, semi(18.), ink, slot.width());
             let fresh = format!("{} without cache", tokens::short_number(sum.input + sum.output));
-            text_fit(ui, slot.min + vec2(0., 41.), &fresh, 11., theme::sub(), slot.width());
+            text_fit(ui, slot.min + vec2(0., 36.), &fresh, 11., theme::sub(), slot.width());
         }
 
-        let mut y = r.top() + 104.;
+        let mut y = r.top() + 92.;
         let row = |ui: &mut Ui, y: f32, name: &str, value: &str, bar: Option<(f32, Color32)>| {
             let font = FontId::proportional(12.5);
             let room = text_width(ui, value, font.clone());
@@ -2143,10 +2133,10 @@ impl App {
             ui.painter()
                 .text(pos2(right, y), Align2::RIGHT_TOP, value, font, theme::fg());
             if let Some((share, ink)) = bar {
-                let track = rect(pos2(left, y + 19.), width, 4.);
-                ui.painter().rect_filled(track, 2, theme::tint(18));
+                let track = rect(pos2(left, y + 17.), width, 3.);
+                ui.painter().rect_filled(track, 1.5, theme::tint(18));
                 let fill = width * share.clamp(0., 1.) * t;
-                ui.painter().rect_filled(rect(track.min, fill, 4.), 2, ink);
+                ui.painter().rect_filled(rect(track.min, fill, 3.), 1.5, ink);
             }
         };
         for (name, value, share) in &lines {
@@ -2159,23 +2149,24 @@ impl App {
                 (share, ink)
             });
             row(ui, y, name, value, bar);
-            y += if share.is_some() { 32. } else { 22. };
+            y += if share.is_some() { 26. } else { 20. };
         }
         let models = if overall { &all } else { &month };
         let models = tokens::ranked(models, |id| self.model_family(id));
         if !all.is_empty() {
             ui.painter()
-                .hline(left..=right, y + 4., Stroke::new(1., theme::border_subtle()));
+                .hline(left..=right, y + 3., Stroke::new(1., theme::border_subtle()));
             let title = if overall { "Top models overall" } else { "Top models this month" };
-            text_fit(ui, pos2(left, y + 12.), title, 12., theme::sub(), width);
-            y += 34.;
+            text_fit(ui, pos2(left, y + 8.), title, 12., theme::sub(), width);
+            y += 27.;
         }
         let most = models.first().map_or(1, |(_, count)| count.total().max(1));
-        for (name, count) in models.iter().take(5) {
+        let fit = ((r.bottom() - 6. - y) / 24.).max(0.) as usize;
+        for (name, count) in models.iter().take(fit.min(5)) {
             let share = count.total() as f32 / most as f32;
             let value = tokens::short_number(count.total());
             row(ui, y, name, &value, Some((share, theme::primary())));
-            y += 30.;
+            y += 24.;
         }
         if open {
             self.open_settings(account::SettingsTab::Analytics);
@@ -2426,95 +2417,6 @@ impl App {
         }
     }
 
-    /// Sessions and merged PRs for the current billing cycle: Devin Cloud stats from
-    /// /personal-analytics/pr-stats plus local sessions, with the change from the previous cycle.
-    fn month_card(&mut self, ui: &mut Ui, r: Rect) {
-        let icon = self.card(ui, r, "This month");
-        art::glyph(ui.painter(), icon, '\u{e8bd}', 12.5, theme::fg2());
-        // Local sessions use Devin's billing cycle, or the calendar month when it is unknown.
-        let std::ops::Range { start, end } = self.this_month();
-        let previous_start = start - (end - start);
-        let local_days = self.local_session_days();
-        let (_, merged_days) = self.github_pr_days();
-        let between = |days: &HashMap<NaiveDate, u64>, from: NaiveDate, to: NaiveDate| -> i64 {
-            days.iter()
-                .filter(|(date, _)| (from..to).contains(*date))
-                .map(|(_, n)| *n as i64)
-                .sum()
-        };
-        let (local_now, local_before) = (
-            between(&local_days, start, end),
-            between(&local_days, previous_start, start),
-        );
-        let (github_now, github_before) = (
-            between(&merged_days, start, end),
-            between(&merged_days, previous_start, start),
-        );
-
-        let cycles = &self.cloud.snap.pr_cycles;
-        let current = cycles.last();
-        let previous = cycles.len().checked_sub(2).map(|i| &cycles[i]);
-        if current.is_none() && local_now + local_before + github_now + github_before == 0 {
-            let message = if self.cloud.loading {
-                "Loading stats..."
-            } else {
-                "No stats for this month yet"
-            };
-            text_fit(
-                ui,
-                pos2(r.left() + 16., r.top() + 40.),
-                message,
-                13.,
-                theme::sub(),
-                r.width() - 28.,
-            );
-            return;
-        }
-        let sessions = current.map_or(0, |c| c.sessions_created) + local_now;
-        let sessions_before = previous.map_or(0, |p| p.sessions_created) + local_before;
-        let merged = current.map_or(0, |c| c.merged) + github_now;
-        let merged_before = previous.map_or(0, |p| p.merged) + github_before;
-        let blocks = [
-            ("Sessions", sessions, Some(sessions - sessions_before), theme::primary()),
-            ("PRs merged", merged, Some(merged - merged_before), theme::accent()),
-        ];
-        let t = self.reveal(ui, 0.35);
-        let step = (r.width() - 32.) / 2.;
-        for (i, (label, value, delta, color)) in blocks.into_iter().enumerate() {
-            let top = r.top() + 42.;
-            let left = r.left() + 16. + i as f32 * step;
-            ui.painter().text(
-                pos2(left, top + 6.),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(12.),
-                theme::sub(),
-            );
-            let value_text = ((value as f32 * t).round() as i64).to_string();
-            let value_pos = pos2(left, top + 28.);
-            ui.painter().text(
-                value_pos,
-                Align2::LEFT_CENTER,
-                &value_text,
-                semi(20.),
-                color,
-            );
-            if let Some(delta) = delta.filter(|d| *d != 0) {
-                let offset = text_width(ui, &value_text, semi(20.)) + 7.;
-                ui.painter().text(
-                    value_pos + vec2(offset, 2.),
-                    Align2::LEFT_CENTER,
-                    if delta > 0 {
-                        format!("+{delta}")
-                    } else {
-                        delta.to_string()
-                    },
-                    FontId::monospace(11.),
-                    (if delta > 0 { theme::green() } else { theme::red() }).gamma_multiply(t),
-                );
-            }
-        }
-    }
 }
 
 /// Number of timestamps per local calendar day; empty or unparsable timestamps are skipped.
@@ -2531,11 +2433,10 @@ fn count_days<'a>(timestamps: impl Iterator<Item = &'a str>) -> HashMap<NaiveDat
 #[test]
 fn dashboard_sections_collapse_and_reflow_without_overlap() {
     for available in [435., 543., 544., 684., 900., 1400.] {
-        let grid = HomeGrid::new(available, 180., 92., 98., 112.);
+        let grid = HomeGrid::new(available, 180., 92., 312.);
         let sections = [
             grid.recent,
             grid.changes,
-            grid.month,
             grid.usage,
         ];
         for (i, area) in sections.iter().enumerate() {
@@ -2543,11 +2444,11 @@ fn dashboard_sections_collapse_and_reflow_without_overlap() {
             assert!(area.bottom() <= grid.height);
             assert!(sections[..i].iter().all(|other| !area.intersects(*other)));
         }
-        assert_eq!(grid.recent.top() == grid.month.top(), available >= 684.);
-        let single = HomeGrid::new(available, 92., 0., 0., 0.);
+        assert_eq!(grid.recent.top() == grid.usage.top(), available >= 684.);
+        let single = HomeGrid::new(available, 92., 0., 0.);
         assert_eq!(single.height, 92.);
         assert_eq!(single.recent.width(), single.width);
-        assert_eq!(HomeGrid::new(available, 0., 0., 0., 0.).height, 0.);
+        assert_eq!(HomeGrid::new(available, 0., 0., 0.).height, 0.);
     }
 }
 
