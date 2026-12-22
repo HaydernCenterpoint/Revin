@@ -141,15 +141,7 @@ impl QuickOpen {
                             response.scroll_to_me(None);
                         }
                         selection_fill(ui, bounds, &response, selected);
-                        let (icon, color) = file_icon(Path::new(path));
-                        art::icon_resp(
-                            ui,
-                            bounds.left_center() + vec2(15., 0.),
-                            icon,
-                            14.,
-                            color,
-                            &response,
-                        );
+                        fileicon::paint_file(ui, bounds.left_center() + vec2(15., 0.), 16., path);
                         centered_label(
                             ui,
                             bounds.left_center() + vec2(30., 0.),

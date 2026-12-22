@@ -320,6 +320,9 @@ impl App {
                                 ui.image((preview.id(), size * (240. / size.max_elem()).min(1.)));
                             });
                         }
+                        if !matches!(content, Content::Image { .. }) {
+                            fileicon::show_file(ui, name, 15.);
+                        }
                         let loading = match content {
                             Content::Loading { .. } => "  loading…".into(),
                             Content::File { size, .. } => format!("  {}", size_label(*size)),

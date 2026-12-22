@@ -499,7 +499,8 @@ pub fn seed_rscode_settings(user_data: &Path) -> io::Result<()> {
     };
 
     let (base, custom) = theme::rscode_theme_settings(theme::current_id());
-    let defaults: [(&str, Value); 8] = [
+    let defaults: [(&str, Value); 9] = [
+        ("workbench.iconTheme", json!(fileicon::THEME)),
         ("window.titleBarStyle", json!("native")),
         ("window.menuBarVisibility", json!("hidden")),
         ("window.commandCenter", json!(false)),
@@ -551,21 +552,31 @@ pub fn materialize_devin_extension(extensions_dir: &Path) -> io::Result<()> {
     if fs::read_to_string(&js).ok().as_deref() != Some(EXT_JS) {
         fs::write(&js, EXT_JS)?;
     }
+    register_extension(extensions_dir, "devin.devin-ai-bridge", "0.1.0", folder_name);
+    Ok(())
+}
+
+/// The icons of the IDE view. An older copy leaves the list, so only one is offered.
+pub fn materialize_icons(extensions_dir: &Path) -> io::Result<()> {
+    let (folder, version) = fileicon::write_extension(extensions_dir)?;
+    register_extension(extensions_dir, &format!("revin.{}", fileicon::THEME), &version, &folder);
+    Ok(())
+}
+
+/// A profile that exists lists its extensions. Without one the IDE finds the folders by itself.
+fn register_extension(extensions_dir: &Path, id: &str, version: &str, folder_name: &str) {
     let profile_path = extensions_dir.join("extensions.json");
     if profile_path.is_file()
         && let Ok(text) = fs::read_to_string(&profile_path)
         && let Ok(mut list) = serde_json::from_str::<Vec<Value>>(&text)
     {
-        let has = list.iter().any(|e| {
-            e["identifier"]["id"]
-                .as_str()
-                .is_some_and(|id| id.eq_ignore_ascii_case("devin.devin-ai-bridge"))
-        });
-        if !has {
+        let same = |e: &Value| e["identifier"]["id"].as_str().is_some_and(|other| other.eq_ignore_ascii_case(id));
+        if !list.iter().any(|e| same(e) && e["version"] == version) {
+            list.retain(|e| !same(e));
             list.push(json!({
-                "identifier": { "id": "devin.devin-ai-bridge" },
-                "version": "0.1.0",
-                "location": file_uri_json(&ext_dir),
+                "identifier": { "id": id },
+                "version": version,
+                "location": file_uri_json(&extensions_dir.join(folder_name)),
                 "relativeLocation": folder_name
             }));
             if let Ok(pretty) = serde_json::to_string_pretty(&list) {
@@ -573,7 +584,6 @@ pub fn materialize_devin_extension(extensions_dir: &Path) -> io::Result<()> {
             }
         }
     }
-    Ok(())
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -905,6 +915,10 @@ impl IdeState {
         if let Err(e) = materialize_devin_extension(&ext_dir) {
             self.error = format!("Could not prepare Devin AI bridge extension: {e}");
             return;
+        }
+        // The IDE works without them.
+        if let Err(e) = materialize_icons(&ext_dir) {
+            eprintln!("Could not prepare the file icons: {e}");
         }
         if self.bridge.is_none() {
             match IdeBridge::start(Some(ctx.clone())) {
@@ -1810,7 +1824,7 @@ impl App {
                 let cbtn = hit(ui, cr, "ide_ctx_attach")
                     .on_hover_text("Attach active Devin IDE file/selection to prompt");
                 p.rect_filled(cr, 5, theme::tint(8));
-                art::icon_resp(ui, pos2(cr.left() + 11., cr.center().y), snapicon::Icon::FileText, 11., theme::primary(), &cbtn);
+                fileicon::paint_file(ui, pos2(cr.left() + 12., cr.center().y), 13., &self.ide.context.file);
                 text_fit(ui, pos2(cr.left() + 22., cr.top() + 3.), &badge, 11.5, theme::fg2(), cw - 26.);
                 if cbtn.clicked() {
                     let ic = self.ide.context.clone();
@@ -1988,6 +2002,7 @@ mod tests {
                 .unwrap();
         assert_eq!(saved["editor.fontSize"], json!(15));
         assert_eq!(saved["workbench.colorTheme"], json!("Custom"));
+        assert_eq!(saved["workbench.iconTheme"], json!(fileicon::THEME));
         assert_eq!(saved["window.titleBarStyle"], json!("native"));
         assert_eq!(saved["window.menuBarVisibility"], json!("hidden"));
     }
@@ -2007,6 +2022,14 @@ mod tests {
                 .join("devin.devin-ai-bridge-0.1.0/extension.js")
                 .is_file()
         );
+        materialize_icons(tmp.path()).unwrap();
+        materialize_icons(tmp.path()).unwrap();
+        let saved: Vec<Value> =
+            serde_json::from_str(&fs::read_to_string(tmp.path().join("extensions.json")).unwrap())
+                .unwrap();
+        assert_eq!(saved.len(), 2);
+        let folder = saved[1]["relativeLocation"].as_str().unwrap();
+        assert!(tmp.path().join(folder).join("package.json").is_file());
     }
 
     #[test]

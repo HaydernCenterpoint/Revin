@@ -326,14 +326,19 @@ impl Editor {
         }
         for i in 0..self.tree[dir].len() {
             let (path, folder) = &self.tree[dir][i];
-            let name = path.file_name().unwrap().to_string_lossy();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if *folder {
                 let path = path.clone();
-                CollapsingHeader::new(name).id_salt(&path).show(ui, |ui| {
+                let mut contents = |ui: &mut Ui| {
                     if let Err(e) = self.files(ui, &path, filter) {
                         ui.label(e.to_string());
                     }
-                });
+                };
+                if theme::desktop() {
+                    folder_row(ui, &path, contents);
+                } else {
+                    CollapsingHeader::new(name).id_salt(&path).show(ui, |ui| contents(ui));
+                }
             } else {
                 if !filter.is_empty() && !name.to_lowercase().contains(filter) {
                     continue;
@@ -344,26 +349,18 @@ impl Editor {
                     let (row, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::click());
                     selection_fill(ui, row, &response, active);
-                    let (icon, ink) = file_icon(path);
-                    art::icon_resp(
-                        ui,
-                        row.left_center() + vec2(12., 0.),
-                        icon,
-                        14.,
-                        ink,
-                        &response,
-                    );
+                    fileicon::paint_file(ui, row.left_center() + vec2(24., 0.), 16., &name);
                     centered_label(
                         ui,
-                        row.left_center() + vec2(25., 0.),
+                        row.left_center() + vec2(37., 0.),
                         &name,
                         FontId::proportional(13.),
                         theme::fg(),
-                        (row.width() - 30.).max(0.),
+                        (row.width() - 42.).max(0.),
                     );
                     response.on_hover_text(path.display().to_string())
                 } else {
-                    ui.selectable_label(active, name.as_ref())
+                    ui.selectable_label(active, name.as_str())
                 };
                 if response.clicked() {
                     self.open(path.clone())?;
@@ -374,14 +371,26 @@ impl Editor {
     }
 }
 
-fn file_icon(path: &Path) -> (snapicon::Icon, Color32) {
-    use snapicon::Icon;
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some("md" | "txt") => (Icon::FileText, theme::primary()),
-        Some("csv" | "tsv" | "toml" | "json") => (Icon::FileText, theme::green()),
-        Some("lock") => (Icon::ShieldCheck, theme::amber()),
-        Some("rs" | "js") => (Icon::Code, theme::amber()),
-        _ => (Icon::Code, theme::primary()),
+/// A folder of the tree that opens in place.
+fn folder_row(ui: &mut Ui, path: &Path, contents: impl FnOnce(&mut Ui)) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let id = Id::unique(("explorer_folder", path));
+    let mut open = ui.data(|data| data.get_temp(id).unwrap_or(false));
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::click());
+    selection_fill(ui, row, &response, false);
+    if response.clicked() {
+        open = !open;
+    }
+    // Written on every frame, so that it is not forgotten while the tree is in view.
+    ui.data_mut(|data| data.insert_temp(id, open));
+    let side = chat::chevron_dir(ui, &response, open);
+    art::chevron(ui.painter(), row.left_center() + vec2(7., 0.), side, theme::sub());
+    fileicon::paint_folder(ui, row.left_center() + vec2(24., 0.), 16., &name, open);
+    let at = row.left_center() + vec2(37., 0.);
+    centered_label(ui, at, &name, FontId::proportional(13.), theme::fg(), (row.width() - 42.).max(0.));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name.as_ref()));
+    if open {
+        ui.indent(id, contents);
     }
 }
 
@@ -658,13 +667,14 @@ impl App {
                     .display()
                     .to_string();
                 let (r, resp) = hover_row(ui, 38.);
+                fileicon::paint_file(ui, r.min + vec2(15., 11.), 14., &rel);
                 text_fit(
                     ui,
-                    r.min + vec2(8., 3.),
+                    r.min + vec2(27., 3.),
                     &format!("{rel}:{}", found.line),
                     12.5,
                     theme::fg(),
-                    r.width() - 14.,
+                    r.width() - 33.,
                 );
                 text_fit_font(
                     ui,
@@ -745,13 +755,14 @@ impl App {
                     FontId::monospace(11.5),
                     color,
                 );
+                fileicon::paint_file(ui, r.left_center() + vec2(36., 0.), 15., &f.path);
                 text_fit(
                     ui,
-                    r.min + vec2(30., 6.),
+                    r.min + vec2(50., 6.),
                     &f.path,
                     12.5,
                     theme::fg(),
-                    r.width() - 36.,
+                    r.width() - 56.,
                 );
                 if resp.on_hover_text(&f.path).clicked() {
                     pick_diff = Some(f.path.clone());
@@ -1078,15 +1089,7 @@ impl App {
                             p.rect_filled(r, 0, theme::tint(10));
                         }
                         p.vline(r.right(), r.y_range(), rule);
-                        let (icon, icon_color) = file_icon(&tab.path);
-                        snapicon::paint(
-                            p,
-                            r.left_center() + vec2(19., 0.),
-                            icon,
-                            16.,
-                            icon_color,
-                            0.,
-                        );
+                        fileicon::paint_file(ui, r.left_center() + vec2(19., 0.), 16., &name);
                         focus_outline(p, r, 0, &resp);
                     } else {
                         selection_fill(ui, r, &resp, active);
@@ -1432,15 +1435,7 @@ impl App {
         let path_text = path.display().to_string();
         let dirty = tab.dirty();
         let inset = if desktop_editor {
-            let (icon, color) = file_icon(path);
-            snapicon::paint(
-                &p,
-                status.left_center() + vec2(28., 0.),
-                icon,
-                14.,
-                color,
-                0.,
-            );
+            fileicon::paint_file(ui, status.left_center() + vec2(28., 0.), 15., &path_text);
             40.
         } else {
             14.
@@ -1671,4 +1666,91 @@ fn another_edit_is_not_overwritten() -> io::Result<()> {
     assert!(tab.save().is_err());
     assert_eq!(fs::read_to_string(&file)?, "external");
     Ok(())
+}
+
+#[cfg(test)]
+mod icon_preview {
+    use super::*;
+    use crate::chat::turns::{hex, svg};
+
+    /// Draws the file tree and code blocks into SVG files.
+    #[test]
+    #[ignore = "writes preview images"]
+    fn icon_preview() {
+        let out = PathBuf::from(std::env::var_os("CHAT_OUT").unwrap());
+        let home = tempfile::tempdir().unwrap();
+        for name in ["src/main.rs", ".github/a.yml", "assets/x", "docs/x", "node_modules/x", "tests/x", "other/x"] {
+            let path = home.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        for name in "Cargo.toml app.py index.tsx style.css package.json Dockerfile README.md .gitignore LICENSE go.mod             logo.svg a.cs main.cpp Program.java x.lua data.sql run.ps1 index.html a.test.ts notes.txt scene.blend"
+            .split_whitespace()
+        {
+            fs::write(home.path().join(name), "").unwrap();
+        }
+        let text = "```rust
+fn main() {}
+```
+```python
+print(1)
+```
+```tsx
+<App/>
+```
+```bash
+ls
+```
+```
+plain
+```";
+        let mut page = String::new();
+        for (at, id) in [theme::ThemeId::DesktopDark, theme::ThemeId::DesktopLight].into_iter().enumerate() {
+            theme::set(id);
+            let ctx = Context::default();
+            ctx.set_fonts(crate::font_definitions());
+            let mut editor = Editor::default();
+            let area = rect(Pos2::ZERO, 700., 720.);
+            let mut textures = HashMap::new();
+            let mut shapes = Vec::new();
+            ctx.data_mut(|data| data.insert_temp(Id::unique(("explorer_folder", home.path().join("src").as_path())), true));
+            for k in 0..4 {
+                let input = RawInput { time: Some(k as f64), screen_rect: Some(area), ..Default::default() };
+                let mut scene = ctx.run_ui(input, |ui| {
+                    let mut tree = child(ui, rect(pos2(10., 10.), 250., 700.), "tree");
+                    tree.spacing_mut().item_spacing.y = 0.;
+                    editor.files(&mut tree, home.path(), "").unwrap();
+                    let mut chat = child(ui, rect(pos2(290., 10.), 390., 700.), "chat");
+                    crate::chat_markdown::show(&mut chat, text, theme::fg());
+                });
+                for (id, delta) in scene.textures_delta.set.iter().flat_map(|(id, all)| all.iter().map(move |delta| (id, delta))) {
+                    let epaint::ImageData::Color(image) = &delta.image;
+                    let bytes: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
+                    let [w, h] = image.resolution().map(|side| side as u32);
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    let picture = image::RgbaImage::from_raw(w, h, bytes).unwrap();
+                    picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+                    textures.insert(*id, crate::voice::b64_encode(png.get_ref()));
+                }
+                scene.textures_delta.clear();
+                shapes = std::mem::take(&mut scene.shapes);
+            }
+            page += &format!("<g transform='translate({} 0)'><rect width='700' height='720' fill='{}'/>", at * 710, hex(theme::bg()));
+            for clipped in &shapes {
+                let texture = clipped.shape.texture_id();
+                if let Some(png) = textures.get(&texture).filter(|_| texture != TextureId::default()) {
+                    let r = clipped.shape.visual_bounding_rect();
+                    page += &format!(
+                        "<image x='{}' y='{}' width='{}' height='{}' href='data:image/png;base64,{png}'/>",
+                        r.left(), r.top(), r.width(), r.height()
+                    );
+                } else {
+                    svg(&clipped.shape, &mut page);
+                }
+            }
+            page += "</g>";
+        }
+        let page = format!("<svg xmlns='http://www.w3.org/2000/svg' width='1410' height='720'>{page}</svg>");
+        fs::write(out.join("icons.svg"), page).unwrap();
+    }
 }

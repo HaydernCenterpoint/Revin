@@ -201,6 +201,18 @@ fn tool_header(ui: &mut Ui, tool: &agent::ToolCallState) -> Response {
         };
         x = right + 6.;
     }
+    let logo = pos2(x + 7., y);
+    let has_logo = match (&tool.file, tool.kind.as_str()) {
+        (Some(file), _) => {
+            fileicon::paint_file(ui, logo, 14., &file.path);
+            true
+        }
+        (None, "execute") if verb != "Read" => fileicon::paint_program(ui, logo, 14., &subject),
+        _ => false,
+    };
+    if has_logo {
+        x += 19.;
+    }
     let font = if verb.is_empty() { FontId::proportional(13.) } else { code(12.) };
     centered_label(ui, pos2(x, y), &subject, font, theme::fg2(), (end - x).max(10.));
     resp.on_hover_text(tool.file.as_ref().map_or(&tool.title, |file| &file.path))

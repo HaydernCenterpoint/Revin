@@ -31,6 +31,7 @@ mod desktop;
 mod directory;
 mod duplicate;
 mod editor;
+mod fileicon;
 mod git;
 mod github;
 mod harness;

@@ -5864,6 +5864,7 @@ dependencies = [
  "chrono",
  "cpal",
  "epaint",
+ "flate2",
  "fontdb 0.24.0",
  "freefall-client-core",
  "freefall-windows",

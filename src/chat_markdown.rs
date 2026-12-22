@@ -160,6 +160,9 @@ fn code_block(ui: &mut Ui, code: &markdown::mdast::Code) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                if let Some(lang) = &code.lang {
+                    fileicon::show_language(ui, lang, 14.);
+                }
                 ui.label(
                     RichText::new(code.lang.as_deref().unwrap_or("code"))
                         .size(11.5)

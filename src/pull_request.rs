@@ -292,7 +292,8 @@ fn file_row(ui: &mut Ui, file: &ChangedFile, open: bool) -> bool {
         "added" | "removed" | "renamed" => format!("{} ({})", file.path, file.status),
         _ => file.path.clone(),
     };
-    centered_label(ui, pos2(r.left() + 28., y), &label, code(), theme::fg(), end - r.left() - 40.);
+    fileicon::paint_file(ui, pos2(r.left() + 34., y), 15., &file.path);
+    centered_label(ui, pos2(r.left() + 48., y), &label, code(), theme::fg(), end - r.left() - 60.);
     resp.on_hover_text(&file.path).clicked()
 }
 
