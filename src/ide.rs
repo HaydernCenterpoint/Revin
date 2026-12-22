@@ -251,6 +251,15 @@ fn write_http(stream: &mut TcpStream, status: &str, body: &str) {
     );
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
+    // Closing with unread data resets the connection, and the answer can be lost with it.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let mut rest = [0; 4096];
+    for _ in 0..64 {
+        if !matches!(stream.read(&mut rest), Ok(1..)) {
+            break;
+        }
+    }
 }
 
 fn handle_http(
