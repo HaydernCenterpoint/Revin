@@ -676,12 +676,6 @@ impl Memory {
     pub fn top_modal_layer(&self) -> Option<LayerId> {
         self.modal
     }
-    pub fn layer_ids(&self) -> impl Iterator<Item = LayerId> + '_ {
-        self.areas.iter().map(|(layer, _)| *layer)
-    }
-    pub fn area_rect(&self, id: Id) -> Option<Rect> {
-        self.areas.iter().find(|(l, _)| l.id == id).map(|(_, r)| *r)
-    }
 }
 #[derive(Default)]
 pub struct Scene {

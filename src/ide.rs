@@ -965,25 +965,24 @@ impl IdeState {
     pub fn sync_visibility(&mut self, ctx: &Context, active: bool) {
         let show = active
             && self.engine == IdeEngine::RsCode
-            && self.viewport.is_some_and(|vp| !overlay_intersects(ctx, vp));
+            && self.viewport.is_some()
+            && !ctx.memory(|m| m.top_modal_layer().is_some());
+        // The IDE is a window of its own on top of this one, so menus need openings in it.
+        #[cfg(windows)]
+        if let Some(viewport) = self.viewport {
+            let menus: Vec<Rect> = ctx.memory(|m| {
+                m.areas
+                    .iter()
+                    .filter(|(layer, r)| {
+                        layer.order != Order::Background && r.intersects(viewport)
+                    })
+                    .map(|(_, r)| r.translate(-viewport.min.to_vec2()))
+                    .collect()
+            });
+            self.host.cut_out(&menus, ctx.pixels_per_point());
+        }
         self.host.set_visible(show);
     }
-}
-
-fn overlay_intersects(ctx: &Context, viewport: Rect) -> bool {
-    if ctx.memory(|m| m.top_modal_layer().is_some()) {
-        return true;
-    }
-    if !Popup::is_any_open(ctx) {
-        return false;
-    }
-    ctx.memory(|m| {
-        m.layer_ids().any(|layer| {
-            layer.order == Order::Foreground
-                && m.area_rect(layer.id)
-                    .is_some_and(|r| r.intersects(viewport))
-        })
-    })
 }
 
 fn paint_layout_icon(p: &Painter, c: Pos2, kind: u8, active: bool, col: Color32) {
@@ -1506,7 +1505,7 @@ impl App {
         let msg = if !self.ide.error.is_empty() {
             self.ide.error.as_str()
         } else if cfg!(windows) && self.ide.host.is_running() {
-            "Close menu to return to Devin IDE"
+            ""
         } else if cfg!(windows) {
             "Starting Devin IDE..."
         } else {

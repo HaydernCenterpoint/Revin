@@ -129,9 +129,18 @@ unsafe extern "system" {
         u_flags: UINT,
     ) -> BOOL;
     fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> BOOL;
+    fn SetWindowRgn(hwnd: HWND, region: HANDLE, redraw: BOOL) -> i32;
     fn GetForegroundWindow() -> HWND;
     fn SetFocus(hwnd: HWND) -> HWND;
     fn PostMessageW(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> BOOL;
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> HANDLE;
+    fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> HANDLE;
+    fn CombineRgn(dest: HANDLE, a: HANDLE, b: HANDLE, mode: i32) -> i32;
+    fn DeleteObject(object: HANDLE) -> BOOL;
 }
 
 #[link(name = "kernel32")]
@@ -213,6 +222,8 @@ pub struct Host {
     visible: bool,
     last_bounds: Option<(i32, i32, i32, i32, i32)>,
     launched_at: Option<Instant>,
+    /// Window size and openings last applied, in pixels.
+    holes: (i32, i32, Vec<[i32; 4]>),
 }
 
 impl Default for Host {
@@ -226,6 +237,7 @@ impl Default for Host {
             visible: false,
             last_bounds: None,
             launched_at: None,
+            holes: Default::default(),
         }
     }
 }
@@ -406,6 +418,44 @@ impl Host {
             }
             self.last_bounds = Some((x, y, w, h, crop));
         }
+    }
+
+    /// Leave openings where menus of the app overlap the IDE.
+    pub fn cut_out(&mut self, menus: &[ui::Rect], scale: f32) {
+        let (Some(clip), Some((_, _, w, h, _))) = (self.clip_hwnd, self.last_bounds) else {
+            self.holes = Default::default();
+            return;
+        };
+        let holes: Vec<[i32; 4]> = menus
+            .iter()
+            .map(|r| {
+                [r.left(), r.top(), r.right(), r.bottom()].map(|v| (v * scale).round() as i32)
+            })
+            .collect();
+        if holes.is_empty() && self.holes.2.is_empty() {
+            return;
+        }
+        let wanted = (w, h, holes);
+        if wanted == self.holes {
+            return;
+        }
+        const RGN_DIFF: i32 = 4;
+        let round = (20. * scale) as i32;
+        // SAFETY: the window takes ownership of `region`; the other regions are deleted here.
+        unsafe {
+            if wanted.2.is_empty() {
+                SetWindowRgn(clip, 0, 1);
+            } else {
+                let region = CreateRectRgn(0, 0, w, h);
+                for &[x1, y1, x2, y2] in &wanted.2 {
+                    let hole = CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, round, round);
+                    CombineRgn(region, region, hole, RGN_DIFF);
+                    DeleteObject(hole);
+                }
+                SetWindowRgn(clip, region, 1);
+            }
+        }
+        self.holes = wanted;
     }
 
     pub fn set_visible(&mut self, visible: bool) {

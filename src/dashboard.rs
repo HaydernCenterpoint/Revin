@@ -247,7 +247,10 @@ impl App {
                 );
                 let col_left = content.center().x - grid.width / 2.;
                 let composer = rect(
-                    pos2(col_left, content.top() + top_margin + 52.),
+                    pos2(
+                        col_left,
+                        content.top() + top_margin + activity_block + bots_extra + 52.,
+                    ),
                     grid.width,
                     comp_h,
                 );
@@ -259,7 +262,8 @@ impl App {
                     let r = rect(pos2(col_left, agents_top), grid.width, agents_h);
                     self.agents_card(ui, r, agents);
                 }
-                let activity_top = agents_top + agents_block;
+                // Activity and bots come first, then the prompt.
+                let activity_top = content.top() + top_margin;
                 if activity_h > 0. {
                     let activity = rect(pos2(col_left, activity_top), grid.width, activity_h);
                     self.activity_card(ui, activity);
@@ -271,7 +275,7 @@ impl App {
                         self.home_bots(ui, r, &home_bots);
                     });
                 }
-                let grid_top = bots_top + bots_extra;
+                let grid_top = agents_top + agents_block;
                 let offset = vec2(col_left, grid_top);
                 if grid.recent.is_positive() {
                     let r = grid.recent.translate(offset);
