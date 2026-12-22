@@ -72,8 +72,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call scripts\package-windows.cmd targetelease setup || exit /b 1
-          copy /y setup\RevinSetup.exe dist\n
+          call scripts/package-windows.cmd target/release setup || exit /b 1
+          copy /y "setup\RevinSetup.exe" "dist"
+
       - name: Package macOS app
         if: runner.os == 'macOS'
         run: |

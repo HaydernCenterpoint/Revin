@@ -1250,10 +1250,9 @@ impl Chat {
                 if self.waiting {
                     let now = ui.input(|i| i.time);
                     let started = ui.data(|d| d.get_temp::<Option<f64>>(clock)).flatten();
-                    let started = started.unwrap_or_else(|| {
-                        ui.data_mut(|d| d.insert_temp(clock, Some(now)));
-                        now
-                    });
+                    let started = started.unwrap_or(now);
+                    // Written every frame, or it expires while a long turn is running.
+                    ui.data_mut(|d| d.insert_temp(clock, Some(started)));
                     let mut busy = false;
                     let label = if !self.connected {
                         format!("Connecting to {speaker_name}")
