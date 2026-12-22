@@ -165,6 +165,14 @@ impl App {
             ["Review", "Web browser"],
             &mut p.pr_in_review,
         );
+        if cfg!(windows) {
+            changed |= switch(
+                ui,
+                "Computer Use for other agents",
+                "New sessions with aicore and installed agents can see and operate your apps. You approve each app. Devin has its own",
+                &mut p.computer_use,
+            );
+        }
         if cfg!(not(target_os = "linux")) {
             changed |= switch(
                 ui,

@@ -191,3 +191,5 @@ Developed by [HaydernCenterpoint](https://github.com/HaydernCenterpoint) and
 [cmdr-chara](https://github.com/cmdr-chara).
 
 Revin is an unofficial desktop client for Devin. The project is not affiliated with Cognition.
+
+Computer Use on Windows is built on [Freefall](https://github.com/walidboulanouar/freefall) (MIT, Copyright (c) 2026 Freefall contributors).

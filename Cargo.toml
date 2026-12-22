@@ -29,6 +29,8 @@ vt100 = "0.16"
 wry = { version = "0.57", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+freefall-client-core = { git = "https://github.com/walidboulanouar/freefall", rev = "67d3757" }
+freefall-windows = { git = "https://github.com/walidboulanouar/freefall", rev = "67d3757" }
 windows-sys = { version = "0.61", features = ["Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

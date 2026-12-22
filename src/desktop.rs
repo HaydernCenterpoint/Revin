@@ -92,6 +92,8 @@ pub struct Preferences {
     pub system_alerts: bool,
     pub alert_sound: bool,
     pub enter_sends: bool,
+    /// Agents other than Devin can see and operate apps, each with approval.
+    pub computer_use: bool,
     pub pr_in_review: bool,
     pub links_in_app: bool,
     pub chat_text: f32,
@@ -134,6 +136,7 @@ impl Default for Preferences {
             system_alerts: false,
             alert_sound: true,
             enter_sends: true,
+            computer_use: false,
             pr_in_review: true,
             links_in_app: false,
             chat_text: 13.,
@@ -171,7 +174,17 @@ impl Preferences {
                     "args": s.args.lines().collect::<Vec<_>>(), "env": []
                 })
             })
+            .chain(self.computer_server())
             .collect()
+    }
+
+    /// Devin Local has its own Computer Use, so only other agents get this one.
+    pub fn computer_server(&self) -> Option<serde_json::Value> {
+        #[cfg(windows)]
+        if self.computer_use {
+            return computer::server();
+        }
+        None
     }
 }
 

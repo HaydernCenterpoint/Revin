@@ -23,6 +23,8 @@ mod cloud;
 mod cogs;
 mod cogs_data;
 mod composer;
+#[cfg(windows)]
+mod computer;
 mod dashboard;
 mod desktop;
 mod directory;
@@ -2116,6 +2118,11 @@ impl App {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if computer::requested() {
+        computer::run();
+        return;
+    }
     if cfg!(windows) && env::args().any(|a| a == "--uninstall") {
         setup::uninstall();
         return;

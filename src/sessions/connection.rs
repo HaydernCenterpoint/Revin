@@ -81,6 +81,7 @@ impl App {
                     .map_err(|e| e.to_string())?
             }
             Backend::Acp { name, cmd, args, env } => {
+                chat.servers = self.prefs.desktop.computer_server().into_iter().collect();
                 chat.desired_mode = self.prefs.mode.clone();
                 chat.desired_model = self.prefs.model.clone();
                 Transport::acp(ctx, &self.folder, cmd, args, env)

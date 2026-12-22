@@ -1989,6 +1989,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "freefall-client-core"
+version = "0.3.0"
+source = "git+https://github.com/walidboulanouar/freefall?rev=67d3757#67d375713405aab12cea4bc5eadab121d822af71"
+dependencies = [
+ "freefall-protocol",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
+name = "freefall-protocol"
+version = "0.3.0"
+source = "git+https://github.com/walidboulanouar/freefall?rev=67d3757#67d375713405aab12cea4bc5eadab121d822af71"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "freefall-windows"
+version = "0.3.0"
+source = "git+https://github.com/walidboulanouar/freefall?rev=67d3757#67d375713405aab12cea4bc5eadab121d822af71"
+dependencies = [
+ "freefall-client-core",
+ "windows",
+]
+
+[[package]]
 name = "freetype-sys"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5801,6 +5831,8 @@ dependencies = [
  "cpal",
  "epaint",
  "fontdb 0.24.0",
+ "freefall-client-core",
+ "freefall-windows",
  "gpui-fast-platform",
  "gpui-kit",
  "image",
