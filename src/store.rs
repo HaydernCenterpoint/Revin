@@ -62,6 +62,11 @@ pub struct Prefs {
     pub aicore: crate::byom::AicorePrefs,
     #[serde(default)]
     pub cloud: CloudPrefs,
+    /// Third-party agents enabled in Settings, by registry id.
+    #[serde(default)]
+    pub agents: std::collections::BTreeMap<String, crate::agent::market::Installed>,
+    #[serde(default)]
+    pub starred_agents: Vec<String>,
     /// Pictures picked here, by local bot id or cloud avatar URL: kind (0 cog, 1 icon, 2 image),
     /// shape and color.
     #[serde(default)]

@@ -266,3 +266,99 @@ pub fn icon_font() -> Option<Vec<u8>> {
         None
     }
 }
+
+/// Run a program in a new terminal window, for sign-ins that ask questions.
+pub fn run_in_terminal(
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    folder: &std::path::Path,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args).creation_flags(CREATE_NEW_CONSOLE);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let quoted = std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .map(|part| format!("'{}'", part.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let script = quoted.replace('\\', "\\\\").replace('"', "\\\"");
+        let mut cmd = std::process::Command::new("osascript");
+        cmd.arg("-e").arg(format!(
+            "tell application \"Terminal\" to do script \"{script}\""
+        ));
+        cmd
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut cmd = std::process::Command::new("x-terminal-emulator");
+        cmd.arg("-e").arg("sh").arg("-c").arg(quoted);
+        cmd
+    };
+    cmd.envs(env.iter().map(|(k, v)| (k, v)))
+        .current_dir(folder)
+        .spawn()
+        .map(|_| ())
+}
+
+/// Show a system notification. It never blocks, and a failure only means no notification.
+pub fn notify(title: &str, body: &str, sound: bool) {
+    #[cfg(windows)]
+    let mut cmd = {
+        // The text travels in the environment, so it cannot become part of the script.
+        const SCRIPT: &str = r#"
+[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]>$null
+[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom,ContentType=WindowsRuntime]>$null
+$x=New-Object Windows.Data.Xml.Dom.XmlDocument
+$x.LoadXml('<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual><audio silent="'+$env:DEVIN_SILENT+'"/></toast>')
+$t=$x.GetElementsByTagName('text')
+$t.Item(0).AppendChild($x.CreateTextNode($env:DEVIN_TITLE))>$null
+$t.Item(1).AppendChild($x.CreateTextNode($env:DEVIN_BODY))>$null
+$id='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show([Windows.UI.Notifications.ToastNotification]::new($x))
+"#;
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("DEVIN_TITLE", title)
+            .env("DEVIN_BODY", body)
+            .env("DEVIN_SILENT", if sound { "false" } else { "true" });
+        cmd
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let sound = if sound { " sound name \"Glass\"" } else { "" };
+        let mut cmd = std::process::Command::new("osascript");
+        cmd.arg("-e")
+            .arg("on run argv")
+            .arg("-e")
+            .arg(format!(
+                "display notification (item 2 of argv) with title (item 1 of argv){sound}"
+            ))
+            .args(["-e", "end run", title, body]);
+        cmd
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut cmd = std::process::Command::new("notify-send");
+        if !sound {
+            cmd.args(["-h", "boolean:suppress-sound:true"]);
+        }
+        cmd.args(["-a", "Devin Rust", "--", title, body]);
+        cmd
+    };
+    background(&mut cmd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    std::thread::spawn(move || {
+        let _ = cmd.status();
+    });
+}

@@ -553,6 +553,8 @@ pub struct Memory {
     pub scroll_to: Option<(Rect, Option<Align>)>,
     /// Widgets under the pointer when it went down. They keep the drag even if they move away.
     pub captured: HashSet<Id>,
+    /// A link clicked in the chat, when links open inside the app.
+    pub link: Option<String>,
 }
 impl Memory {
     pub fn has_focus(&self, id: Id) -> bool {

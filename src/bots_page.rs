@@ -1676,8 +1676,9 @@ impl App {
                         ui.painter().rect_stroke(row, 9, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
                         ui.painter().rect_filled(row, 9, motion::hover_fill(ui.ctx(), &resp, 8));
                         paint_bot_avatar(ui, &self.bots_page.avatars, &self.prefs.bot_avatars, &bot.id, "", pos2(row.left() + 21., row.center().y), 13., &bot.name, theme::primary(), Mood::Idle);
-                        text_fit_font(ui, pos2(row.left() + 40., row.top() + 5.), &bot.name, semi(12.5), theme::fg(), row.width() - 90.);
-                        let lr = Rect::from_center_size(pos2(row.right() - 24., row.top() + 13.), vec2(30., 14.));
+                        let plain = bot.instructions.trim().is_empty();
+                        text_fit_font(ui, pos2(row.left() + 40., row.top() + if plain { 13. } else { 5. }), &bot.name, semi(12.5), theme::fg(), row.width() - 90.);
+                        let lr = Rect::from_center_size(pos2(row.right() - 24., row.top() + if plain { 21. } else { 13. }), vec2(30., 14.));
                         ui.painter().rect_filled(lr, 7, theme::primary().gamma_multiply(0.16));
                         ui.painter().text(lr.center(), Align2::CENTER_CENTER, "Local", FontId::proportional(9.5), theme::primary());
                         text_fit(ui, pos2(row.left() + 40., row.top() + 23.), &bot.instructions, 11., theme::sub(), row.width() - 52.);
@@ -2060,6 +2061,14 @@ impl App {
             pos2(area.left(), header_bottom),
             pos2(area.right(), transcript_bottom - if self.chat.permissions.is_empty() { 0. } else { 68. }),
         );
+        // A bot without a session starts one with the first message.
+        let opening = self.transport.is_some() && !self.chat.connected;
+        let about = self
+            .active_cloud_bot()
+            .map(|bot| bot.description)
+            .or_else(|| self.active_local_bot().map(|bot| bot.instructions))
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| "Send a message to start".into());
         let col_w = composer_w;
         let mut transcript_ui = child(ui, transcript_r, "bot_transcript_col");
         let show_activity = self.bots_page.show_activity;
@@ -2152,6 +2161,7 @@ impl App {
                 .rposition(|&s| s == Some(1))
                 .or_else(|| speakers.iter().position(|s| s.is_some()))
         };
+        let mut starter = None;
         let scroll = ScrollArea::vertical()
             .id_salt(("bot_messages", self.chat.tab_id, active_id))
             .stick_to_bottom(self.bots_page.scroll_to_bottom);
@@ -2163,8 +2173,73 @@ impl App {
                 ui.add_space(8.);
 
                 if display_items.is_empty() {
-                    let logo_c = pos2(transcript_r.center().x, transcript_r.center().y - 12.);
-                    art::devin_logo_sized(ui.painter(), logo_c, 44., theme::tint(30));
+                    let center = pos2(transcript_r.center().x, transcript_r.center().y - 54.);
+                    paint_bot_avatar(
+                        ui,
+                        avatars,
+                        custom_avatars,
+                        &active_id_owned,
+                        &avatar_url,
+                        center,
+                        54.,
+                        &bot_name,
+                        accent,
+                        if opening { Mood::Working } else { Mood::Idle },
+                    );
+                    let line = |y: f32, text: &str, font: FontId, ink: Color32| {
+                        paint_label(
+                            ui,
+                            pos2(center.x, center.y + y),
+                            text,
+                            font,
+                            ink,
+                            col_w,
+                            Align2::CENTER_CENTER,
+                        );
+                    };
+                    line(86., &bot_name, semi(18.), theme::fg());
+                    let about = if opening { "Opening the conversation" } else { about.as_str() };
+                    line(110., about, FontId::proportional(13.), theme::sub());
+                    if !opening {
+                        const IDEAS: [&str; 3] = [
+                            "What can you do for me?",
+                            "Summarize what you are working on",
+                            "Suggest a first task",
+                        ];
+                        let font = FontId::proportional(13.);
+                        let widths = IDEAS.map(|idea| text_width(ui, idea, font.clone()) + 28.);
+                        let total = widths.iter().sum::<f32>() + 16.;
+                        let stacked = total > col_w;
+                        let mut at = pos2(center.x - total * 0.5, center.y + 138.);
+                        for (idea, width) in IDEAS.into_iter().zip(widths) {
+                            if stacked {
+                                at.x = center.x - width * 0.5;
+                            }
+                            let r = rect(at, width, 32.);
+                            let resp = hit(ui, r, idea);
+                            ui.painter().rect_stroke(
+                                r,
+                                8,
+                                Stroke::new(1., theme::border()),
+                                StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                r.center(),
+                                Align2::CENTER_CENTER,
+                                idea,
+                                font.clone(),
+                                theme::fg2(),
+                            );
+                            if resp.clicked() {
+                                starter = Some(idea);
+                            }
+                            if stacked {
+                                at.y += 38.;
+                            } else {
+                                at.x += width + 8.;
+                            }
+                        }
+                    }
                 }
 
                 let mut last_speaker: Option<u8> = None;
@@ -2513,6 +2588,11 @@ impl App {
             },
         );
 
+        if let Some(text) = starter {
+            self.draft = text.into();
+            self.focus_prompt = true;
+        }
+
         // Floating top-center bot avatar badge with subtle fade scrim over scrolled messages.
         paint_top_fade(
             ui.painter(),
@@ -2714,10 +2794,10 @@ impl App {
         let mut archive: Option<bool> = None;
         motion::menu(&more, 180., |ui| {
             ui.checkbox(&mut self.bots_page.show_activity, "Show activity & thoughts");
-            ui.separator();
-            if ui.button("Refresh detail").clicked() { refresh_detail = true; }
-            if ui.button("Mark as read").clicked() { mark_read = true; }
             if let Some(bot) = self.active_cloud_bot() {
+                ui.separator();
+                if ui.button("Refresh detail").clicked() { refresh_detail = true; }
+                if ui.button("Mark as read").clicked() { mark_read = true; }
                 let label = if bot.archived { "Unarchive bot" } else { "Archive bot" };
                 if ui.button(label).clicked() { archive = Some(!bot.archived); }
             }

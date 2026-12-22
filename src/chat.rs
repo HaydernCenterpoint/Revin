@@ -323,6 +323,7 @@ impl App {
         self.poll_attachments();
         self.editor.poll_diff();
         self.learn_cloud_choices();
+        self.poll_agents();
         if let Some(e) = self.prefs_writer.error() {
             self.notice = format!("Could not save preferences: {e}");
         }
@@ -998,10 +999,10 @@ impl Chat {
                                 theme::surface_alt()
                             };
                             let text = RichText::new(body.as_str())
-                                .size(13.5)
-                                .line_height(Some(20.))
+                                .size(chat_markdown::text_size() + 0.5)
+                                .line_height(Some((chat_markdown::text_size() * 1.54).round()))
                                 .color(theme::fg());
-                            let font = FontId::proportional(13.5);
+                            let font = FontId::proportional(chat_markdown::text_size() + 0.5);
                             let wrap = bubble_w - 28.;
                             let galley = ui.painter().layout(body.clone(), font, theme::fg(), wrap);
                             let width = (galley.size().x.ceil() + 2.).min(wrap);
@@ -1412,6 +1413,10 @@ impl App {
         c: Rect,
         mode_slot: Option<Rect>,
     ) -> Rect {
+        if self.chat.is_third_party() && self.chat.config.mode.choices.is_empty() {
+            let at = pos2(c.left() + 66., model_picker::toolbar_y(c) - 13.);
+            return Rect::from_min_size(at, vec2(0., 26.));
+        }
         let modes = if self.chat.is_aicore() && self.chat.config.mode.choices.is_empty() {
             byom::AicorePrefs::mode_choices()
         } else if self.chat.config.mode.choices.is_empty() {
@@ -1659,6 +1664,9 @@ impl App {
         } else {
             Rect::from_min_size(pos2(c.left() + 72., y), Vec2::ZERO)
         };
+        // Devin's own models mean nothing to another agent.
+        let no_models =
+            self.chat.is_third_party() && self.chat.config.model.choices.is_empty();
         let model_options = if self.chat.config.model.choices.is_empty() && !self.chat.is_aicore() {
             &self.hub.config.model
         } else {
@@ -1706,9 +1714,13 @@ impl App {
                 None,
             )
         } else {
-            let model_width = label_w(ui, &model_name, 200.) + 32.;
+            let model_width = if no_models { 0. } else { label_w(ui, &model_name, 200.) + 32. };
             let model_r = model_picker::model_rect(c, mode_r, voice_left, model_width);
-            let model = model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name);
+            let model = if no_models {
+                ui.interact(model_r, ui.scope_id().with("no_model"), Sense::hover())
+            } else {
+                model_picker::button(ui, model_r, "chat_model", &cur_model, &model_name)
+            };
 
             let usage_slot = if self.chat.usage.size > 0 { 26. } else { 0. };
             let folder_limit = if model_picker::extra_height(c.width()) > 0. {
@@ -2098,6 +2110,57 @@ impl App {
         shown_h
     }
 
+    /// Ways to sign in to a third-party agent that asked for it. Returns the height used.
+    fn sign_in_card(&mut self, ui: &mut Ui, left: f32, width: f32, bottom: f32) -> f32 {
+        let Backend::Acp { name, cmd, args, env } = self.chat.backend.clone() else {
+            return 0.;
+        };
+        let methods = self.chat.auth_methods.clone();
+        let height = 74. + methods.len() as f32 * 40.;
+        let r = rect(pos2(left, bottom - height), width, height);
+        composer_frame(ui, r, 14);
+        let mut card = child(ui, r.shrink2(vec2(16., 12.)), "sign_in_card");
+        card.spacing_mut().item_spacing.y = 6.;
+        card.label(
+            RichText::new(format!("Sign in to {name}"))
+                .font(semi(14.))
+                .color(theme::fg()),
+        );
+        let mut request = None;
+        for method in &methods {
+            card.horizontal(|ui| {
+                if ui.add(Button::new(&method.name).min_size(vec2(0., 30.))).clicked() {
+                    request = Some(method.clone());
+                }
+                let note = if method.variables.is_empty() {
+                    method.description.clone()
+                } else {
+                    format!("Uses {}", method.variables.join(", "))
+                };
+                ui.label(RichText::new(short(&note, 80)).size(12.).color(theme::sub()));
+            });
+        }
+        let retry = card.button("I have signed in").clicked();
+        let message = match request {
+            Some(method) if method.terminal.is_some() => {
+                let (extra, vars) = method.terminal.unwrap_or_default();
+                let args: Vec<String> = args.iter().chain(&extra).cloned().collect();
+                let env: Vec<(String, String)> = env.into_iter().chain(vars).collect();
+                if let Err(e) = platform::run_in_terminal(&cmd, &args, &env, &self.folder) {
+                    self.notice = format!("Could not open a terminal: {e}");
+                }
+                None
+            }
+            Some(method) => Some(self.chat.authenticate(&method.id)),
+            None if retry => self.chat.retry_session(&self.folder),
+            None => None,
+        };
+        if let (Some(message), Some(transport)) = (message, &self.transport) {
+            transport.send(message);
+        }
+        height + 10.
+    }
+
     pub fn conversation(&mut self, ui: &mut Ui, area: Rect) {
         self.mark_read();
         if theme::desktop() && theme::is_light() {
@@ -2209,6 +2272,9 @@ impl App {
         }
         if !self.chat.permissions.is_empty() {
             transcript_bottom -= self.inline_permission_card(ui, left, col_w, transcript_bottom);
+        }
+        if self.chat.auth_needed {
+            transcript_bottom -= self.sign_in_card(ui, left, col_w, transcript_bottom);
         }
         let history = Rect::from_x_y_ranges(area.x_range(), top..=transcript_bottom);
         let messages = Rect::from_x_y_ranges(left..=left + col_w, history.y_range());

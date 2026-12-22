@@ -15,11 +15,27 @@ fn document(ui: &Ui, body: &str) -> Option<Arc<Node>> {
 
 fn body_style(color: Color32) -> TextFormat {
     TextFormat {
-        font_id: FontId::proportional(if theme::desktop() { 13. } else { 14. }),
+        font_id: FontId::proportional(text_size()),
         color,
-        line_height: Some(20.),
+        line_height: Some((text_size() * 1.54).round()),
         ..Default::default()
     }
+}
+
+static TEXT_SIZE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(13);
+static LINKS_IN_APP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn text_size() -> f32 {
+    TEXT_SIZE.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
+
+pub(super) fn set_text_size(size: f32) {
+    let size = size.clamp(12., 18.) as u8;
+    TEXT_SIZE.store(size, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn set_links_in_app(on: bool) {
+    LINKS_IN_APP.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 // Size short bot messages to their formatted text. Full blocks (tables, lists,
@@ -239,7 +255,13 @@ fn inline(ui: &mut Ui, nodes: &[Node], style: &TextFormat) {
         .find(|(range, _)| range.contains(&index))
     {
         if response.clicked() {
-            ui.ctx().open_url(OpenUrl::new_tab(*url));
+            let web = url.starts_with("https://") || url.starts_with("http://");
+            if web && LINKS_IN_APP.load(std::sync::atomic::Ordering::Relaxed) {
+                ui.ctx().memory_mut(|m| m.link = Some(url.to_string()));
+                ui.ctx().request_repaint();
+            } else {
+                ui.ctx().open_url(OpenUrl::new_tab(*url));
+            }
         }
         response
             .on_hover_cursor(CursorIcon::PointingHand)

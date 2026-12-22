@@ -2,7 +2,9 @@
 mod account;
 mod add_menu;
 mod agent;
+mod agents_settings;
 mod agents_window;
+mod app_settings;
 mod analysis;
 mod art;
 mod attachments;
@@ -1430,7 +1432,7 @@ impl App {
     }
 
     fn submit(&mut self, run: bool) {
-        if run && !self.aicore_mode && !self.auth.is_ready() {
+        if run && !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
             self.login();
             return;
         }
@@ -2028,6 +2030,9 @@ impl App {
                 && self.chat.permissions.is_empty(),
         );
         self.editor.guard_exit(ui.ctx());
+        if let Some(url) = ctx.memory_mut(|m| m.link.take()) {
+            self.browse(&url);
+        }
         if let Some(start) = self.desktop.merge_effect
             && (!self.prefs.desktop.celebration_effects
                 || !motion::merge_confetti(&ctx, screen, start.elapsed().as_secs_f32()))
@@ -2203,9 +2208,8 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     let mut git = git::GitState::default();
     git.refresh(ctx.clone(), &folder);
 
-    let mut desktop = desktop::Desktop::default();
-    desktop.acp_agents = agent::registry::discover();
-    App {
+    let desktop = desktop::Desktop::default();
+    let mut app = App {
         native: host,
         desktop,
         background: Vec::new(),
@@ -2270,7 +2274,11 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         skill_filter: String::new(),
         renaming: false,
         rename_buf: String::new(),
-    }
+    };
+    app.sync_agents();
+    chat_markdown::set_text_size(app.prefs.desktop.chat_text);
+    chat_markdown::set_links_in_app(app.prefs.desktop.links_in_app);
+    app
 }
 
 #[test]

@@ -88,6 +88,13 @@ pub struct Preferences {
     pub show_permissions: bool,
     pub show_errors: bool,
     pub flash_window: bool,
+    /// System notifications while the app is in the background.
+    pub system_alerts: bool,
+    pub alert_sound: bool,
+    pub enter_sends: bool,
+    pub pr_in_review: bool,
+    pub links_in_app: bool,
+    pub chat_text: f32,
     pub instructions: String,
     pub servers: Vec<Server>,
     pub editor_size: f32,
@@ -120,6 +127,12 @@ impl Default for Preferences {
             show_permissions: true,
             show_errors: true,
             flash_window: false,
+            system_alerts: false,
+            alert_sound: true,
+            enter_sends: true,
+            pr_in_review: true,
+            links_in_app: false,
+            chat_text: 13.,
             instructions: String::new(),
             servers: vec![],
             editor_size: 13.,
@@ -170,7 +183,7 @@ pub struct Desktop {
     category: Category,
     filter: String,
     pub settings_search: String,
-    agent_filter: String,
+    pub(super) agent_filter: String,
     gallery: marketplace::Gallery,
     shortcut_filter: String,
     editor_settings: bool,
@@ -185,6 +198,8 @@ pub struct Desktop {
     pub inbox_filter: usize,
     pub properties: bool,
     pub acp_agents: Vec<agent::AcpAgent>,
+    pub agent_store: agents_settings::AgentStore,
+    pub devin_config: app_settings::DevinConfig,
     pub pages: pages::PagesState,
     pub alerts: Vec<sessions::Alert>,
     pub session_error: Option<(String, std::time::Instant)>,
@@ -417,89 +432,10 @@ impl App {
             }
         });
         section(ui, "Extensions", |ui| self.marketplace_settings(ui));
-        section(ui, "Agents", |ui| {
-            use model_picker::SendTarget;
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
-            search_field(ui, r, &mut self.desktop.agent_filter, "Search agents...");
-            let filter = self.desktop.agent_filter.trim().to_lowercase();
-            let mut found = false;
-            for (target, title, description, icon) in [
-                (
-                    SendTarget::Cloud,
-                    "Devin Cloud",
-                    "Sessions run on Devin’s machine in the cloud",
-                    snapicon::Icon::Cloud,
-                ),
-                (
-                    SendTarget::Local,
-                    "Devin Local",
-                    "Devin coding agent via Devin CLI",
-                    snapicon::Icon::Terminal,
-                ),
-                (
-                    SendTarget::Aicore,
-                    "aicore",
-                    "Use your own model",
-                    snapicon::Icon::Sparkles,
-                ),
-            ] {
-                if !title.to_lowercase().contains(&filter)
-                    && !description.to_lowercase().contains(&filter)
-                {
-                    continue;
-                }
-                found = true;
-                let (row, resp) = hover_row(ui, 60.);
-                let selected = self.send_target() == target;
-                art::icon_resp(
-                    ui,
-                    row.left_center() + vec2(29., 0.),
-                    icon,
-                    26.,
-                    theme::fg(),
-                    &resp,
-                );
-                let start = row.left_center() + vec2(61., 0.);
-                centered_label(
-                    ui,
-                    start - vec2(0., 10.),
-                    title,
-                    FontId::proportional(14.),
-                    theme::fg(),
-                    row.width() - 150.,
-                );
-                centered_label(
-                    ui,
-                    start + vec2(0., 10.),
-                    description,
-                    FontId::proportional(12.),
-                    theme::fg2(),
-                    row.width() - 150.,
-                );
-                if selected || resp.hovered() {
-                    ui.painter().text(
-                        row.right_center() - vec2(10., 0.),
-                        Align2::RIGHT_CENTER,
-                        if selected { "Default" } else { "Set default" },
-                        FontId::proportional(12.),
-                        if selected {
-                            theme::green()
-                        } else {
-                            theme::fg()
-                        },
-                    );
-                }
-                if resp
-                    .on_hover_text("Set the default for new sessions")
-                    .clicked()
-                {
-                    self.set_send_target(target);
-                }
-            }
-            if !found {
-                ui.label("No matching agents");
-            }
-        });
+        section(ui, "Notifications", |ui| self.alert_settings(ui));
+        section(ui, "Chat", |ui| self.chat_settings(ui));
+        section(ui, "Devin Local", |ui| self.devin_local_settings(ui));
+        section(ui, "Agents", |ui| self.agents_settings(ui));
     }
 
     pub fn desktop_settings(&mut self, ui: &mut Ui) {
@@ -534,14 +470,6 @@ impl App {
                 theme::set_horizon(p.horizon);
                 changed = true;
             }
-        });
-        section(ui, "Chat", |ui| {
-            changed |= ui
-                .checkbox(&mut p.hide_thoughts, "Hide reasoning in chat")
-                .changed();
-            changed |= ui
-                .checkbox(&mut p.queue, "Queue follow-ups while an agent is working")
-                .changed();
         });
         section(ui, "Instructions for new aicore connections", |ui| {
             changed |= ui

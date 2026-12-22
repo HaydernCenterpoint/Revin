@@ -353,9 +353,16 @@ impl App {
             70.,
             model_picker::mode_button_width(ui, &active_mode.name),
         );
-        let mode = model_picker::mode_button(ui, mode_r, "composer_mode", &active_mode);
-        let mut next_mode = model_picker::show_mode_menu(&mode, &mode_list, &mode_value);
+        // Other agents have their own modes and models, which appear once a session is open.
+        let own_choices = self.third_party_agent();
+        let mut next_mode = if own_choices {
+            None
+        } else {
+            let mode = model_picker::mode_button(ui, mode_r, "composer_mode", &active_mode);
+            model_picker::show_mode_menu(&mode, &mode_list, &mode_value)
+        };
         if next_mode.is_none()
+            && !own_choices
             && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab))
         {
             next_mode = model_picker::cycle_mode(&mode_list, &mode_value);
@@ -405,6 +412,9 @@ impl App {
         let thought_value = if cloud { String::new() } else { self.thought_for() };
         let speed_value = if cloud { String::new() } else { self.speed_for() };
         let voice_left = self.voice_buttons(ui, send.left() - 6., y);
+        if own_choices {
+            return;
+        }
         let aicore_models = if self.aicore_mode {
             self.prefs.aicore.model_choices()
         } else {
@@ -2174,7 +2184,7 @@ impl App {
             );
         }
         if let Some(url) = open_url {
-            cloud::open_url(&url);
+            self.open_pull_request(&url);
         }
         if let Some(rel) = open_diff {
             self.editor.show_diff(&self.ctx, &self.folder, &rel);

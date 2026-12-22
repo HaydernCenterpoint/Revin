@@ -646,8 +646,13 @@ impl Render for Surface {
         let close = input.close;
         let app = &mut self.runtime.workspace;
         app.drain_native();
+        // A click or key can change what its own frame has already drawn. One more frame shows the
+        // result without waiting for the next event.
+        let acted = input.events.iter().any(|event| {
+            !matches!(event, Event::PointerMoved(_) | Event::Scroll(_))
+        });
         let scene = ctx.run_ui(input, |ui| app.ui(ui, window));
-        let repaint = ctx.take_repaint();
+        let repaint = ctx.take_repaint() | acted;
         let frame = app.frame();
         if frame.focus || self.frame.as_ref() != Some(&frame) {
             self.apply(frame, window, cx);

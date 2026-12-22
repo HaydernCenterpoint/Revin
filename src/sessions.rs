@@ -413,6 +413,9 @@ impl App {
             } else {
                 continue;
             };
+            if p.system_alerts && !self.ctx.input(|i| i.focused) {
+                platform::notify(&chat.title, status, p.alert_sound);
+            }
             if p.flash_window && !self.ctx.input(|i| i.focused) {
                 self.ctx
                     .send_viewport_cmd(ViewportCommand::RequestUserAttention(

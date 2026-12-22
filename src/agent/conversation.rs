@@ -139,13 +139,53 @@ pub enum Backend {
         name: String,
         cmd: String,
         args: Vec<String>,
+        env: Vec<(String, String)>,
     },
     Remote(crate::workspaces::Remote),
     Analysis(crate::analysis::Profile),
 }
 
+/// A way to sign in to a third-party agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AuthMethod {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Arguments and environment for signing in inside a terminal.
+    pub terminal: Option<(Vec<String>, Vec<(String, String)>)>,
+    /// Environment variables the agent expects instead.
+    pub variables: Vec<String>,
+}
+
+impl AuthMethod {
+    fn parse(v: &Value) -> Option<Self> {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let id = v["id"].as_str()?.to_owned();
+        let terminal = (v["type"] == "terminal").then(|| {
+            let args = v["args"].as_array().into_iter().flatten();
+            let env = v["env"].as_object().into_iter().flatten();
+            (
+                args.map(text).collect(),
+                env.map(|(k, v)| (k.clone(), text(v))).collect(),
+            )
+        });
+        let vars = v["vars"].as_array().into_iter().flatten();
+        Some(Self {
+            name: v["name"].as_str().unwrap_or(&id).to_owned(),
+            description: text(&v["description"]),
+            variables: vars.map(|v| text(&v["name"])).collect(),
+            terminal,
+            id,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Chat {
+    pub auth_methods: Vec<AuthMethod>,
+    pub auth_needed: bool,
+    /// The agent lists modes the older way, which are set with `session/set_mode`.
+    plain_modes: bool,
     pub backend: Backend,
     pub tab_id: u64,
     pub inline_edit: Option<crate::editor::InlineEdit>,
@@ -306,6 +346,10 @@ impl Chat {
         matches!(self.backend, Backend::Cloud)
     }
 
+    pub fn is_third_party(&self) -> bool {
+        matches!(self.backend, Backend::Acp { .. })
+    }
+
     pub fn is_aicore(&self) -> bool {
         matches!(self.backend, Backend::Aicore)
     }
@@ -440,6 +484,13 @@ impl Chat {
         } else if let Some(setting) = self.config.setting_mut(config_id) {
             setting.current = value.into();
         }
+        if config_id == "mode" && self.plain_modes {
+            return Some(json!({
+                "id": id,
+                "method": "session/set_mode",
+                "params": { "sessionId": sid, "modeId": value }
+            }));
+        }
         Some(json!({
             "id": id,
             "method": "session/set_config_option",
@@ -449,6 +500,23 @@ impl Chat {
                 "value": value
             }
         }))
+    }
+
+    /// Sign in with a method the agent offers, then open the session again.
+    pub fn authenticate(&mut self, method: &str) -> Value {
+        self.auth_needed = false;
+        self.waiting = true;
+        json!({ "id": 4, "method": "authenticate", "params": { "methodId": method } })
+    }
+
+    /// Open the session after signing in elsewhere, such as in a terminal.
+    pub fn retry_session(&mut self, folder: &Path) -> Option<Value> {
+        self.auth_needed = false;
+        if self.connected {
+            return None;
+        }
+        self.waiting = true;
+        Some(self.session_request(folder))
     }
 
     fn session_request(&mut self, folder: &Path) -> Value {
@@ -494,6 +562,23 @@ impl Chat {
             self.config.mode.current = m.to_string();
         }
         self.config.update(&res["configOptions"]);
+        if self.config.mode.choices.is_empty() {
+            self.config.mode.choices = res["modes"]["availableModes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|mode| {
+                    let id = mode["id"].as_str()?;
+                    Some(super::ConfigChoice {
+                        value: id.into(),
+                        name: mode["name"].as_str().unwrap_or(id).into(),
+                        description: mode["description"].as_str().unwrap_or_default().into(),
+                        icon: String::new(),
+                    })
+                })
+                .collect();
+            self.plain_modes = !self.config.mode.choices.is_empty();
+        }
         // The first prompt provisions the machine. Wait for the user's explicit
         // platform choice to succeed before releasing any pending content.
         if self.is_cloud()
@@ -544,7 +629,10 @@ impl Chat {
     fn initial_settings(&mut self) -> Vec<Value> {
         let config = &self.config;
         let mut changes = Vec::new();
-        if let Some(mode) = config.mode.change(&self.desired_mode) {
+        // A Devin mode is only sent to another agent that has one of the same name.
+        if (!self.is_third_party() || config.mode.offers(&self.desired_mode))
+            && let Some(mode) = config.mode.change(&self.desired_mode)
+        {
             changes.push(("mode", mode));
         }
         // Models require an advertised choice. Older agents may omit thought and speed choices.
@@ -618,6 +706,23 @@ impl Chat {
                 self.permissions.clear();
                 let text = err["message"].as_str().unwrap_or("The request failed");
                 self.items.push(ChatItem::Notice(format!("Error: {text}")));
+                // Some agents only notice a missing sign-in when the first message arrives.
+                let answered = self.items.iter().any(|i| matches!(i, ChatItem::Assistant(_)));
+                self.auth_needed = !self.auth_methods.is_empty()
+                    && (err["code"] == -32000 || !answered);
+                return Ok(vec![]);
+            }
+            // -32000 is the protocol's "authentication required".
+            let signing_in = msg["id"].as_u64() == Some(4);
+            if !self.auth_methods.is_empty()
+                && (signing_in || (msg["id"].as_u64() == Some(2) && err["code"] == -32000))
+            {
+                self.auth_needed = true;
+                self.waiting = false;
+                if signing_in {
+                    let text = err["message"].as_str().unwrap_or("Sign-in failed");
+                    self.items.push(ChatItem::Notice(format!("Sign-in failed: {text}")));
+                }
                 return Ok(vec![]);
             }
             return Err(io::Error::other(
@@ -662,8 +767,19 @@ impl Chat {
             1 => {
                 self.supports_images =
                     msg["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
+                self.auth_methods = msg["result"]["authMethods"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(AuthMethod::parse)
+                    .collect();
                 return Ok(vec![self.session_request(folder)]);
             }
+            4 if self.connected => {
+                self.waiting = false;
+                self.items.push(ChatItem::Notice("Signed in. Send your message again.".into()));
+            }
+            4 => return Ok(vec![self.session_request(folder)]),
             2 => return self.session_ready(&msg["result"]),
             id if Some(id) == self.active_prompt_id || id == 3 => {
                 self.waiting = false;
@@ -1083,5 +1199,51 @@ mod tests {
             })
             .collect();
         assert_eq!(users_after, vec!["hi", "hi"]);
+    }
+}
+
+#[cfg(test)]
+mod third_party_tests {
+    use super::*;
+
+    fn agent() -> Chat {
+        let backend = Backend::Acp {
+            name: "Other".into(),
+            cmd: String::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+        };
+        let mut chat = Chat::new(backend, None, "t".into());
+        chat.desired_mode = "bypass".into();
+        chat.pending = "hello".into();
+        let hello = json!({"id":1,"result":{"authMethods":[
+            {"id":"login","name":"Log in"},
+            {"id":"tty","name":"Terminal","type":"terminal","args":["login"]}]}});
+        let sent = chat.handle(hello, Path::new("w")).unwrap();
+        assert_eq!(sent[0]["method"], "session/new");
+        chat
+    }
+
+    #[test]
+    fn a_missing_sign_in_is_offered_and_the_session_continues_after_it() {
+        let mut chat = agent();
+        let error = json!({"id":2,"error":{"code":-32000,"message":"Authentication required"}});
+        assert!(chat.handle(error, Path::new("w")).unwrap().is_empty());
+        assert!(chat.auth_needed && !chat.waiting);
+        assert_eq!(chat.auth_methods[1].terminal.as_ref().unwrap().0, ["login"]);
+        assert_eq!(chat.authenticate("login")["params"]["methodId"], "login");
+        let sent = chat.handle(json!({"id":4,"result":{}}), Path::new("w")).unwrap();
+        assert_eq!(sent[0]["method"], "session/new");
+    }
+
+    #[test]
+    fn older_modes_are_listed_and_devin_modes_are_not_forced() {
+        let mut chat = agent();
+        let ready = json!({"id":2,"result":{"sessionId":"s","modes":{"currentModeId":"plan",
+            "availableModes":[{"id":"plan","name":"Plan"},{"id":"act","name":"Act"}]}}});
+        let sent = chat.handle(ready, Path::new("w")).unwrap();
+        assert!(sent.iter().all(|m| m["method"] == "session/prompt"), "{sent:?}");
+        let set = chat.set_config("mode", "act").unwrap();
+        assert_eq!((&set["method"], &set["params"]["modeId"]), (&json!("session/set_mode"), &json!("act")));
     }
 }

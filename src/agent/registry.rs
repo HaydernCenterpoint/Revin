@@ -14,11 +14,12 @@ pub struct AcpAgent {
     pub description: String,
     pub cmd: String,
     pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
     pub enabled: bool,
     pub available: bool,
 }
 
-fn platform_key() -> &'static str {
+pub fn platform_key() -> &'static str {
     match (env::consts::OS, env::consts::ARCH) {
         ("windows", "x86_64") => "windows-x86_64",
         ("windows", "aarch64") => "windows-aarch64",
@@ -130,6 +131,7 @@ pub fn parse_registry(json: &str, key: &str, enabled_flags: &HashMap<String, boo
                 description: item["description"].as_str().unwrap_or_default().to_string(),
                 cmd,
                 args,
+                env: Vec::new(),
                 enabled,
                 available,
             })

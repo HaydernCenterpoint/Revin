@@ -168,7 +168,8 @@ impl App {
             Id::unique(("chat_prompt", self.chat.tab_id))
         };
         // Plain Enter sends on Home and in idle chat; Shift+Enter inserts a newline.
-        let plain_enter_sends = home || (!self.chat.waiting && !self.chat.stopped);
+        let plain_enter_sends = self.prefs.desktop.enter_sends
+            && (home || (!self.chat.waiting && !self.chat.stopped));
         let focused = self.native.focused(self.chat.tab_id);
         let allow_send = focused
             && !self.editor.picker_open()

@@ -288,10 +288,18 @@ impl Transport {
         Self::pipe(ctx, cmd, true)
     }
 
-    pub fn acp(ctx: Context, folder: &Path, bin: &str, args: &[String]) -> io::Result<Self> {
+    pub fn acp(
+        ctx: Context,
+        folder: &Path,
+        bin: &str,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> io::Result<Self> {
         let mut cmd = Command::new(bin);
         crate::platform::background(&mut cmd);
-        cmd.args(args).current_dir(folder);
+        cmd.args(args)
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .current_dir(folder);
         Self::pipe(ctx, cmd, true)
     }
 

@@ -80,10 +80,10 @@ impl App {
                     .and_then(|cmd| Transport::remote(ctx, cmd))
                     .map_err(|e| e.to_string())?
             }
-            Backend::Acp { name, cmd, args, .. } => {
+            Backend::Acp { name, cmd, args, env } => {
                 chat.desired_mode = self.prefs.mode.clone();
                 chat.desired_model = self.prefs.model.clone();
-                Transport::acp(ctx, &self.folder, cmd, args)
+                Transport::acp(ctx, &self.folder, cmd, args, env)
                     .map_err(|e| format!("Could not start {name}: {e}"))?
             }
         };
@@ -130,6 +130,7 @@ impl App {
                 name: a.name,
                 cmd: a.cmd,
                 args: a.args,
+                env: a.env,
             }
         } else {
             match self.send_target() {

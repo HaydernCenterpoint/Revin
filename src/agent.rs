@@ -4,6 +4,7 @@ mod catalog;
 mod config;
 mod conversation;
 mod hub;
+pub mod market;
 pub mod registry;
 mod transport;
 

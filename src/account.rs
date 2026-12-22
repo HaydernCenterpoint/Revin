@@ -109,7 +109,7 @@ fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static s
             SettingsTab::Desktop,
             '\u{e713}',
             if desktop { "App Settings" } else { "Desktop" },
-            "Desktop, themes, wallpaper, interface scale, zoom, editor, wrapping, queue, reasoning and agent instructions",
+            "Desktop, themes, background, interface scale, zoom, editor, wrapping, icon, extensions, agents, notifications, sound, enter key, queue, reasoning, links, pull requests, text size, permissions, allow, deny, subagents, gitignore and instructions",
         ),
         (
             SettingsTab::Organization,
