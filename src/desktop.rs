@@ -94,6 +94,8 @@ pub struct Preferences {
     pub enter_sends: bool,
     /// Agents other than Devin can see and operate apps, each with approval.
     pub computer_use: bool,
+    /// They can also take the real mouse and keyboard.
+    pub computer_input: bool,
     pub pr_in_review: bool,
     pub links_in_app: bool,
     pub chat_text: f32,
@@ -138,6 +140,7 @@ impl Default for Preferences {
             alert_sound: true,
             enter_sends: true,
             computer_use: false,
+            computer_input: false,
             pr_in_review: true,
             links_in_app: false,
             chat_text: 13.,
@@ -184,7 +187,7 @@ impl Preferences {
     pub fn computer_server(&self) -> Option<serde_json::Value> {
         #[cfg(windows)]
         if self.computer_use {
-            return computer::server();
+            return computer::server(self.computer_input);
         }
         None
     }

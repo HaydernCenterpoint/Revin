@@ -172,6 +172,14 @@ impl App {
                 "New sessions with aicore and installed agents can see and operate your apps. You approve each app. Devin has its own",
                 &mut p.computer_use,
             );
+            if p.computer_use {
+                changed |= switch(
+                    ui,
+                    "Let them use the mouse and keyboard",
+                    "For what cannot be done in the background. You approve each app, a banner shows it, and Esc stops it",
+                    &mut p.computer_input,
+                );
+            }
         }
         if cfg!(not(target_os = "linux")) {
             changed |= switch(
