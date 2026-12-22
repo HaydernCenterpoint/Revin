@@ -169,15 +169,8 @@ pub enum Role {
 impl Role {
     fn title(self) -> &'static str {
         match self {
-            Self::Orchestrator => "Orchestrator",
-            Self::Sessions => "Sessions",
-        }
-    }
-
-    fn about(self) -> &'static str {
-        match self {
-            Self::Orchestrator => "Chats with you, plans and delegates",
-            Self::Sessions => "Writes and tests code",
+            Self::Orchestrator => "Chat",
+            Self::Sessions => "Sessions it starts",
         }
     }
 }
@@ -200,148 +193,174 @@ fn paint_icon(ui: &Ui, icon: &str, center: Pos2, ink: Color32) {
     }
 }
 
-/// The modes of one role. Returns the picked mode, with `None` inside for the default.
+/// The families one role can use, and what is chosen. Returns the picked mode, with `None` inside
+/// for the default.
 fn list(
     ui: &mut Ui,
     catalog: &Catalog,
     modes: &cloud::BotModes,
     role: Role,
 ) -> Option<Option<String>> {
-    let (stored, unset) = match role {
-        Role::Orchestrator => (modes.orchestrator_devin_mode.as_deref(), &modes.unset_orchestrator),
-        Role::Sessions => (Some(modes.default_devin_mode.as_str()), &modes.unset_devin_mode),
+    let (current, default) = match role {
+        Role::Orchestrator => (modes.orchestrator(), &modes.unset_orchestrator),
+        Role::Sessions => (modes.sessions(), &modes.unset_devin_mode),
     };
-    let stored = stored.filter(|mode| !mode.is_empty());
-    let usable = |mode: &Mode| {
+    let usable = |mode: &&Mode| {
         role == Role::Sessions
             || !modes.unavailable_modes.contains(&mode.id) && !catalog.not_for_chat.contains(&mode.id)
     };
     let mut picked = None;
-    let default = format!("Default ({})", catalog.label(unset));
-    if row(ui, &default, None, stored.is_none(), |ui, center, ink| {
-        snapicon::paint(ui.painter(), center, Icon::Refresh, 12., ink, 0.);
-    }) {
-        picked = Some(None);
-    }
+    let mut chosen = None;
+    let mut first_section = true;
     for section in &catalog.sections {
-        let families: Vec<_> = section
-            .families
-            .iter()
-            .filter(|family| family.modes.iter().any(&usable))
-            .collect();
+        let families = section.families.iter().filter_map(|family| {
+            let modes: Vec<&Mode> = family.modes.iter().filter(&usable).collect();
+            (!modes.is_empty()).then_some((family, modes))
+        });
+        let families: Vec<_> = families.collect();
         if families.is_empty() {
             continue;
         }
-        if !section.name.is_empty() {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
-            let at = pos2(r.left() + 8., r.center().y + 2.);
-            centered_label(ui, at, &section.name, semi(11.5), theme::sub(), r.width() - 16.);
+        if !std::mem::take(&mut first_section) {
+            heading(ui, &section.name);
         }
-        for family in families {
-            let modes: Vec<&Mode> = family.modes.iter().filter(|mode| usable(mode)).collect();
-            let now = modes.iter().copied().find(|mode| Some(mode.id.as_str()) == stored);
+        for (family, modes) in families {
+            let now = modes.iter().copied().find(|mode| mode.id == current);
             let first = modes.iter().copied().find(|mode| mode.id == family.default).unwrap_or(modes[0]);
-            let effort = now.unwrap_or(first).effort();
-            let clicked = row(ui, &family.name, effort, now.is_some(), |ui, center, ink| {
-                paint_icon(ui, &family.icon, center, ink);
-            });
-            if clicked && now.is_none() {
-                picked = Some(Some(first.id.clone()));
+            let note = if modes.iter().any(|mode| mode.id == *default) { "Default" } else { "" };
+            if row(ui, family, note, now.is_some()) && now.is_none() {
+                picked = Some(first.id.clone());
             }
-            if let Some(now) = now
-                && let Some(id) = options(ui, family, &modes, now)
-            {
-                picked = Some(Some(id));
+            if let Some(now) = now {
+                chosen = Some((family, modes, now));
             }
         }
     }
-    picked
+    // Below the list, so that rows never move while the user picks.
+    if let Some((family, modes, now)) = chosen {
+        picked = details(ui, family, &modes, now).or(picked);
+    }
+    // Following the default keeps a bot up to date when Devin changes it.
+    picked.map(|mode| (mode != *default).then_some(mode))
 }
 
-fn row(
-    ui: &mut Ui,
-    label: &str,
-    note: Option<&str>,
-    selected: bool,
-    icon: impl FnOnce(&Ui, Pos2, Color32),
-) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
-    let fill = if selected { theme::tint(14) } else { motion::hover_fill(ui.ctx(), &resp, 14) };
-    ui.painter().rect_filled(r, 7, fill);
-    let ink = if selected { theme::fg() } else { theme::fg2() };
-    icon(ui, pos2(r.left() + 16., r.center().y), ink);
-    let at = pos2(r.left() + 32., r.center().y);
-    let shown = centered_label(ui, at, label, FontId::proportional(13.), ink, r.width() - 60.);
-    if let Some(note) = note {
-        let at = pos2(shown.right() + 7., r.center().y);
-        centered_label(ui, at, note, FontId::proportional(12.), theme::sub(), r.right() - at.x - 28.);
+/// A quiet name on the line between two sections.
+fn heading(ui: &mut Ui, name: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+    let y = r.center().y + 1.;
+    let mut left = r.left() + 10.;
+    if !name.is_empty() {
+        let at = pos2(left, y);
+        let shown = centered_label(ui, at, name, FontId::proportional(11.), theme::sub(), r.width() - 40.);
+        left = shown.right() + 9.;
     }
+    ui.painter()
+        .hline(left..=r.right() - 10., y, Stroke::new(1., theme::border_subtle()));
+}
+
+fn row(ui: &mut Ui, family: &Family, note: &str, selected: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+    let fill = if selected { theme::tint(18) } else { motion::hover_fill(ui.ctx(), &resp, 12) };
+    ui.painter().rect_filled(r, 7, fill);
+    let y = r.center().y;
+    paint_icon(ui, &family.icon, pos2(r.left() + 17., y), theme::fg2());
+    let font = if selected { semi(13.) } else { FontId::proportional(13.) };
+    centered_label(ui, pos2(r.left() + 34., y), &family.name, font, theme::fg(), r.width() - 112.);
     if selected {
-        let at = pos2(r.right() - 14., r.center().y);
+        let at = pos2(r.right() - 15., y);
         snapicon::paint(ui.painter(), at, Icon::Check, 12., theme::primary(), 0.);
     }
-    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    if !note.is_empty() {
+        let at = pos2(r.right() - if selected { 29. } else { 10. }, y);
+        ui.painter()
+            .text(at, Align2::RIGHT_CENTER, note, FontId::proportional(11.), theme::sub());
+    }
+    resp.on_hover_text(&family.about).on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// What the selected family is, and its effort and speed.
-fn options(ui: &mut Ui, family: &Family, modes: &[&Mode], now: &Mode) -> Option<String> {
-    let mut picked = None;
-    Frame::new().inner_margin(Margin { left: 32, right: 10, top: 2, bottom: 8 }).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if !family.about.is_empty() {
-            ui.add(Label::new(RichText::new(&family.about).size(11.5).color(theme::sub())).wrap());
+/// Equal cells with a thumb behind the chosen one. Returns the cell that was clicked.
+fn segments(ui: &mut Ui, id: &str, height: f32, count: usize, on: usize, draw: impl Fn(&Ui, usize, Rect)) -> Option<usize> {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(r, 8, theme::tint(10));
+    let width = (r.width() - 4.) / count as f32;
+    let cell = |at: f32| rect(pos2(r.left() + 2. + width * at, r.top() + 2.), width, height - 4.);
+    let slide = motion::slide(ui.ctx(), ui.scope_id().with((id, "thumb")), on as f32);
+    let thumb = cell(slide);
+    ui.painter().rect_filled(thumb, 6, if theme::is_light() { theme::bg() } else { theme::tint(26) });
+    ui.painter()
+        .rect_stroke(thumb, 6, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+    let mut clicked = None;
+    for i in 0..count {
+        let resp = hit(ui, cell(i as f32), &format!("{id}{i}"));
+        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && i != on {
+            clicked = Some(i);
         }
+        draw(ui, i, cell(i as f32));
+    }
+    clicked
+}
+
+/// What the chosen family is good for, with its effort and speed.
+fn details(ui: &mut Ui, family: &Family, modes: &[&Mode], now: &Mode) -> Option<String> {
+    let mut picked = None;
+    ui.add_space(4.);
+    let line = ui.available_rect_before_wrap();
+    ui.painter()
+        .hline(line.left()..=line.right(), line.top(), Stroke::new(1., theme::border_subtle()));
+    Frame::new().inner_margin(Margin { left: 10, right: 10, top: 9, bottom: 4 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.;
         for (name, value) in &now.attrs {
             let others: Vec<&Mode> =
                 modes.iter().copied().filter(|mode| mode.differs_only_in(now, name)).collect();
             if others.len() < 2 {
                 continue;
             }
-            ui.add_space(6.);
             match value {
                 Attr::Choice(_) => {
-                    ui.label(RichText::new(name).size(11.5).color(theme::fg2()));
-                    ui.add_space(3.);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4., 4.);
-                        for mode in others {
-                            let Some(Attr::Choice(choice)) = mode.attr(name) else { continue };
-                            let on = mode.id == now.id;
-                            let ink = if on { theme::on_primary() } else { theme::fg2() };
-                            let fill = if on { theme::primary() } else { theme::tint(16) };
-                            let button = Button::new(RichText::new(choice).size(11.5).color(ink));
-                            if ui.add(button.fill(fill).corner_radius(6)).clicked() && !on {
-                                picked = Some(mode.id.clone());
-                            }
-                        }
+                    let on = others.iter().position(|mode| mode.id == now.id).unwrap_or(0);
+                    let clicked = segments(ui, name, 26., others.len(), on, |ui, i, cell| {
+                        let Some(Attr::Choice(choice)) = others[i].attr(name) else { return };
+                        let choice = choice.replace("Extra high", "XHigh");
+                        let ink = if i == on { theme::fg() } else { theme::sub() };
+                        let font = FontId::proportional(11.5);
+                        ui.painter().text(cell.center(), Align2::CENTER_CENTER, choice, font, ink);
                     });
+                    if let Some(i) = clicked {
+                        picked = Some(others[i].id.clone());
+                    }
+                    ui.add_space(6.);
                 }
                 Attr::Switch(on) => {
                     let Some(other) = others.iter().find(|mode| mode.id != now.id) else { continue };
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
-                    let about = [&now.about_switch, &other.about_switch];
-                    let about = about.into_iter().find(|text| !text.is_empty());
-                    let up = if about.is_some() { 8. } else { 0. };
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
+                    let label = name.trim_end_matches(" mode");
                     let font = FontId::proportional(12.5);
-                    let room = r.width() - 46.;
-                    centered_label(ui, r.left_center() - vec2(0., up), name, font, theme::fg2(), room);
-                    if let Some(about) = about {
+                    let shown = centered_label(ui, r.left_center(), label, font, theme::fg(), 120.);
+                    let about = [&now.about_switch, &other.about_switch];
+                    if let Some(about) = about.into_iter().find(|text| !text.is_empty()) {
+                        let at = pos2(shown.right() + 7., r.center().y);
                         let font = FontId::proportional(11.);
-                        centered_label(ui, r.left_center() + vec2(0., 8.), about, font, theme::sub(), room);
+                        centered_label(ui, at, about, font, theme::sub(), r.right() - at.x - 46.);
                     }
                     let place = Rect::from_center_size(r.right_center() - vec2(19., 0.), vec2(38., 21.));
                     let mut toggle = child(ui, place, name);
                     if model_picker::toggle_switch(&mut toggle, name, *on).clicked() {
                         picked = Some(other.id.clone());
                     }
+                    ui.add_space(4.);
                 }
             }
+        }
+        if !family.about.is_empty() {
+            ui.add(Label::new(RichText::new(&family.about).size(11.5).color(theme::sub())).wrap());
         }
     });
     picked
 }
 
-/// Both roles, one of them open. `Some` when the user picked something.
+/// A switch between both roles that shows what each one uses, and the list of the open role.
+/// `Some` when the user picked something.
 pub fn menu(
     ui: &mut Ui,
     catalog: &Catalog,
@@ -352,49 +371,36 @@ pub fn menu(
         ui.label(RichText::new("Loading the modes from Devin…").size(12.5).color(theme::sub()));
         return None;
     }
+    const ROLES: [Role; 2] = [Role::Orchestrator, Role::Sessions];
     let id = ui.scope_id().with("bot_role");
-    let open = ui.data(|data| data.get_temp::<Option<Role>>(id).unwrap_or(Some(Role::Orchestrator)));
-    let mut picked = None;
-    for role in [Role::Orchestrator, Role::Sessions] {
-        let current = match role {
-            Role::Orchestrator => modes.orchestrator(),
-            Role::Sessions => modes.sessions(),
-        };
-        let shown = open == Some(role);
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
-        ui.painter().rect_filled(r, 8, motion::hover_fill(ui.ctx(), &resp, 12));
-        let label = catalog.label(current);
-        let font = semi(12.5);
-        let room = text_width(ui, &label, font.clone());
-        let middle = r.center().y;
-        centered_label(ui, pos2(r.left() + 8., middle - 8.), role.title(), semi(13.), theme::fg(), r.width() - room - 44.);
-        let about = FontId::proportional(11.);
-        centered_label(ui, pos2(r.left() + 8., middle + 9.), role.about(), about, theme::sub(), r.width() - 36.);
-        ui.painter()
-            .text(pos2(r.right() - 24., middle - 8.), Align2::RIGHT_CENTER, &label, font, theme::primary());
-        let point = if shown { vec2(0., 1.) } else { vec2(1., 0.) };
-        art::chevron(ui.painter(), pos2(r.right() - 12., middle - 8.), point, theme::sub());
-        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            ui.data_mut(|data| data.insert_temp(id, (!shown).then_some(role)));
-        }
-        if shown {
-            ui.push_id(role.title(), |ui| {
-                ui.add_enabled_ui(editable, |ui| {
-                    if let Some(mode) = list(ui, catalog, modes, role) {
-                        picked = Some((role, mode));
-                    }
-                });
-            });
-        }
-        if role == Role::Orchestrator {
-            ui.separator();
-        }
+    let mut open = ui.data(|data| data.get_temp::<usize>(id).unwrap_or(0));
+    ui.spacing_mut().item_spacing.y = 1.;
+    let clicked = segments(ui, "role", 44., 2, open, |ui, i, cell| {
+        let current = [modes.orchestrator(), modes.sessions()][i];
+        let left = cell.left() + 10.;
+        let room = cell.width() - 18.;
+        let title = pos2(left, cell.center().y - 8.);
+        centered_label(ui, title, ROLES[i].title(), FontId::proportional(11.), theme::sub(), room);
+        let ink = if i == open { theme::fg() } else { theme::fg2() };
+        let value = pos2(left, cell.center().y + 7.5);
+        centered_label(ui, value, &catalog.label(current), semi(12.5), ink, room);
+    });
+    if let Some(i) = clicked {
+        open = i;
+        ui.data_mut(|data| data.insert_temp(id, i));
     }
+    let role = ROLES[open];
+    ui.add_space(5.);
+    let mut picked = None;
+    ui.push_id(role.title(), |ui| {
+        ui.add_enabled_ui(editable, |ui| picked = list(ui, catalog, modes, role));
+    });
     if !editable {
         let note = "Only people who can configure this bot can change these.";
+        ui.add_space(4.);
         ui.add(Label::new(RichText::new(note).size(11.5).color(theme::sub())).wrap());
     }
-    picked.filter(|_| editable)
+    picked.filter(|_| editable).map(|mode| (role, mode))
 }
 
 impl App {
@@ -468,6 +474,52 @@ mod tests {
         assert_eq!(catalog.summary(&modes), "Normal");
         modes.orchestrator_devin_mode = Some("fast".into());
         assert_eq!(catalog.summary(&modes), "Normal Fast / Normal");
+    }
+
+    /// Draws the menu into an SVG file. Set MODES_JSON to a saved answer of Devin's server.
+    #[test]
+    #[ignore = "writes preview images"]
+    fn menu_preview() {
+        let answer = std::env::var("MODES_JSON").ok().and_then(|path| fs::read_to_string(path).ok());
+        let catalog = answer.map_or_else(catalog, |text| Catalog::parse(&serde_json::from_str(&text).unwrap()));
+        let folder = PathBuf::from(std::env::var_os("CHAT_OUT").unwrap());
+        let mut page = String::new();
+        let themes = [theme::ThemeId::DesktopDark, theme::ThemeId::DesktopLight, theme::ThemeId::WinterNight];
+        for (i, id) in themes.into_iter().enumerate() {
+            theme::set(id);
+            for (j, (chat, work, open)) in
+                [("normal", "opus-5-6", 0_usize), ("normal", "swe21-high", 1)].into_iter().enumerate()
+            {
+                let modes = cloud::BotModes {
+                    orchestrator_devin_mode: Some(chat.into()),
+                    default_devin_mode: work.into(),
+                    unset_orchestrator: "normal".into(),
+                    unset_devin_mode: "fusion".into(),
+                    unavailable_modes: vec!["lite".into()],
+                };
+                let ctx = Context::default();
+                ctx.set_fonts(crate::font_definitions());
+                let size = rect(Pos2::ZERO, 300., 520.);
+                let mut shapes = Vec::new();
+                for k in 0..6 {
+                    let input = RawInput { time: Some(k as f64), screen_rect: Some(size), ..Default::default() };
+                    let mut scene = ctx.run_ui(input, |ui| {
+                        let mut ui = child(ui, size.shrink(8.), "menu");
+                        let id = ui.scope_id().with("bot_role");
+                        ui.data_mut(|data| data.insert_temp(id, open));
+                        menu(&mut ui, &catalog, &modes, true);
+                    });
+                    scene.textures_delta.clear();
+                    shapes = std::mem::take(&mut scene.shapes);
+                }
+                let fill = chat::turns::hex(theme::surface());
+                page += &format!("<g transform='translate({} 0)'><rect width='300' height='520' fill='{fill}'/>", (i * 2 + j) * 310);
+                shapes.iter().for_each(|clipped| chat::turns::svg(&clipped.shape, &mut page));
+                page += "</g>";
+            }
+        }
+        let page = format!("<svg xmlns='http://www.w3.org/2000/svg' width='1860' height='520'>{page}</svg>");
+        fs::write(folder.join("menu.svg"), page).unwrap();
     }
 
     #[test]

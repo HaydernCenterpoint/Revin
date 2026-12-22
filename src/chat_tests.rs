@@ -97,7 +97,7 @@ fn a_long_turn_folds_into_one_line_and_then_rests() {
     assert!(ctx.take_repaint());
 }
 
-fn hex(c: Color32) -> String {
+pub(crate) fn hex(c: Color32) -> String {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     format!("rgba({r},{g},{b},{:.3})", a as f32 / 255.)
 }
@@ -107,7 +107,7 @@ fn points(line: &[Pos2]) -> String {
     all.join(" ")
 }
 
-fn svg(shape: &Shape, out: &mut String) {
+pub(crate) fn svg(shape: &Shape, out: &mut String) {
     match shape {
         Shape::Vec(all) => all.iter().for_each(|shape| svg(shape, out)),
         Shape::LineSegment { points: line, stroke } => {

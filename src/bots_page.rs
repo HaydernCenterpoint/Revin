@@ -3060,20 +3060,25 @@ impl App {
             .and_then(|id| self.bots_page.details.get(id))
             .is_some_and(|detail| detail.can_configure);
         Popup::menu(&mode_resp)
-            .width(318.)
+            .width(288.)
             .align(RectAlign::BOTTOM_END)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 motion::popup_enter(ui, ui.scope_id().with("bot_mode_anim"), 0.95, 6.);
-                ui.set_min_width(300.);
+                ui.set_min_width(272.);
                 let tall = (ui.ctx().content_rect().height() - 190.).clamp(200., 520.);
                 ScrollArea::vertical().max_height(tall).show(ui, |ui| {
                     picked = bot_modes::menu(ui, &self.bots_page.modes, &modes, editable);
                 });
-                ui.separator();
-                let own = RichText::new("Connect your own model to use your API plan.").size(11.5);
-                let own = Label::new(own.color(theme::sub())).wrap().sense(Sense::click());
-                if ui.add(own).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                ui.add_space(2.);
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+                ui.painter().rect_filled(r, 7, motion::hover_fill(ui.ctx(), &resp, 12));
+                let ink = theme::sub().lerp_to_gamma(theme::fg(), motion::hover(ui.ctx(), &resp));
+                let at = r.left_center() + vec2(10., 0.);
+                centered_label(ui, at, "Use your own model", FontId::proportional(12.), ink, r.width() - 34.);
+                art::chevron(ui.painter(), pos2(r.right() - 14., r.center().y), vec2(1., 0.), ink);
+                let resp = resp.on_hover_text("Connect a model to use your own API plan");
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     open_harness = true;
                     ui.close();
                 }
