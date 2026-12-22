@@ -51,9 +51,11 @@ mod snapicon;
 #[allow(clippy::approx_constant)]
 mod snapicons_data;
 mod store;
+mod setup;
 mod shortcuts;
 mod theme;
 mod thinking;
+mod update;
 mod tools_view;
 mod voice;
 mod workspaces;
@@ -648,6 +650,8 @@ fn row(ui: &mut Ui, e: &Entry, active: bool, height: f32) -> bool {
 }
 
 struct App {
+    setup: Option<setup::Setup>,
+    updates: update::Updates,
     native: native::Host,
     desktop: desktop::Desktop,
     background: Vec<sessions::Tab>,
@@ -1873,6 +1877,12 @@ impl App {
         ui.painter().rect_filled(screen, 0, theme::base());
         self.art.canvas = Rect::from_min_max(screen.min + vec2(0., TOP_BAR), screen.max);
         self.art.animated = self.prefs.desktop.animated_bg;
+        if self.setup.is_some() {
+            self.art.canvas = screen;
+            self.setup_screen(ui);
+            return;
+        }
+        self.poll_updates();
         let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
         // The dashboard and its cards reveal their bars on hover.
         if self.view == View::Sessions && !self.chatting {
@@ -2009,6 +2019,7 @@ impl App {
             self.desktop_dialogs(&ctx);
             self.session_inbox(&ctx);
             self.properties_drawer(&ctx);
+            self.update_card(&ctx);
         }
         #[cfg(not(target_os = "linux"))]
         self.desktop.browser.visibility(
@@ -2092,6 +2103,10 @@ impl App {
 }
 
 fn main() {
+    if cfg!(windows) && env::args().any(|a| a == "--uninstall") {
+        setup::uninstall();
+        return;
+    }
     native::run();
 }
 
@@ -2196,6 +2211,10 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     );
     theme::set_horizon(prefs.desktop.horizon());
     theme::apply_visuals(ctx, prefs.theme);
+    if setup::requested() {
+        theme::set_horizon(Some(true));
+        theme::apply_visuals(ctx, theme::ThemeId::DesktopDark);
+    }
     if let Some(color) = prefs.desktop.icon_color {
         ctx.send_viewport_cmd(ViewportCommand::Icon(Some(
             art::application_icon(color).into(),
@@ -2207,12 +2226,17 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
 
     let mut cloud = cloud::CloudState::default();
     cloud.org_pref = prefs.org_id.clone();
-    cloud.refresh(ctx.clone());
+    if !setup::requested() {
+        cloud.refresh(ctx.clone());
+        setup::clean_up();
+    }
     let mut git = git::GitState::default();
     git.refresh(ctx.clone(), &folder);
 
     let desktop = desktop::Desktop::default();
     let mut app = App {
+        setup: setup::from_args(),
+        updates: Default::default(),
         native: host,
         desktop,
         background: Vec::new(),

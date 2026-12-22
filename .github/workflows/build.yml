@@ -68,6 +68,12 @@ jobs:
             throw 'Installed executable differs from release'
           }
 
+      - name: Build the Windows setup file
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call scripts\package-windows.cmd targetelease setup || exit /b 1
+          copy /y setup\RevinSetup.exe dist\n
       - name: Package macOS app
         if: runner.os == 'macOS'
         run: |

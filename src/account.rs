@@ -2187,6 +2187,7 @@ impl App {
                 }
             });
         });
+        section(ui, "Updates", |ui| self.update_settings(ui));
         section(ui, "Credits", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Developed by");

@@ -53,10 +53,12 @@ pub(crate) fn run() {
                 }
             })
             .detach();
-            let bounds = Bounds::centered(None, size(px(1460.), px(900.)), cx);
+            let setup = crate::setup::requested();
+            let [width, height] = if setup { crate::setup::SIZE } else { [1460., 900.] };
+            let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.), px(660.))),
+                window_min_size: Some(if setup { size(px(width), px(height)) } else { size(px(960.), px(660.)) }),
                 titlebar: if cfg!(target_os = "macos") {
                     Some(TitlebarOptions {
                         appears_transparent: true,

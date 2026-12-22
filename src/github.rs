@@ -165,7 +165,7 @@ pub fn normalize_username(raw: &str) -> Result<Option<String>, String> {
     Ok(Some(clean.to_owned()))
 }
 
-fn github_token() -> Result<String, String> {
+pub fn github_token() -> Result<String, String> {
     std::env::var("GH_TOKEN")
         .or_else(|_| std::env::var("GITHUB_TOKEN"))
         .ok()

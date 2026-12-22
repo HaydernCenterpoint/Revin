@@ -45,6 +45,7 @@ and download the artifact for your system. Extract the artifact first.
 
 | System | Package | Getting started |
 | --- | --- | --- |
+| Windows | `RevinSetup.exe` | Run it and choose **Install**. Revin then finds new versions by itself, in **Settings > About**. |
 | Windows | `Revin-Windows.zip` | Extract the entire ZIP and run `install.cmd` to add Revin to the Start menu. |
 | macOS | `Revin-macOS.zip` | Extract `Revin.app` and move it to Applications. The build uses an ad hoc signature and lacks Apple notarization. |
 | Linux | `Revin-Linux.tar.gz` | Extract the archive and run `./revin` from that directory. |
