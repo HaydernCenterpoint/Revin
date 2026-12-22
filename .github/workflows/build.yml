@@ -84,12 +84,7 @@ jobs:
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
-          mkdir dist
-          cp target/release/revin dist/
-          cp scripts/revin.desktop dist/
-          cp assets/models/LICENSE dist/LICENSE-models.txt
-          cp assets/FLUENT-ICONS-LICENSE dist/LICENSE-fluent-icons.txt
-          tar -czf dist/Revin-Linux.tar.gz -C dist revin revin.desktop LICENSE-models.txt LICENSE-fluent-icons.txt
+          sh scripts/package-linux.sh target/release/revin dist
 
       - uses: actions/upload-artifact@v4
         with:

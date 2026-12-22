@@ -13,6 +13,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/revin"
 cp "$(dirname "$0")/../assets/models/LICENSE" "$app/Contents/Resources/LICENSE-models.txt"
 cp "$(dirname "$0")/../assets/FLUENT-ICONS-LICENSE" "$app/Contents/Resources/LICENSE-fluent-icons.txt"
+cp "$(dirname "$0")/../assets/LUCIDE-ANIMATED-LICENSE" "$app/Contents/Resources/LICENSE-lucide-animated.txt"
+cp "$(dirname "$0")/../assets/MATERIAL-ICON-THEME-LICENSE" "$app/Contents/Resources/LICENSE-material-icon-theme.txt"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
