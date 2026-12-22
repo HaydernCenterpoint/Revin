@@ -61,7 +61,7 @@ On Ubuntu, install the native dependencies first.
 ```sh
 sudo apt install build-essential pkg-config libasound2-dev libssl-dev libgtk-3-dev \
   libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev \
-  libxi-dev libgl1-mesa-dev libxkbcommon-x11-0
+  libxi-dev libgl1-mesa-dev libxkbcommon-x11-dev
 ```
 
 Clone the project and launch the app.
