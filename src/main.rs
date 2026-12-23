@@ -2149,6 +2149,10 @@ fn main() {
         computer::run();
         return;
     }
+    if sessions::remote::requested() {
+        sessions::remote::run();
+        return;
+    }
     if cfg!(windows) && env::args().any(|a| a == "--uninstall") {
         setup::uninstall();
         return;

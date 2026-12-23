@@ -27,7 +27,7 @@ impl App {
         self.save_prefs();
     }
 
-    fn prepare_session(
+    pub(super) fn prepare_session(
         &self,
         backend: Backend,
         id: Option<String>,

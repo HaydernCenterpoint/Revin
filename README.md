@@ -253,4 +253,6 @@ File, folder and language icons come from [Material Icon Theme](https://github.c
 
 The icons of tool calls and their motion come from [lucide-animated](https://lucide-animated.com) (MIT) and [Lucide](https://lucide.dev) (ISC).
 
+Many of the otters' games are inspired by [Clawd 400](https://github.com/khiqwq/clawd-400) by khiqwq. The drawings are Revin's own.
+
 Computer Use on Windows is built on [Freefall](https://github.com/walidboulanouar/freefall) (MIT, Copyright (c) 2026 Freefall contributors).

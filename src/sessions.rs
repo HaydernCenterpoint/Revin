@@ -3,6 +3,7 @@ mod connection;
 pub(super) mod panes;
 pub(crate) mod swarm;
 mod queue;
+pub(crate) mod remote;
 pub use queue::QueueManager;
 
 use super::*;

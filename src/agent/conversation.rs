@@ -952,7 +952,7 @@ impl Chat {
         Ok(vec![])
     }
 
-    pub(super) fn handle_update(&mut self, u: &Value) {
+    pub(crate) fn handle_update(&mut self, u: &Value) {
         if self.subagent_update(u) {
             return;
         }
