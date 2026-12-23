@@ -362,6 +362,11 @@ pub struct Popup {
     sense: Sense,
 }
 impl Popup {
+    /// Tells the menu that `ui` draws about a card next to it.
+    pub fn beside(ui: &Ui, card: Rect) {
+        let id = ui.layer_id().id;
+        ui.ctx().data_mut(|data| data.insert_temp(id.with("beside"), Some(card)));
+    }
     pub fn default_response_id(r: &Response) -> Id {
         r.id.with("popup")
     }
@@ -475,7 +480,11 @@ impl Popup {
             id,
         );
         let last = ctx.memory(|m| m.previous.iter().find(|(l, _)| *l == layer).map(|(_, r)| *r));
-        let size = last.map_or(vec2(self.width, 100.), |r| r.size());
+        // A card next to the menu takes part in clicks and in the width, but does not move the menu.
+        let size = last.map_or(vec2(self.width, 100.), |r| {
+            let own = ctx.data(|data| data.get_temp::<f32>(id.with("own_height")));
+            vec2(r.width(), own.unwrap_or(r.height()))
+        });
         let mut p = match self.align {
             RectAlign::BottomStart => rect.left_bottom() + vec2(0., self.gap),
             RectAlign::BottomEnd => rect.right_bottom() + vec2(-size.x, self.gap),
@@ -507,7 +516,14 @@ impl Popup {
         if let Some(released) = released {
             ctx.input_mut(|i| i.pointer.released = released);
         }
-        let r = result.response.rect;
+        let own = result.response.rect;
+        let beside = ctx.data_mut(|data| {
+            data.insert_temp(id.with("own_height"), own.height());
+            let beside = data.get_temp::<Option<Rect>>(id.with("beside")).flatten();
+            data.insert_temp(id.with("beside"), None::<Rect>);
+            beside
+        });
+        let r = beside.map_or(own, |beside| own.union(beside));
         ctx.memory_mut(|m| {
             m.areas.retain(|(l, _)| *l != layer);
             m.areas.push((layer, r));
@@ -825,6 +841,33 @@ mod tests {
         frame(200., 900., false);
         frame(200., 900., false);
         assert_eq!(frame(150., 900., true), 250.);
+    }
+
+    #[test]
+    fn a_card_beside_a_menu_does_not_move_it() {
+        let ctx = Context::default();
+        let id = Id::unique("beside");
+        let top = |card: f32| {
+            let mut top = 0.;
+            for _ in 0..3 {
+                let screen = Rect::from_min_size(Pos2::ZERO, vec2(800., 600.));
+                let input = RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let button = ui.interact(Rect::from_min_size(pos2(20., 560.), vec2(60., 24.)), id, Sense::click());
+                    Popup::open_id(ui.ctx(), Popup::default_response_id(&button));
+                    Popup::menu(&button).show(|ui| {
+                        let (list, _) = ui.allocate_exact_size(vec2(200., 300.), Sense::hover());
+                        Popup::beside(ui, Rect::from_min_max(list.right_bottom() - vec2(0., card), list.right_bottom() + vec2(200., 0.)));
+                        top = list.top();
+                    });
+                });
+                output.textures_delta.clear();
+            }
+            top
+        };
+        let low = top(200.);
+        assert_eq!(low, top(520.));
+        assert!(low > 200.);
     }
 
     #[test]

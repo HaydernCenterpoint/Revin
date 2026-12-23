@@ -22,7 +22,8 @@ macro_rules! logo {
 
 impl Logo {
     fn paint(self, ui: &Ui, center: Pos2, size: f32) {
-        let key = Id::unique(("model-logo", self.key));
+        let light = theme::is_light();
+        let key = Id::unique(("model-logo", self.key, light));
         let texture = ui.ctx().data(|data| data.get_temp::<TextureHandle>(key));
         let texture = match texture {
             Some(texture) => texture,
@@ -31,7 +32,11 @@ impl Logo {
                     return;
                 };
                 let size = [image.width() as usize, image.height() as usize];
-                let pixels = ColorImage::from_rgba_unmultiplied(size, &image.to_rgba8());
+                let mut image = image.to_rgba8();
+                if light {
+                    darken_white(&mut image);
+                }
+                let pixels = ColorImage::from_rgba_unmultiplied(size, &image);
                 let texture = ui
                     .ctx()
                     .load_texture(self.key, pixels, TextureOptions::LINEAR);
@@ -46,6 +51,20 @@ impl Logo {
             Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
             Color32::WHITE,
         );
+    }
+}
+
+/// The white parts of a logo that is mostly white would vanish on a light theme.
+fn darken_white(image: &mut image::RgbaImage) {
+    let white = |p: &image::Rgba<u8>| p.0[..3].iter().all(|part| *part > 200);
+    let solid = || image.pixels().filter(|p| p.0[3] > 128);
+    if solid().filter(|p| white(p)).count() * 3 < solid().count() * 2 {
+        return;
+    }
+    for pixel in image.pixels_mut() {
+        if white(pixel) {
+            pixel.0[..3].copy_from_slice(&[24, 25, 29]);
+        }
     }
 }
 
@@ -107,6 +126,8 @@ pub struct PickerState {
     pub free_only: bool,
     pub inspected: Option<String>,
     pub effort_open: bool,
+    /// How tall the detail card of a model is, once it was drawn.
+    heights: std::collections::HashMap<(String, bool), f32>,
     was_open: bool,
 }
 
@@ -2223,11 +2244,10 @@ pub fn show_menu(
         };
 
         let mut close_now = false;
+        let mut list = Rect::NOTHING;
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.;
-
             // LEFT CARD: Search + Adaptive/Fusion + Pinned + Recently Used + Recommended + All Models.
-            card_style()
+            let card = card_style()
                 .inner_margin(Margin::symmetric(8, 8))
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
@@ -2457,13 +2477,27 @@ pub fn show_menu(
                     });
                 });
 
+            list = card.response.rect;
+        });
+
             // RIGHT FLYOUT CARD: Live detail card for the hovered/selected model.
             if !custom
                 && let Some(inspected_name) = state.inspected.clone()
                 && let Some(group) = all_groups.iter().find(|g| g.base_name == inspected_name)
             {
-                ui.vertical(|ui| {
-                    ui.add_space(28.);
+                // It lines up with the list, and grows upwards when the list hangs above its button.
+                let screen = ui.ctx().content_rect().shrink(5.);
+                let limit = if list.top() < anchor.rect.top() { list.bottom() } else { screen.bottom() };
+                let key = (inspected_name, state.effort_open);
+                let height = state.heights.get(&key).copied();
+                let top = (list.top() + 28.).min(limit - height.unwrap_or(0.)).max(screen.top());
+                let place = Rect::from_min_max(pos2(list.right() + 8., top), pos2(screen.right(), screen.bottom()));
+                let mut side = ui.new_child(UiBuilder::new().id_salt("model_detail").max_rect(place));
+                if height.is_none() {
+                    // Its place is only known after this frame.
+                    side.set_opacity(0.);
+                }
+                side.vertical(|ui| {
                     paint_detail_card(
                         ui,
                         state,
@@ -2480,8 +2514,13 @@ pub fn show_menu(
                         &mut out,
                     );
                 });
+                let card = side.min_rect();
+                if height != Some(card.height()) {
+                    state.heights.insert(key, card.height());
+                    ui.ctx().request_repaint();
+                }
+                Popup::beside(ui, card);
             }
-        });
 
         if close_now {
             ui.close();
@@ -2509,6 +2548,17 @@ mod tests {
                 assert!(model.width() >= 100.);
                 assert!(composer.contains_rect(model));
             }
+        }
+    }
+
+    #[test]
+    fn white_logos_turn_dark_and_colored_ones_stay() {
+        let load = |logo: Logo| image::load_from_memory(logo.bytes).unwrap().to_rgba8();
+        for (logo, changes) in [(logo!("openai"), true), (logo!("kimi"), true), (logo!("claude"), false), (logo!("gemini"), false)] {
+            let before = load(logo);
+            let mut after = before.clone();
+            darken_white(&mut after);
+            assert_eq!(before != after, changes, "{}", logo.key);
         }
     }
 
