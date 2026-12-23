@@ -110,6 +110,8 @@ pub struct Preferences {
     pub queue: bool,
     /// Sessions that are done and not looked at give their memory back.
     pub sleep_sessions: bool,
+    /// The user took GitHub away from Revin, although Git is signed in.
+    pub github_off: bool,
     pub animated_bg: bool,
     #[serde(default)]
     /// Older setting that could only turn the horizon on. `horizon` replaces it.
@@ -157,6 +159,7 @@ impl Default for Preferences {
             word_wrap: false,
             queue: true,
             sleep_sessions: true,
+            github_off: false,
             animated_bg: true,
             horizon_bg: false,
             horizon: None,
@@ -469,6 +472,32 @@ fn university_icon(p: &Painter, center: Pos2) {
 }
 
 impl App {
+    fn github_connection(&mut self, ui: &mut Ui) {
+        section(ui, "GitHub", |ui| {
+            let login = self.github.login.clone();
+            let connected = !login.is_empty();
+            let title = if connected { format!("Connected as @{login}") } else { "GitHub account".to_owned() };
+            let about = if self.github.connecting() {
+                "Finish signing in in your browser"
+            } else {
+                "Shows your contributions and pull requests on Home and in Review"
+            };
+            let slot = settings_row(ui, &title, about, 92.);
+            if self.github.connecting() {
+                ui.place(slot, Spinner::new().size(16.));
+            } else if connected {
+                if ui.place(slot, Button::new(RichText::new("Disconnect").size(13.))).clicked() {
+                    self.disconnect_github();
+                }
+            } else {
+                let label = RichText::new("Connect").size(13.).color(theme::on_primary());
+                if ui.place(slot, Button::new(label).fill(theme::primary())).clicked() {
+                    self.connect_github();
+                }
+            }
+        });
+    }
+
     fn app_controls(&mut self, ui: &mut Ui) {
         let general = card_frame().inner_margin(Margin::symmetric(18, 11));
         account::section_with_frame(ui, "General", general, |ui| {
@@ -521,8 +550,6 @@ impl App {
         section(ui, "Extensions", |ui| self.marketplace_settings(ui));
         section(ui, "Notifications", |ui| self.alert_settings(ui));
         section(ui, "Chat", |ui| self.chat_settings(ui));
-        section(ui, "Phone", |ui| self.remote_settings(ui));
-        section(ui, "Discord", |ui| self.presence_settings(ui));
         section(ui, "Devin Local", |ui| self.devin_local_settings(ui));
         section(ui, "Agents", |ui| self.agents_settings(ui));
     }
@@ -838,6 +865,7 @@ impl App {
         );
         ui.add_space(28.);
         let connections = format!("{DEVIN_WEB}/account/connections");
+        self.github_connection(ui);
         const IMESSAGE: &str = "iMessage";
         const CHATGPT: &str = "ChatGPT subscription";
         for (group, title, detail, action) in [
@@ -1314,6 +1342,8 @@ impl App {
             ("Review pull requests", Action::View(View::Review)),
             ("Inbox", Action::Inbox),
             ("App Settings", Action::Settings(SettingsTab::Desktop)),
+            ("Discord", Action::Settings(SettingsTab::Discord)),
+            ("Phone", Action::Settings(SettingsTab::Phone)),
             (
                 "Notifications",
                 Action::Settings(SettingsTab::Notifications),

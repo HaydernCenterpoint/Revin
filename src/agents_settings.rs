@@ -97,6 +97,30 @@ enum Pick {
 }
 
 impl App {
+    pub(super) fn load_agent_icons(&mut self) {
+        if !self.desktop.agent_store.started {
+            let dir = self.agents_dir();
+            self.desktop.agent_store.refresh(&self.ctx, dir, false);
+        }
+    }
+
+    /// The logo of an agent: its maker's in color, or the one from the registry.
+    pub(super) fn paint_agent(&self, ui: &Ui, center: Pos2, size: f32, id: &str, name: &str) {
+        let known = model_picker::paint_known_brand(ui, center, size, name)
+            || model_picker::paint_known_brand(ui, center, size, id);
+        if known {
+            return;
+        }
+        match self.desktop.agent_store.icons.get(id) {
+            Some(icon) => {
+                let place = Rect::from_center_size(center, Vec2::splat(size + 1.));
+                let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+                ui.painter().image(icon.id(), place, uv, theme::fg());
+            }
+            None => snapicon::paint(ui.painter(), center, Icon::Terminal, size - 1., theme::fg2(), 0.),
+        }
+    }
+
     /// New local sessions use an agent other than Devin.
     pub(super) fn third_party_agent(&self) -> bool {
         self.send_target() == SendTarget::Local

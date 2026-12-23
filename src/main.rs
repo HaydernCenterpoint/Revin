@@ -837,8 +837,28 @@ impl App {
         self.want_call = self.chatting;
     }
 
+    pub fn connect_github(&mut self) {
+        if !self.github.connecting() {
+            self.prefs.desktop.github_off = false;
+            self.save_prefs();
+            self.github.connect(self.ctx.clone());
+        }
+    }
+
+    /// Git stays signed in. Only Revin stops using the account.
+    pub fn disconnect_github(&mut self) {
+        self.prefs.desktop.github_off = true;
+        self.prefs.desktop.activity_source = desktop::ActivitySource::Devin;
+        self.save_prefs();
+        self.github = Default::default();
+        self.desktop.activity_panel = false;
+    }
+
     /// Reloads GitHub PRs for the signed-in user and for every repo a local session ran in.
     pub fn refresh_github(&mut self) {
+        if self.prefs.desktop.github_off {
+            return;
+        }
         let mut repos = vec![self.folder.clone()];
         repos.extend(self.hub.sessions.iter().map(|s| s.cwd.clone()));
         repos.sort();

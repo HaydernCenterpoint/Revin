@@ -211,7 +211,7 @@ pub(crate) fn run() {
         args = vec!["list".into()];
     }
     let text = send(&args).unwrap_or_else(|_| {
-        "Error: Revin is not open on this computer, or its phone setting is off (Settings > App Settings > Phone)."
+        "Error: Revin is not open on this computer, or its phone setting is off (Settings > Phone)."
             .to_owned()
     });
     let mut out = io::stdout().lock();

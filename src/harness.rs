@@ -408,23 +408,43 @@ impl App {
                 .find(|(id, _)| *id == picked)
                 .map_or("Devin Local", |(_, name)| name)
         };
-        let Some(button) = tray_button(ui, x, end, y, Icon::Bot, current, true, "Agent") else {
+        if !agents.is_empty() {
+            self.load_agent_icons();
+        }
+        let own_model = self.prefs.aicore.model.clone();
+        let logo_at = pos2(*x + 15., y);
+        let Some(button) = tray_button(ui, x, end, y, None, current, true, "Agent") else {
             return;
         };
+        let paint = |ui: &Ui, at: Pos2, id: &str, name: &str| match id {
+            "aicore" if !model_picker::paint_known_brand(ui, at, 14., &own_model) => {
+                snapicon::paint(ui.painter(), at, Icon::Wrench, 13.5, theme::fg2(), 0.);
+            }
+            "aicore" => {}
+            _ => self.paint_agent(ui, at, 14., id, name),
+        };
+        let shown = if aicore { "aicore" } else { &picked };
+        paint(ui, logo_at, shown, current);
         let mut choice = None;
         motion::menu(&button, 236., |ui| {
             let devin = !aicore && !agents.iter().any(|(id, _)| *id == picked);
-            if menu_row(ui, Icon::Bot, "Devin Local", devin) {
+            let row = |ui: &mut Ui, id: &str, name: &str, on: bool| {
+                let at = pos2(ui.max_rect().left() + 15., ui.cursor().top() + 15.);
+                let clicked = menu_row(ui, None, name, on);
+                paint(ui, at, id, name);
+                clicked
+            };
+            if row(ui, "devin", "Devin Local", devin) {
                 choice = Some((SendTarget::Local, String::new()));
                 ui.close();
             }
             for (id, name) in &agents {
-                if menu_row(ui, Icon::Terminal, name, !aicore && *id == picked) {
+                if row(ui, id, name, !aicore && *id == picked) {
                     choice = Some((SendTarget::Local, id.clone()));
                     ui.close();
                 }
             }
-            if menu_row(ui, Icon::Wrench, "aicore · your own model", aicore) {
+            if row(ui, "aicore", "aicore · your own model", aicore) {
                 choice = Some((SendTarget::Aicore, picked.clone()));
                 ui.close();
             }
@@ -525,7 +545,7 @@ fn tray_button(
     x: &mut f32,
     end: f32,
     y: f32,
-    icon: Icon,
+    icon: impl Into<Option<Icon>>,
     label: &str,
     chevron: bool,
     tip: &str,
@@ -541,7 +561,9 @@ fn tray_button(
     let resp = hit(ui, r, tip).on_hover_text(tip);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let ink = theme::sub().lerp_to_gamma(theme::fg(), motion::hover(ui.ctx(), &resp));
-    snapicon::paint(ui.painter(), pos2(r.left() + 15., y), icon, 14., ink, 0.);
+    if let Some(icon) = icon.into() {
+        snapicon::paint(ui.painter(), pos2(r.left() + 15., y), icon, 14., ink, 0.);
+    }
     ui.painter().text(
         pos2(r.left() + 28., y),
         Align2::LEFT_CENTER,
@@ -555,10 +577,12 @@ fn tray_button(
     Some(resp)
 }
 
-fn menu_row(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> bool {
+fn menu_row(ui: &mut Ui, icon: impl Into<Option<Icon>>, label: &str, selected: bool) -> bool {
     let (r, resp) = hover_row(ui, 30.);
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
-    snapicon::paint(ui.painter(), pos2(r.left() + 15., r.center().y), icon, 13.5, theme::fg2(), 0.);
+    if let Some(icon) = icon.into() {
+        snapicon::paint(ui.painter(), pos2(r.left() + 15., r.center().y), icon, 13.5, theme::fg2(), 0.);
+    }
     centered_label(
         ui,
         pos2(r.left() + 32., r.center().y),

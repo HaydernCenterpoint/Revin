@@ -68,6 +68,15 @@ fn darken_white(image: &mut image::RgbaImage) {
     }
 }
 
+/// Paints the logo that goes with a name. Returns whether there is one.
+pub fn paint_known_brand(ui: &Ui, center: Pos2, size: f32, name: &str) -> bool {
+    let brand = identify(name, "", "");
+    if let Some(brand) = &brand {
+        brand.model.paint(ui, center, size);
+    }
+    brand.is_some()
+}
+
 /// The logo of a company or model family, by name.
 pub fn paint_brand(ui: &Ui, center: Pos2, size: f32, name: &str) {
     match identify(name, "", "") {
@@ -88,7 +97,7 @@ fn identify(id: &str, name: &str, family: &str) -> Option<Brand> {
             let (provider, model) = match token {
                 "claude" | "anthropic" | "sonnet" | "opus" | "haiku" => ("Anthropic", logo!("claude")),
                 "openai" | "gpt" | "chatgpt" | "codex" | "o1" | "o3" | "o4" => ("OpenAI", logo!("openai")),
-                "gemini" | "gemma" | "google" => ("Google", logo!("gemini")),
+                "gemini" | "gemma" | "google" | "antigravity" => ("Google", logo!("gemini")),
                 "grok" | "xai" => ("xAI", logo!("grok")),
                 "meta" | "llama" => ("Meta", logo!("meta")),
                 "mistral" | "mixtral" | "codestral" | "devstral" => ("Mistral AI", logo!("mistral")),

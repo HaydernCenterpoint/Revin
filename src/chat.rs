@@ -374,8 +374,13 @@ impl App {
             self.desktop.merge_effect = Some(std::time::Instant::now());
         }
         self.github.poll_activity();
+        match self.github.poll_sign_in() {
+            Some(Ok(())) => self.refresh_github(),
+            Some(Err(error)) => self.notice = error,
+            None => {}
+        }
         // Load GitHub PRs once the local sessions (and their repos) are known, then every few minutes.
-        if self.github.stale() && !self.hub.loading {
+        if self.github.stale() && !self.hub.loading && !self.prefs.desktop.github_off {
             self.refresh_github();
         }
         self.terminal.poll();

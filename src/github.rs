@@ -38,6 +38,26 @@ fn git(args: &[&str], dir: &Path, input: Option<&str>) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Lets the user sign in to GitHub in the browser. Git keeps the token, as it does for `git push`.
+fn sign_in() -> Result<(), String> {
+    let mut cmd = Command::new("git");
+    let out = crate::platform::background(&mut cmd)
+        .args(["credential-manager", "github", "login", "--browser"])
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| "Install Git first, then connect GitHub.".to_owned())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let error = String::from_utf8_lossy(&out.stderr).into_owned();
+    if error.contains("is not a git command") {
+        return Err("Install Git Credential Manager first, then connect GitHub.".into());
+    }
+    let line = error.lines().map(str::trim).find(|line| !line.is_empty());
+    Err(format!("GitHub was not connected. {}", line.unwrap_or("The sign-in was not finished.")))
+}
+
 /// GitHub token stored by Git Credential Manager, trying each saved GitHub account.
 fn credential_token() -> Option<String> {
     let home = std::env::temp_dir();
@@ -682,9 +702,30 @@ pub struct GithubPrs {
     pub activity_loading: bool,
     pub activity_error: String,
     activity_rx: Option<Receiver<Result<GithubActivity, String>>>,
+    sign_in_rx: Option<Receiver<Result<(), String>>>,
 }
 
 impl GithubPrs {
+    pub fn connecting(&self) -> bool {
+        self.sign_in_rx.is_some()
+    }
+
+    /// Uses the account Git already knows, or asks the user to sign in.
+    pub fn connect(&mut self, ctx: Context) {
+        let (tx, rx) = mpsc::channel();
+        self.sign_in_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(github_token().map(|_| ()).or_else(|_| sign_in()));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn poll_sign_in(&mut self) -> Option<Result<(), String>> {
+        let result = self.sign_in_rx.as_ref()?.try_recv().ok()?;
+        self.sign_in_rx = None;
+        Some(result)
+    }
+
     pub fn refresh_activity(&mut self, ctx: Context, target: &str) {
         let normalized = match normalize_username(target) {
             Ok(v) => v,

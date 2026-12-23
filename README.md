@@ -197,7 +197,7 @@ an `mcpServers` object.
 
 This is experimental. It uses Devin's [Local Hands](https://docs.devin.ai/work-with-devin/local-hands), so it needs a Devin account, and Revin has to stay open.
 
-1. In Revin, turn on **Settings → App Settings → Phone**.
+1. In Revin, turn on **Settings → Phone**.
 2. In the Devin app on your phone, start a Cloud session and write
    `Connect to my computer and run revin-remote`.
 3. Ask for what you want, such as "start a session in my-app and fix the login".

@@ -167,7 +167,6 @@ impl App {
             || self.github.activity.is_some()
             || self.github.activity_loading
             || !self.github.activity_error.is_empty()
-            || self.prefs.desktop.activity_source == desktop::ActivitySource::Github
             || !self.github.login.is_empty()
                 && self
                     .github
@@ -753,13 +752,18 @@ impl App {
         map
     }
 
+    /// GitHub only counts while an account is connected.
+    fn activity_source(&self) -> desktop::ActivitySource {
+        if self.github.login.is_empty() { desktop::ActivitySource::Devin } else { self.prefs.desktop.activity_source }
+    }
+
     /// Interactive Activity heatmap supporting Devin activity and per-day GitHub contributions.
     pub(super) fn activity_card(&mut self, ui: &mut Ui, r: Rect) {
         use desktop::ActivitySource;
         let icon = self.card(ui, r, "Activity");
         art::glyph(ui.painter(), icon, '\u{e787}', 12.5, theme::fg2());
         let wide = r.width() >= 480.;
-        let source = self.prefs.desktop.activity_source;
+        let source = self.activity_source();
 
         // Header controls: source toggle (Devin | GitHub) and loader/account panel trigger.
         let github_connected = !self.github.login.is_empty();
@@ -788,7 +792,25 @@ impl App {
         };
         let seg_r = rect(pos2(seg_right - seg_w, r.top() + 9.), seg_w, 24.);
 
+        if !github_connected {
+            let busy = self.github.connecting();
+            let label = if busy { "Waiting for GitHub…" } else { "Connect GitHub" };
+            let width = text_width(ui, label, FontId::proportional(11.5)) + 36.;
+            let button = rect(pos2(r.right() - 14. - width, r.top() + 9.), width, 24.);
+            let resp = hit(ui, button, "connect_github").on_hover_text("Show your GitHub contributions here");
+            ui.painter().rect_filled(button, 7, theme::surface_alt());
+            ui.painter().rect_filled(button, 7, motion::hover_fill(ui.ctx(), &resp, 14));
+            ui.painter().rect_stroke(button, 7, Stroke::new(1., theme::border_subtle()), StrokeKind::Inside);
+            let ink = if busy { theme::sub() } else { theme::fg2() };
+            art::icon_resp(ui, button.left_center() + vec2(14., 0.), snapicon::Icon::Link, 12., ink, &resp);
+            centered_label(ui, button.left_center() + vec2(25., 0.), label, FontId::proportional(11.5), ink, width);
+            if resp.clicked() && !busy {
+                self.connect_github();
+            }
+        }
+
         // Segmented source pill: Devin | GitHub.
+        if github_connected {
         ui.painter().rect_filled(seg_r, 7, theme::surface_alt());
         ui.painter().rect_stroke(
             seg_r,
@@ -881,6 +903,7 @@ impl App {
                 theme::fg2().lerp_to_gamma(theme::fg(), active_t),
             );
             focus_outline(ui.painter(), *btn_r, 5, resp);
+        }
         }
 
         // Loader / GitHub switcher panel toggle button (shown only when logged into GitHub).
@@ -1061,7 +1084,7 @@ impl App {
             grid_top = panel_r.bottom() + 8.;
         }
 
-        let source = self.prefs.desktop.activity_source;
+        let source = self.activity_source();
         let parse = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok();
         let grid_bottom = r.bottom() - 32.;
 

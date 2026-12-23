@@ -13,6 +13,8 @@ pub enum SettingsTab {
     Shortcuts,
     Analytics,
     Desktop,
+    Discord,
+    Phone,
     Connections,
     Notifications,
     Directory,
@@ -42,6 +44,8 @@ impl SettingsTab {
                     p.circle_filled(center + vec2(x, -0.5), 0.75, color);
                 }
             }
+            Self::Discord => art::icon_resp(ui, center, snapicon::Icon::MessageCircle, 14., theme::fg2(), response),
+            Self::Phone => art::icon_resp(ui, center, snapicon::Icon::Phone, 13.5, theme::fg2(), response),
             Self::Connections => {
                 for x in [-3.5, 3.5] {
                     for y in [-3.5, 3.5] {
@@ -74,7 +78,7 @@ impl SettingsTab {
     }
 }
 
-fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 13] {
+fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 15] {
     [
         (
             SettingsTab::Account,
@@ -117,6 +121,18 @@ fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static s
             '\u{e713}',
             if desktop { "App Settings" } else { "Desktop" },
             "Desktop, themes, background, interface scale, zoom, editor, wrapping, icon, extensions, agents, notifications, sound, enter key, queue, reasoning, links, pull requests, text size, permissions, allow, deny, subagents, computer use, gitignore and instructions",
+        ),
+        (
+            SettingsTab::Discord,
+            '\u{e8bd}',
+            "Discord",
+            "Rich presence, status, profile, activity, otter, button",
+        ),
+        (
+            SettingsTab::Phone,
+            '\u{e717}',
+            "Phone",
+            "Remote, mobile, Devin Cloud, connect, revin-remote",
         ),
         (
             SettingsTab::Organization,
@@ -1069,6 +1085,8 @@ impl App {
                         self.settings_analytics(ui, !desktop || subtitle_width < 460.)
                     }
                     SettingsTab::Desktop => self.desktop_settings(ui),
+                    SettingsTab::Discord => section(ui, "On your profile", |ui| self.presence_settings(ui)),
+                    SettingsTab::Phone => section(ui, "Devin on your phone", |ui| self.remote_settings(ui)),
                     SettingsTab::Appearance => self.appearance_settings(ui),
                     SettingsTab::Connections => {
                         if desktop && !mirroring && ui.button("Access Mirroring").clicked() {
@@ -1633,9 +1651,9 @@ impl App {
             _ => "Not signed in".into(),
         };
         let github = if self.github.login.is_empty() {
-            "Not connected. Sign in to GitHub with Git to show your PRs.".to_string()
+            "Not connected. Connect it under Connections.".to_string()
         } else {
-            format!("{} (from Git Credential Manager)", self.github.login)
+            format!("@{}", self.github.login)
         };
         let org = if b.org_name.is_empty() {
             "Not connected".to_string()

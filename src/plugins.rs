@@ -316,6 +316,48 @@ impl Default for Plugins {
     }
 }
 
+impl Plugins {
+    /// The name and logo of an installed plugin, as the marketplace shows them.
+    pub(super) fn look(&self, plugin: &agent::hub::PluginItem) -> (String, Option<&TextureHandle>) {
+        let listed = self.list.iter().find(|item| item.id == plugin.name);
+        (listed.map_or_else(|| plugin.title(), |item| item.name.clone()), self.logos.get(&plugin.name))
+    }
+}
+
+/// Logos are drawn for light backgrounds.
+pub(super) fn paint_logo(ui: &Ui, logo: &TextureHandle, tile: Rect, corner: u8) {
+    ui.painter().rect_filled(tile, corner, Color32::WHITE);
+    let size = logo.resolution_vec2();
+    let place = Rect::from_center_size(tile.center(), size * (tile.width() * 0.78 / size.max_elem()));
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    ui.painter().image(logo.id(), place, uv, Color32::WHITE);
+}
+
+/// A quiet dropdown below the search. Returns the entry that was picked.
+fn filter_menu(ui: &mut Ui, icon: Icon, shown: &str, entries: &[(String, bool)]) -> Option<usize> {
+    let font = FontId::proportional(12.5);
+    let width = text_width(ui, shown, font.clone()) + 50.;
+    let (r, _) = ui.allocate_exact_size(vec2(width, 28.), Sense::hover());
+    let resp = hit(ui, r, &format!("plugin_filter_{icon:?}"));
+    ui.painter().rect_filled(r, 7, motion::hover_fill(ui.ctx(), &resp, 16));
+    let y = r.center().y;
+    art::icon_resp(ui, pos2(r.left() + 14., y), icon, 12.5, theme::fg2(), &resp);
+    centered_label(ui, pos2(r.left() + 26., y), shown, font, theme::fg(), width);
+    art::chevron(ui.painter(), pos2(r.right() - 11., y), vec2(0., 1.), theme::fg2());
+    let mut picked = None;
+    motion::menu(&resp, 220., |ui| {
+        ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+            for (i, (name, on)) in entries.iter().enumerate() {
+                if ui.selectable_label(*on, name).clicked() {
+                    picked = Some(i);
+                    ui.close();
+                }
+            }
+        });
+    });
+    picked
+}
+
 impl App {
     fn load_marketplace(&mut self, force: bool) {
         let store = &mut self.desktop.plugins;
@@ -410,7 +452,7 @@ impl App {
         ui.add_space(10.);
         let width = ui.available_width();
         let (bar, _) = ui.allocate_exact_size(vec2(width, 32.), Sense::hover());
-        let field = rect(bar.min, (width - 300.).clamp(120., 330.), 30.);
+        let field = rect(bar.min, width.min(400.), 30.);
         let search = search_field(ui, field, &mut self.skill_filter, "Search plugins");
         if focus {
             search.request_focus();
@@ -420,42 +462,25 @@ impl App {
         keywords.sort();
         keywords.dedup();
         let mut keyword = store.keyword.clone();
-        let mut picks = child(
-            ui,
-            Rect::from_min_max(pos2(field.right() + 10., bar.top()), bar.max),
-            "plugin_filters",
-        );
-        picks.horizontal(|ui| {
-            let any = "All categories";
-            ComboBox::from_id_salt("plugin_category")
-                .width(140.)
-                .selected_text(if keyword.is_empty() { any } else { &keyword })
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(keyword.is_empty(), any).clicked() {
-                        keyword.clear();
-                    }
-                    for word in keywords {
-                        if ui.selectable_label(keyword == *word, word).clicked() {
-                            keyword = word.clone();
-                        }
-                    }
-                });
+        ui.add_space(2.);
+        ui.horizontal(|ui| {
+            let any = "All categories".to_owned();
+            let mut entries = vec![(any.clone(), keyword.is_empty())];
+            entries.extend(keywords.iter().map(|word| ((*word).clone(), keyword == **word)));
+            let shown = if keyword.is_empty() { any } else { keyword.clone() };
+            if let Some(i) = filter_menu(ui, Icon::Folder, &shown, &entries) {
+                keyword = i.checked_sub(1).map(|i| keywords[i].clone()).unwrap_or_default();
+            }
             let names = [
                 (Filter::All, "All statuses"),
                 (Filter::Active, "Active"),
                 (Filter::Inactive, "Inactive"),
             ];
             let shown = names.iter().find(|(value, _)| *value == store.filter).unwrap().1;
-            ComboBox::from_id_salt("plugin_status")
-                .width(120.)
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    for (value, name) in names {
-                        if ui.selectable_label(store.filter == value, name).clicked() {
-                            store.filter = value;
-                        }
-                    }
-                });
+            let entries = names.map(|(value, name)| (name.to_owned(), value == store.filter));
+            if let Some(i) = filter_menu(ui, Icon::CircleCheck, shown, &entries) {
+                store.filter = names[i].0;
+            }
         });
         store.keyword = keyword.clone();
         ui.add_space(12.);
@@ -511,7 +536,7 @@ impl App {
                                 (plugin.state.replace('_', " "), theme::sub())
                             };
                             let logo = store.logos.get(&plugin.name);
-                            if card(ui, &plugin.name, logo, &plugin.title(), &note, ink) {
+                            if card(ui, &plugin.name, logo, &store.look(plugin).0, &note, ink) {
                                 open = Some(Detail::Installed(plugin.name.clone()));
                             }
                         }
@@ -520,7 +545,7 @@ impl App {
                 ui.add_space(20.);
             }
             if store.filter == Filter::All {
-                page = heading(ui, "Marketplace", Some("View on GitHub"));
+                page = heading(ui, "Marketplace", Some("View on GitHub  ↗"));
                 if store.loading && store.list.is_empty() {
                     ui.label(RichText::new("Loading the marketplace…").size(12.5).color(theme::sub()));
                 } else if !store.error.is_empty() {
@@ -796,13 +821,7 @@ fn card(
     let resp = hit(ui, row, &format!("plugin_{id}"));
     let tile = Rect::from_center_size(row.left_center() + vec2(24., 0.), Vec2::splat(36.));
     if let Some(logo) = logo {
-        // Logos are drawn for light backgrounds.
-        ui.painter().rect_filled(tile, 8, Color32::WHITE);
-        let size = logo.resolution_vec2();
-        let size = size * (28. / size.max_elem());
-        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-        let place = Rect::from_center_size(tile.center(), size);
-        ui.painter().image(logo.id(), place, uv, Color32::WHITE);
+        paint_logo(ui, logo, tile, 8);
     } else {
         ui.painter().rect_filled(tile, 8, theme::desktop_card());
         snapicon::paint(ui.painter(), tile.center(), Icon::Zap, 17., theme::fg2(), 0.);

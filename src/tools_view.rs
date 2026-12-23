@@ -27,7 +27,7 @@ impl ToolsTab {
 }
 
 const CUSTOMIZE: &[(ToolsTab, Icon, &str, &str)] = &[
-    (Plugins, Icon::Folder, "Plugins", "plugins"),
+    (Plugins, Icon::Sliders, "Plugins", "plugins"),
     (Skills, Icon::Zap, "Skills", "skills"),
     (Mcp, Icon::Wrench, "MCPs", "mcps"),
     (Hooks, Icon::Code, "Hooks", "hooks"),
@@ -42,17 +42,12 @@ pub(super) const HOSTED: &[(Icon, &str, &str)] = &[
     (Icon::Cloud, "Cloud Setup", "/customize?tab=cloud-setup"),
 ];
 
-fn navigation_item(ui: &mut Ui, compact: bool, icon: Icon, label: &str, active: bool) -> Response {
+fn navigation_item(ui: &mut Ui, compact: bool, icon: impl Into<Option<Icon>>, label: &str, active: bool) -> Response {
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
     selection_fill(ui, row, &response, active);
-    art::icon_resp(
-        ui,
-        row.left_center() + vec2(17., 0.),
-        icon,
-        14.,
-        theme::fg2(),
-        &response,
-    );
+    if let Some(icon) = icon.into() {
+        art::icon_resp(ui, row.left_center() + vec2(17., 0.), icon, 14., theme::fg2(), &response);
+    }
     if compact {
         return response.on_hover_text(label);
     }
@@ -351,11 +346,7 @@ impl App {
                     centered_label(
                         ui,
                         header.left_center() + vec2(10., 0.),
-                        &if self.hub.plugins.is_empty() {
-                            "Installed".to_owned()
-                        } else {
-                            format!("Installed  {}", self.hub.plugins.len())
-                        },
+                        "Your plugins",
                         semi(13.),
                         theme::fg(),
                         header.width() - 42.,
@@ -374,9 +365,14 @@ impl App {
                     let mut selected = None;
                     for plugin in &self.hub.plugins {
                         let active = self.tools_tab == Plugins && self.skill_filter == plugin.name;
-                        if navigation_item(ui, false, Icon::Folder, &plugin.name, active).clicked()
-                        {
+                        let (title, logo) = self.desktop.plugins.look(plugin);
+                        let at = pos2(ui.max_rect().left() + 17., ui.cursor().top() + 15.);
+                        let icon = if logo.is_some() { None } else { Some(Icon::Zap) };
+                        if navigation_item(ui, false, icon, &title, active).clicked() {
                             selected = Some(plugin.name.clone());
+                        }
+                        if let Some(logo) = logo {
+                            plugins::paint_logo(ui, logo, Rect::from_center_size(at, Vec2::splat(17.)), 4);
                         }
                     }
                     if let Some(name) = selected {
@@ -400,27 +396,8 @@ impl App {
         let x = panel.center().x - width / 2.;
         let y = panel.top() + if panel.height() >= 560. { 123. } else { 30. };
         let plugins = self.tools_tab == Plugins;
-        let mut focus_filter = false;
-        if plugins {
-            centered_label(ui, pos2(x, y), name, semi(17.), theme::fg(), width - 120.);
-            let search = hit(
-                ui,
-                rect(pos2(x + width - 94., y - 14.), 28., 28.),
-                "customize_search",
-            )
-            .on_hover_text("Search plugins");
-            art::icon_resp(
-                ui,
-                search.rect.center(),
-                Icon::Search,
-                15.,
-                theme::fg2(),
-                &search,
-            );
-            focus_filter = search.clicked();
-        } else {
-            centered_label(ui, pos2(x, y), name, semi(17.), theme::fg(), width - 90.);
-        }
+        let title = if plugins { "Install plugins" } else { name };
+        centered_label(ui, pos2(x, y), title, semi(17.), theme::fg(), width - 90.);
         let refresh_x = x + width - if slug.is_empty() { 30. } else { 60. };
         let refresh = hit(
             ui,
@@ -472,7 +449,7 @@ impl App {
         // Filters use the centered column. The list also scrolls in the side margins.
         let viewport = Rect::from_x_y_ranges(panel.x_range(), bounds.y_range());
         body.set_clip_rect(viewport.intersect(ui.clip_rect()));
-        self.tool_content(&mut body, focus_filter);
+        self.tool_content(&mut body, false);
     }
 
     pub(super) fn tool_list(ui: &mut Ui, id: impl std::hash::Hash, contents: impl FnOnce(&mut Ui)) {
