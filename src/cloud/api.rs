@@ -4,7 +4,7 @@ use chrono::DateTime;
 use serde_json::Value;
 use std::sync::Mutex;
 
-pub const SET_PAT: &str = "Set DEVIN_PAT to a cog_ personal access token before starting Revin.";
+pub const SET_PAT: &str = "Choose Cloud on Home to sign in with a personal access token.";
 static PAT: Mutex<Option<String>> = Mutex::new(None);
 
 /// Called at startup before any worker threads or child processes exist.
@@ -22,6 +22,27 @@ fn valid_pat(value: &str) -> bool {
     value.strip_prefix("cog_").is_some_and(|key| {
         !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
     })
+}
+
+/// A candidate must pass /self before the UI can store or activate it.
+pub struct VerifiedPat(String);
+
+impl VerifiedPat {
+    pub fn check(token: String) -> Result<Self, String> {
+        if !valid_pat(&token) {
+            return Err("Enter a personal access token starting with cog_.".into());
+        }
+        Access::authenticate(format!("Bearer {token}"), "")?;
+        Ok(Self(token))
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    pub fn activate(self) {
+        *PAT.lock().unwrap() = Some(self.0);
+    }
 }
 
 pub fn configured() -> bool {
@@ -49,7 +70,9 @@ fn v3(auth: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Valu
     // A response body can contain sensitive information. Only report status.
     curl_json(method, &url, &headers, body).map_err(|error| {
         let status = error.split(':').next().unwrap_or_default();
-        if status.starts_with("HTTP ") {
+        if path == "self" && status == "HTTP 401" {
+            "Invalid or expired token. Create a new personal access token.".into()
+        } else if status.starts_with("HTTP ") {
             format!("Devin API request failed ({status})")
         } else {
             "Could not reach the Devin API or read its response.".into()
@@ -64,6 +87,10 @@ impl Access {
             let token = pat.as_deref().ok_or(SET_PAT)?;
             format!("Bearer {token}")
         };
+        Self::authenticate(authorization, org_hint)
+    }
+
+    fn authenticate(authorization: String, org_hint: &str) -> Result<Self, String> {
         // Service keys also start with cog_. Verify the principal before
         // forwarding a credential to ACP or operating on any organization.
         let identity = v3(&authorization, "GET", "self", None)?;
@@ -74,7 +101,7 @@ impl Access {
 
     fn from_identity(authorization: String, identity: &Value, selected: &str) -> Result<Self, String> {
         if identity["principal_type"] != "pat_user" {
-            return Err(SET_PAT.into());
+            return Err("Use a personal access token. Service keys cannot sign in to Cloud.".into());
         }
         let org = if selected.is_empty() {
             identity["devin_sessions_org_id"].as_str().unwrap_or_default()

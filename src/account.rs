@@ -2,6 +2,8 @@
 //! (account, organization, harness and about).
 use super::*;
 use agent::Auth;
+mod cloud_login;
+pub(crate) use cloud_login::CloudLogin;
 
 pub const DEVIN_WEB: &str = "https://app.devin.ai";
 
@@ -379,6 +381,8 @@ impl App {
         self.desktop = Default::default();
         self.bots_page = Default::default();
         self.prefs.desktop.board = Default::default();
+        self.cloud_login = CloudLogin::logout(self.prefs.cloud.remember_login);
+        self.prefs.cloud.remember_login = false;
         self.save_prefs();
         self.search.clear();
         self.focus_search = false;
@@ -399,7 +403,12 @@ impl App {
     }
 
     pub fn switch_account(&mut self) {
+        let cloud_only = cloud::api::configured() && !self.auth.is_ready();
         if self.reset_account_state() {
+            if cloud_only {
+                self.cloud_login.switch_to_cloud();
+                return;
+            }
             self.signing_in = true;
             self.auth = Auth::switch_account(self.ctx.clone());
         }
@@ -513,8 +522,12 @@ impl App {
             p.hline(from..=to, line, Stroke::new(1., theme::border_subtle()));
         }
         p.text(pos2(cx, line), Align2::CENTER_CENTER, "or", FontId::proportional(12.), theme::sub());
+        let cloud = Rect::from_center_size(pos2(cx, center + 119.), vec2(width, 40.));
+        if ui.put(cloud, Button::new("Sign in to Cloud")).clicked() {
+            self.cloud_login.open();
+        }
         let own = "Use your own model";
-        let own_r = Rect::from_center_size(pos2(cx, center + 119.), vec2(width, 40.));
+        let own_r = Rect::from_center_size(pos2(cx, center + 167.), vec2(width, 40.));
         p.rect_stroke(own_r, 6, Stroke::new(1., theme::border()), StrokeKind::Inside);
         if hit(ui, own_r, "login_aicore")
             .on_hover_text("Chat and code with any Anthropic or OpenAI-compatible API, no Devin account needed")
@@ -541,7 +554,7 @@ impl App {
             theme::sub(),
         );
 
-        let status_y = center + 178.;
+        let status_y = center + 226.;
         match &self.auth {
             Auth::Checking(_) => {
                 let message = if self.signing_in {
@@ -566,15 +579,6 @@ impl App {
                 p.galley(pos2(cx - text.size().x / 2., status_y - 8.), text, theme::red());
             }
             _ => {}
-        }
-        if area.height() > 450. {
-            let link = Rect::from_center_size(pos2(cx, center + 206.), vec2(width, 24.));
-            p.text(link.center(), Align2::CENTER_CENTER,
-                "For Cloud, set DEVIN_PAT to a cog_ token and restart",
-                FontId::proportional(12.), theme::primary());
-            if hit(ui, link, "cloud_pat_help").on_hover_text("Personal access token setup").clicked() {
-                cloud::open_url("https://docs.devin.ai/api-reference/personal-access-tokens");
-            }
         }
     }
 
@@ -1220,7 +1224,11 @@ impl App {
         }
 
         section(ui, "Devin Cloud", |ui| {
-            if self.cloud.loading {
+            if !cloud::api::configured() {
+                if ui.button("Sign in to Cloud").clicked() {
+                    self.cloud_login.open();
+                }
+            } else if self.cloud.loading {
                 ui.spinner();
             } else if self.cloud.snap.connected {
                 ui.label(format!("{} · {}", b.user_name, b.org_id));

@@ -172,7 +172,12 @@ the local Zig installation for GNU import libraries when available. Run
 - **Local** requires the `devin` CLI. Make it available on your `PATH` and sign
   in through the CLI or choose **Log in** in Revin.
 - **Cloud** requires a [personal access token](https://docs.devin.ai/api-reference/personal-access-tokens)
-  beginning with `cog_`. Set `DEVIN_PAT` in the environment that launches Revin.
+  beginning with `cog_`. Choose **Sign in to Cloud** on the welcome screen
+  or select **Cloud** on Home. Paste the token and
+  choose **Sign in**. **Remember me** saves it in the system keychain after
+  verification. **Log out** removes the saved token.
+  You can also set `DEVIN_PAT` before launching Revin. It takes precedence
+  over the saved token and is used only for that process.
   Set `DEVIN_ORG_ID` to select a specific organization. By default Revin uses
   the sessions organization reported by `GET /v3/self`.
   Revin uses [ACP v2](https://docs.devin.ai/api-reference/acp) for cloud chat

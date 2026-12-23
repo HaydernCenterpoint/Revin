@@ -154,7 +154,7 @@ impl App {
                     Icon::Globe,
                     "Cloud Security & Remediation",
                     if api_key_set {
-                        "DEVIN_PAT detected in environment. Open Security on the web for org-wide scans and threat triage."
+                        "Open Security on the web for org-wide scans and threat triage."
                     } else {
                         "Org-wide repository scanning, false-positive triage, and Security Bot setup are hosted on app.devin.ai."
                     },

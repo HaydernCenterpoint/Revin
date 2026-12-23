@@ -827,7 +827,11 @@ impl App {
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section_label(ui, "Devin Cloud");
-                if self.cloud.loading && !self.cloud.snap.connected {
+                if !cloud::api::configured() {
+                    if ui.button("Sign in to Cloud").clicked() {
+                        self.cloud_login.open();
+                    }
+                } else if self.cloud.loading && !self.cloud.snap.connected {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(RichText::new("Syncing with Devin Cloud...").color(theme::sub()));

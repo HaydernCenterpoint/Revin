@@ -278,7 +278,9 @@ impl App {
                 semi(13.),
                 theme::sub().lerp_to_gamma(theme::fg(), near),
             );
-            if resp.clicked() && i != active {
+            if resp.clicked() && i == 0 && !cloud::api::configured() {
+                self.cloud_login.open();
+            } else if resp.clicked() && i != active {
                 next = Some(i);
             }
         }
@@ -317,6 +319,14 @@ impl App {
     }
 
     fn cloud_tray(&mut self, ui: &mut Ui, x: &mut f32, end: f32, y: f32) {
+        if !cloud::api::configured() {
+            if tray_button(ui, x, end, y, Icon::Users, "Sign in to Cloud", false, "Sign in with a personal access token")
+                .is_some_and(|button| button.clicked())
+            {
+                self.cloud_login.open();
+            }
+            return;
+        }
         use agent::CloudPlatform as P;
         let platform = self.desktop.cloud_platform;
         let label = if platform == P::Automatic { "Automatic machine" } else { platform.label() };

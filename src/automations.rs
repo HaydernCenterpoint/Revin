@@ -172,7 +172,7 @@ impl Automations {
             "https://app.devin.ai/automations",
         );
         if !cloud::api::configured() {
-            ui.label("Set DEVIN_PAT to a personal access token before launching Revin.");
+            ui.label(cloud::api::SET_PAT);
             ui.hyperlink_to("API access", "https://docs.devin.ai/api-reference/personal-access-tokens");
             return;
         }

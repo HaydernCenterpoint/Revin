@@ -680,6 +680,7 @@ struct App {
     background: Vec<sessions::Tab>,
     ctx: Context,
     auth: agent::Auth,
+    cloud_login: account::CloudLogin,
     hub: agent::Hub,
     cloud: cloud::CloudState,
     catalog: agent::ModelCatalog,
@@ -1492,6 +1493,10 @@ impl App {
     }
 
     fn submit(&mut self, run: bool) {
+        if run && self.send_target() == SendTarget::Cloud && !cloud::api::configured() {
+            self.cloud_login.open();
+            return;
+        }
         if run && !self.cloud_mode && !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
             self.login();
             return;
@@ -1952,7 +1957,8 @@ impl App {
             return;
         }
         self.poll_updates();
-        let signed_in = cloud::api::configured() || self.auth.is_ready() || self.prefs.aicore_only;
+        let signed_in = !self.cloud_login.is_open()
+            && (cloud::api::configured() || self.auth.is_ready() || self.prefs.aicore_only);
         // The dashboard and its cards reveal their bars on hover.
         if self.view == View::Sessions && !self.chatting {
             ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
@@ -1981,7 +1987,7 @@ impl App {
             motion::OPEN,
             ease,
         );
-        if term_t > 0. && !self.terminal_in_panel() {
+        if signed_in && term_t > 0. && !self.terminal_in_panel() {
             let th = (area.height() * 0.28).clamp(150., 300.);
             let shown = th * term_t;
             let term_rect = rect(pos2(area.min.x, area.max.y - shown), area.width(), th);
@@ -2026,6 +2032,7 @@ impl App {
         {
             let ui = &mut content;
             match self.view {
+                _ if self.cloud_login.is_open() => self.cloud_login.show(ui, screen, self.prefs.cloud.remember_login),
                 _ if !signed_in => self.login_screen(ui, screen),
                 View::Board => self.session_board(ui, area),
                 View::Sessions | View::Split => self.sessions_screen(ui, frame, area),
@@ -2353,6 +2360,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         background: Vec::new(),
         ctx: ctx.clone(),
         auth: agent::Auth::check(ctx.clone(), false),
+        cloud_login: account::CloudLogin::startup(prefs.cloud.remember_login && !setup::requested()),
         // poll_background starts the CLI hub and catalog after auth succeeds.
         hub: Default::default(),
         cloud,
