@@ -399,7 +399,6 @@ impl App {
         }
         self.poll_tray();
         self.poll_sleep();
-        self.poll_dictation();
         self.poll_media();
         self.poll_remote();
         self.poll_call();
@@ -414,27 +413,9 @@ impl App {
         }
         if self.want_call && self.chat.connected && self.transport.is_some() {
             self.want_call = false;
-            self.call = Some(match (self.chat.is_cloud(), self.chat.id.clone()) {
-                (true, Some(id)) => {
-                    let bot_org = if self.view == View::Bots {
-                        self.bots_page.active_cloud_bot_id().and_then(|bot_id| {
-                            self.cloud
-                                .snap
-                                .bots
-                                .iter()
-                                .find(|b| b.id == bot_id)
-                                .map(|b| b.org_id.clone())
-                        })
-                    } else {
-                        None
-                    };
-                    let org = bot_org
-                        .filter(|o| !o.is_empty())
-                        .unwrap_or_else(|| self.cloud.snap.billing.org_id.clone());
-                    voice::Call::cloud(self.ctx.clone(), id, org)
-                }
-                _ => voice::Call::local(self.ctx.clone()),
-            });
+            if !self.chat.is_cloud() {
+                self.call = Some(voice::Call::local(self.ctx.clone()));
+            }
         }
         let Some(call) = &mut self.call else {
             return;
@@ -833,15 +814,7 @@ impl App {
                     && let Some(sid) = &self.chat.id
                 {
                     self.chat.title = new_title.clone();
-                    if self.chat.is_cloud() {
-                        if let Some(t) = &self.transport {
-                            t.send(json!({
-                                "id": 999,
-                                "method": "_cognition.ai/session/rename",
-                                "params": { "sessionId": sid, "title": new_title }
-                            }));
-                        }
-                    } else {
+                    if !self.chat.is_cloud() {
                         self.hub.rename_session(sid, &new_title);
                     }
                 }
@@ -2555,11 +2528,7 @@ impl App {
             semi(12.5),
             theme::fg(),
         );
-        let where_ = if call.kind == voice::CallKind::Cloud {
-            "Devin Cloud"
-        } else {
-            "Windows speech"
-        };
+        let where_ = "Windows speech";
         let sub = if timer.is_empty() {
             where_.to_string()
         } else {

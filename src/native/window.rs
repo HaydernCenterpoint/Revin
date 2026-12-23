@@ -297,6 +297,7 @@ impl Surface {
                     value,
                     hint,
                     multi,
+                    masked,
                     frame,
                     size,
                 } => {
@@ -321,7 +322,7 @@ impl Surface {
                                 _subscription: sub,
                             }
                         } else {
-                            let state = cx.new(|cx| InputState::new(window, cx));
+                            let state = cx.new(|cx| InputState::new(window, cx).masked(masked));
                             let sub = cx.subscribe_in(
                                 &state,
                                 window,
@@ -709,6 +710,15 @@ impl Render for Surface {
             !matches!(event, Event::PointerMoved(_) | Event::Scroll(_))
         });
         let scene = ctx.run_ui(input, |ui| app.ui(ui, window));
+        if let Some(request) = app.cloud_login.take_request() {
+            cx.spawn(async move |weak, cx| {
+                let result = request.run(cx).await;
+                let _ = weak.update(cx, |surface, cx| {
+                    surface.runtime.workspace.finish_cloud_login(result);
+                    cx.notify();
+                });
+            }).detach();
+        }
         let repaint = ctx.take_repaint() | acted;
         let frame = app.frame();
         if frame.focus || self.frame.as_ref() != Some(&frame) {

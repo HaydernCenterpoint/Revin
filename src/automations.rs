@@ -50,36 +50,10 @@ enum Response {
     Saved(Automation, bool),
 }
 
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
 fn request(org: &str, action: Request) -> Result<Response, String> {
-    if !valid_id(org) {
-        return Err("Select a connected organization.".into());
-    }
-    let key =
-        env::var("DEVIN_API_KEY").map_err(|_| "Set DEVIN_API_KEY before launching Revin.")?;
-    if key.is_empty() || key.chars().any(char::is_whitespace) {
-        return Err("Invalid DEVIN_API_KEY format.".into());
-    }
-    let auth = format!("Bearer {key}");
-    let url = format!("https://api.devin.ai/v3/organizations/{org}/automations");
-    let headers = [
-        ("Authorization", auth.as_str()),
-        ("Content-Type", "application/json"),
-    ];
-    let call = |method: &str, path: &str, body: Option<&Value>| {
-        cloud::curl_json(method, path, &headers, body).map_err(|e| {
-            format!(
-                "Automation request failed ({})",
-                e.split(':').next().unwrap_or("network error")
-            )
-        })
-    };
+    let access = cloud::api::Access::load(org)?;
+    let url = "automations";
+    let call = |method: &str, path: &str, body: Option<&Value>| access.request(method, path, body);
     match action {
         Request::List(cursor) => {
             let mut path = format!("{url}?first=50");
@@ -91,7 +65,7 @@ fn request(org: &str, action: Request) -> Result<Response, String> {
             Ok(Response::Page(page, cursor.is_some()))
         }
         Request::Toggle(id, enabled) => {
-            if !valid_id(&id) {
+            if !cloud::api::valid_id(&id) {
                 return Err("Invalid automation ID".into());
             }
             let result = call(
@@ -197,16 +171,13 @@ impl Automations {
             "Manage triggers and runs in browser",
             "https://app.devin.ai/automations",
         );
-        if org.is_empty() {
-            ui.label("Connect a Devin organization in Settings to load automations.");
+        if !cloud::api::configured() {
+            ui.label(cloud::api::SET_PAT);
+            ui.hyperlink_to("API access", "https://docs.devin.ai/api-reference/personal-access-tokens");
             return;
         }
-        if env::var_os("DEVIN_API_KEY").is_none() {
-            ui.label("Set DEVIN_API_KEY in the environment before launch to use the organization’s v3 API.");
-            ui.hyperlink_to(
-                "API access",
-                "https://docs.devin.ai/api-reference/v3/overview",
-            );
+        if org.is_empty() {
+            ui.label("Set DEVIN_ORG_ID or refresh your Devin account.");
             return;
         }
         ui.small(format!("Organization · {org}"));

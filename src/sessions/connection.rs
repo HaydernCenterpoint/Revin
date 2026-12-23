@@ -57,6 +57,9 @@ impl App {
                 chat.desired_thought = self.thought_for();
                 chat.desired_speed = self.speed_for();
                 if chat.is_cloud() {
+                    if !crate::cloud::api::configured() {
+                        return Err(crate::cloud::api::SET_PAT.into());
+                    }
                     let mut org_id = org.unwrap_or_else(|| self.cloud.snap.billing.org_id.clone());
                     if org_id.is_empty() {
                         org_id.clone_from(&self.cloud.org_pref);
@@ -416,7 +419,7 @@ mod tests {
         ] {
             let mut chat = Chat::new(backend, Some("id".into()), "saved".into());
             let requests = chat.handle(json!({"id":1}), folder).unwrap();
-            assert_eq!(requests[0]["method"], "session/load");
+            assert_eq!(requests[0]["method"], if chat.is_cloud() { "session/resume" } else { "session/load" });
             assert_eq!(requests[0]["params"]["cwd"], cwd);
             assert!(chat.selection() == selection);
         }

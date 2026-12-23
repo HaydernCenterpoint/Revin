@@ -171,7 +171,7 @@ impl App {
         centered_label(
             ui,
             pos2(left, top + 34.),
-            "MCP servers, model catalog, rules, skills, and Devin Cloud usage",
+            "MCP servers, model catalog, rules, skills, and account settings",
             FontId::proportional(13.),
             theme::sub(),
             shell.width() - padding * 2. - 44.,
@@ -217,7 +217,7 @@ impl App {
         let refresh_r = rect(pos2(shell.right() - padding - 34., top + 2.), 34., 30.);
         pill(ui, refresh_r);
         let refresh = hit(ui, refresh_r.shrink(2.), "tools_refresh")
-            .on_hover_text("Refresh MCP servers, models, skills and billing");
+            .on_hover_text("Refresh MCP servers, models, skills and account");
         if refresh.clicked() {
             self.refresh_marketplace();
             self.refresh_tools();
@@ -558,21 +558,12 @@ impl App {
     fn tools_models(&mut self, ui: &mut Ui) {
         let (search_r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(360.), 30.), Sense::hover());
         search_field(ui, search_r, &mut self.model_filter, "Search models");
-        let b = &self.cloud.snap.billing;
         let active = if self.prefs.model.is_empty() {
             "account default".to_string()
         } else {
             self.prefs.model.clone()
         };
-        let mut info = format!("Default for new sessions: {active}");
-        if b.total_client_models > 0 {
-            info.push_str(&format!(
-                " · your {} plan enables {} of {} models for live switching",
-                if b.plan_name.is_empty() { "current" } else { &b.plan_name },
-                b.enabled_models_count,
-                b.total_client_models
-            ));
-        }
+        let info = format!("Default for new sessions: {active}");
         ui.add_space(4.);
         ui.label(RichText::new(info).size(12.).color(theme::sub()));
         ui.add_space(6.);
@@ -835,8 +826,12 @@ impl App {
         Self::tool_list(ui, "account_billing", |ui| {
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                section_label(ui, "Devin Cloud billing");
-                if self.cloud.loading && !self.cloud.snap.connected {
+                section_label(ui, "Devin Cloud");
+                if !cloud::api::configured() {
+                    if ui.button("Sign in to Cloud").clicked() {
+                        self.cloud_login.open();
+                    }
+                } else if self.cloud.loading && !self.cloud.snap.connected {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(RichText::new("Syncing with Devin Cloud...").color(theme::sub()));
@@ -845,58 +840,17 @@ impl App {
                     ui.label(RichText::new(&self.cloud.snap.error).color(theme::red()));
                 } else {
                     let b = &self.cloud.snap.billing;
-                    let percent = |v: Option<i64>| v.map(|v| format!("{v}% left")).unwrap_or_default();
-                    if let Some(rem) = b.daily_quota_pct.or(b.weekly_quota_pct) {
-                        let used = (100 - rem).clamp(0, 100);
-                        let q_label = if b.daily_quota_pct.is_some() { "Daily quota" } else { "Weekly quota" };
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(q_label).size(12.5).color(theme::sub()));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{used}% used")).font(semi(12.5)).color(theme::fg()));
-                            });
-                        });
-                        let (bar_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
-                        ui.painter().rect_filled(bar_r, 3, theme::tint(if theme::is_light() { 22 } else { 18 }));
-                        let fill_w = bar_r.width() * (used as f32 / 100.);
-                        if fill_w > 0. {
-                            ui.painter().rect_filled(rect(bar_r.min, fill_w, 6.), 3, theme::primary());
-                        }
-                        ui.add_space(10.);
-                    }
-                    key_values(
-                        ui,
-                        "billing_grid",
-                        &[
-                            ("Organization", b.org_name.clone()),
-                            ("Plan", b.plan_name.clone()),
-                            (
-                                "Subscription",
-                                format!("{} {}", b.subscription_slug, b.subscription_status)
-                                    .trim()
-                                    .to_string(),
-                            ),
-                            ("Daily quota", percent(b.daily_quota_pct)),
-                            ("Weekly quota", percent(b.weekly_quota_pct)),
-                            ("Quota reset", b.reset_label.clone()),
-                            ("Flex credits", b.available_flex_credits.to_string()),
-                            ("Overage balance", format!("${:.2}", b.overage_dollars)),
-                            ("Credit balance", format!("{:.2} ACUs", b.credit_balance)),
-                            (
-                                "Usage, last 6 months",
-                                format!("{:.2} ACUs · ${:.2}", b.total_acus, b.total_dollars),
-                            ),
-                            (
-                                "Models",
-                                format!("{} enabled of {}", b.enabled_models_count, b.total_client_models),
-                            ),
-                        ],
-                    );
+                    key_values(ui, "cloud_identity", &[
+                        ("Organization", b.org_name.clone()),
+                        ("User", b.user_name.clone()),
+                    ]);
                 }
+                ui.hyperlink_to("Manage usage in Devin", "https://app.devin.ai/settings/usage");
             });
             ui.add_space(10.);
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                section_label(ui, "Account");
+                section_label(ui, "Local CLI account");
                 match &self.auth {
                     agent::Auth::Ready(info) => {
                         key_values(
@@ -916,16 +870,6 @@ impl App {
                         );
                         ui.add_space(10.);
                         ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    Button::new(RichText::new("Open usage in browser").color(theme::on_primary()))
-                                        .fill(theme::primary())
-                                        .corner_radius(7),
-                                )
-                                .clicked()
-                            {
-                                cloud::open_url("https://app.devin.ai/settings/usage");
-                            }
                             if ui.button("Refresh").clicked() {
                                 self.auth = agent::Auth::check(self.ctx.clone(), false);
                                 self.cloud.refresh(self.ctx.clone());

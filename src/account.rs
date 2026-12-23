@@ -2,6 +2,8 @@
 //! (account, organization, harness and about).
 use super::*;
 use agent::Auth;
+mod cloud_login;
+pub(crate) use cloud_login::CloudLogin;
 
 pub const DEVIN_WEB: &str = "https://app.devin.ai";
 
@@ -221,32 +223,6 @@ pub fn avatar(p: &Painter, center: Pos2, radius: f32, name: &str) {
     );
 }
 
-/// "$1,493.02".
-fn dollars(amount: f64) -> String {
-    let cents = (amount * 100.).round().max(0.) as u64;
-    format!("${}.{:02}", group_digits(cents / 100), cents % 100)
-}
-
-/// Quota label and percent used: the weekly quota, or the daily one when there is no weekly limit.
-fn quota_used(b: &cloud::CloudBilling) -> Option<(&'static str, i64)> {
-    b.weekly_quota_pct
-        .map(|left| ("Weekly quota", 100 - left))
-        .or_else(|| b.daily_quota_pct.map(|left| ("Daily quota", 100 - left)))
-}
-
-/// "Resets in 4 days" from the weekly quota reset time.
-fn resets_in(b: &cloud::CloudBilling) -> String {
-    if b.weekly_reset_unix <= 0 {
-        return b.reset_label.clone();
-    }
-    let days = (b.weekly_reset_unix - chrono::Utc::now().timestamp()).max(0) as f64 / 86_400.;
-    match days.ceil() as i64 {
-        0 => "Resets today".into(),
-        1 => "Resets tomorrow".into(),
-        n => format!("Resets in {n} days"),
-    }
-}
-
 const MENU_W: f32 = 272.;
 
 /// Menu line with an icon and an optional value on the right; returns true when clicked.
@@ -364,15 +340,14 @@ impl App {
             Auth::Ready(info) => Some(info),
             _ => None,
         };
-        let pick = |cloud: &str, local: Option<&String>| {
-            if cloud.is_empty() {
-                local.cloned().unwrap_or_default()
-            } else {
-                cloud.to_string()
-            }
+        // The CLI and PAT can belong to different people.
+        let (name, email) = if self.cloud.snap.connected {
+            (b.user_name.clone(), String::new())
+        } else if let Some(info) = cli {
+            (info.name.clone(), info.email.clone())
+        } else {
+            Default::default()
         };
-        let name = pick(&b.user_name, cli.map(|i| &i.name));
-        let email = pick(&b.user_email, cli.map(|i| &i.email));
         (
             if name.is_empty() {
                 "Devin user".into()
@@ -406,9 +381,12 @@ impl App {
         self.desktop = Default::default();
         self.bots_page = Default::default();
         self.prefs.desktop.board = Default::default();
+        self.cloud_login = CloudLogin::logout(self.prefs.cloud.remember_login);
+        self.prefs.cloud.remember_login = false;
         self.save_prefs();
         self.search.clear();
         self.focus_search = false;
+        cloud::api::sign_out();
         self.cloud = Default::default();
         self.hub = Default::default();
         self.catalog = Default::default();
@@ -418,12 +396,19 @@ impl App {
 
     pub fn log_out(&mut self) {
         if self.reset_account_state() {
-            self.auth = Auth::logout(self.ctx.clone());
+            if self.auth.is_ready() {
+                self.auth = Auth::logout(self.ctx.clone());
+            }
         }
     }
 
     pub fn switch_account(&mut self) {
+        let cloud_only = cloud::api::configured() && !self.auth.is_ready();
         if self.reset_account_state() {
+            if cloud_only {
+                self.cloud_login.switch_to_cloud();
+                return;
+            }
             self.signing_in = true;
             self.auth = Auth::switch_account(self.ctx.clone());
         }
@@ -435,7 +420,7 @@ impl App {
         self.goto_view(View::Settings);
     }
 
-    /// The account menu behind the avatar, like the Devin app's: quota, balance, settings and sign-out.
+    /// The account menu behind the avatar.
     pub fn account_menu(&mut self, anchor: &Response) {
         let (name, email) = self.user_identity();
         let b = self.cloud.snap.billing.clone();
@@ -448,64 +433,11 @@ impl App {
             let (head, _) = ui.allocate_exact_size(vec2(width, 46.), Sense::hover());
             avatar(ui.painter(), head.left_center() + vec2(24., 0.), 16., &name);
             let at = head.left_center() + vec2(50., 0.);
-            let plan_w = if b.plan_name.is_empty() {
-                0.
-            } else {
-                text_width(ui, &b.plan_name, semi(11.)).min(90.) + 16.
-            };
-            let room = width - 62. - plan_w;
+            let room = width - 62.;
             let small = FontId::proportional(12.);
             centered_label(ui, at - vec2(0., 9.), &name, semi(14.), theme::fg(), room);
-            centered_label(ui, at + vec2(0., 9.), &email, small.clone(), theme::sub(), room);
-            if plan_w > 0. {
-                let badge = Rect::from_center_size(
-                    head.right_center() - vec2(8. + plan_w * 0.5, 0.),
-                    vec2(plan_w, 20.),
-                );
-                ui.painter().rect_filled(badge, 10, theme::tint(18));
-                let at = badge.left_center() + vec2(8., 0.);
-                centered_label(ui, at, &b.plan_name, semi(11.), theme::fg2(), plan_w - 14.);
-            }
-
-            let quota = quota_used(&b);
-            let card_h = if quota.is_some() { 98. } else { 36. };
-            let (card, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
-            let p = ui.painter().clone();
-            p.rect_filled(card, 10, theme::tint(8));
-            let (left, right) = (card.left() + 12., card.right() - 12.);
-            let mut balance_y = card.center().y;
-            if let Some((label, used)) = quota {
-                let used = used.clamp(0, 100);
-                let ink = match used {
-                    100.. => theme::red(),
-                    80.. => theme::amber(),
-                    _ => theme::primary(),
-                };
-                let y = card.top() + 17.;
-                let font = FontId::proportional(13.);
-                p.text(pos2(left, y), Align2::LEFT_CENTER, label, font, theme::fg());
-                let value = if used == 100 { "Used up".into() } else { format!("{used}%") };
-                p.text(pos2(right, y), Align2::RIGHT_CENTER, value, semi(13.), ink);
-                let track = rect(pos2(left, card.top() + 31.), right - left, 6.);
-                p.rect_filled(track, 3, theme::tint(24));
-                let fill = track.width()
-                    * (used as f32 / 100.)
-                    * motion::appear(ui.ctx(), Id::unique("quota_bar"), 0.5);
-                p.rect_filled(rect(track.min, fill, 6.), 3, ink);
-                let at = pos2(left, card.top() + 50.);
-                p.text(at, Align2::LEFT_CENTER, resets_in(&b), small.clone(), theme::sub());
-                let y = card.top() + 64.;
-                p.line_segment(
-                    [pos2(left, y), pos2(right, y)],
-                    Stroke::new(1., theme::border_subtle()),
-                );
-                balance_y = card.top() + 81.;
-            }
-            let at = pos2(left, balance_y);
-            p.text(at, Align2::LEFT_CENTER, "Extra usage balance", small, theme::fg2());
-            let at = pos2(right, balance_y);
-            let balance = dollars(b.overage_dollars);
-            p.text(at, Align2::RIGHT_CENTER, balance, semi(13.), theme::fg());
+            let subtitle = if b.org_id.is_empty() { &email } else { &b.org_id };
+            centered_label(ui, at + vec2(0., 9.), subtitle, small, theme::sub(), room);
             ui.add_space(4.);
             let theme_name = self.prefs.theme.palette().name;
             for (icon, label, value, act) in [
@@ -557,7 +489,7 @@ impl App {
         art::revin_logo_sized(&p, logo, 54., ink);
         p.text(pos2(cx, center - 77.), Align2::CENTER_CENTER, "Welcome to Revin", semi(17.), ink);
         let missing = matches!(self.auth, Auth::Missing);
-        let about = if missing { "First, get Devin on this computer" } else { "Sign in or create an account" };
+        let about = if missing { "Install Devin to run local sessions" } else { "Sign in for local sessions" };
         p.text(pos2(cx, center - 55.), Align2::CENTER_CENTER, about, FontId::proportional(14.), theme::fg2());
 
         let checking = matches!(self.auth, Auth::Checking(_));
@@ -590,8 +522,12 @@ impl App {
             p.hline(from..=to, line, Stroke::new(1., theme::border_subtle()));
         }
         p.text(pos2(cx, line), Align2::CENTER_CENTER, "or", FontId::proportional(12.), theme::sub());
+        let cloud = Rect::from_center_size(pos2(cx, center + 119.), vec2(width, 40.));
+        if ui.put(cloud, Button::new("Sign in to Cloud")).clicked() {
+            self.cloud_login.open();
+        }
         let own = "Use your own model";
-        let own_r = Rect::from_center_size(pos2(cx, center + 119.), vec2(width, 40.));
+        let own_r = Rect::from_center_size(pos2(cx, center + 167.), vec2(width, 40.));
         p.rect_stroke(own_r, 6, Stroke::new(1., theme::border()), StrokeKind::Inside);
         if hit(ui, own_r, "login_aicore")
             .on_hover_text("Chat and code with any Anthropic or OpenAI-compatible API, no Devin account needed")
@@ -618,7 +554,7 @@ impl App {
             theme::sub(),
         );
 
-        let status_y = center + 178.;
+        let status_y = center + 226.;
         match &self.auth {
             Auth::Checking(_) => {
                 let message = if self.signing_in {
@@ -643,10 +579,6 @@ impl App {
                 p.galley(pos2(cx - text.size().x / 2., status_y - 8.), text, theme::red());
             }
             _ => {}
-        }
-        if area.height() > 430. {
-            p.text(pos2(cx, area.bottom() - 62.), Align2::CENTER_CENTER, "Revin",
-                semi(15.), theme::fg2());
         }
     }
 
@@ -901,11 +833,6 @@ impl App {
                     ui.label("No matching settings");
                 }
             });
-        if self.settings_tab == SettingsTab::Analytics && self.cloud.snap.connected {
-            self.cloud
-                .quota
-                .poll(ui.ctx(), &self.cloud.snap.billing.org_id);
-        }
         let (_, active_icon, active_title, active_desc) = tabs
             .iter()
             .find(|(tab, ..)| *tab == self.settings_tab)
@@ -1025,10 +952,6 @@ impl App {
                 theme::fg(),
                 title_width,
             );
-            if self.settings_tab == SettingsTab::Analytics && title_width >= 460. {
-                let actions = rect(hdr_r.right_top() + vec2(-padding - 315., 89.), 315., 32.);
-                self.cycle_picker(&mut child(ui, actions, "cycle_picker"));
-            }
         } else {
             art::glyph(
                 &p,
@@ -1090,7 +1013,7 @@ impl App {
                     SettingsTab::Account => self.settings_account(ui),
                     SettingsTab::Shortcuts => self.keyboard_shortcuts(ui),
                     SettingsTab::Analytics => {
-                        self.settings_analytics(ui, !desktop || subtitle_width < 460.)
+                        self.settings_analytics(ui)
                     }
                     SettingsTab::Desktop => self.desktop_settings(ui),
                     SettingsTab::Memory => self.memory_settings(ui),
@@ -1118,297 +1041,7 @@ impl App {
         );
     }
 
-    fn cycle_picker(&mut self, ui: &mut Ui) {
-        let history = &mut self.cloud.quota;
-        if history.selected().is_some() || history.show_previous {
-            let has_previous = history.has_previous();
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let previous = &mut history.show_previous;
-                ComboBox::from_id_salt("billing_cycle")
-                    .width(132.)
-                    .selected_text(if *previous {
-                        "Previous cycle"
-                    } else {
-                        "Current cycle"
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(previous, false, "Current cycle");
-                        ui.add_enabled_ui(has_previous, |ui| {
-                            ui.selectable_value(previous, true, "Previous cycle");
-                        });
-                    });
-                if let Some(cycle) = history.selected() {
-                    let range = format!(
-                        "{} - {}",
-                        cycle.first.format("%-m/%-d/%Y"),
-                        cycle.last.format("%-m/%-d/%Y")
-                    );
-                    ui.label(RichText::new(range).size(13.).color(theme::fg2()));
-                }
-            });
-        } else if let Some((first, end)) = self.cloud.snap.billing.cycle_window
-            && let Some(last) = end.pred_opt()
-        {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let range = format!(
-                    "{} - {}    Current cycle",
-                    first.format("%-m/%-d/%Y"),
-                    last.format("%-m/%-d/%Y")
-                );
-                ui.label(RichText::new(range).size(13.).color(theme::fg2()));
-            });
-        }
-    }
-
-    fn billing_chart(&self, ui: &mut Ui, quota: bool) {
-        let billing = &self.cloud.snap.billing;
-        let cycle = self.cloud.quota.selected();
-        let mut points = Vec::new();
-        if let Some(cycle) = cycle {
-            let series = if quota { &cycle.weekly } else { &cycle.spend };
-            points.extend(series.iter().map(|&(date, n)| (date, Some(n))));
-        } else if let Some((first, end)) = billing.cycle_window {
-            let days = (end - first).num_days();
-            if !(1..=366).contains(&days) {
-                return;
-            }
-            for date in first.iter_days().take(days as usize) {
-                let value = self.cloud.daily_usage.get(&date).and_then(|sample| {
-                    if quota {
-                        sample.quota_used.map(|n| n as f64)
-                    } else {
-                        sample.cycle_used
-                    }
-                });
-                points.push((date, value));
-            }
-        } else {
-            return;
-        }
-        let ceiling = if quota {
-            100.
-        } else {
-            let peak = points.iter().filter_map(|(_, n)| *n).fold(0., f64::max);
-            (peak / 4.).ceil().max(1.) * 4.
-        };
-        let format_amount = |value: f64| {
-            if quota {
-                format!("{value:.0}%")
-            } else if cycle.is_some() || billing.cycle_in_dollars {
-                dollars(value)
-            } else {
-                format!("{value:.2}")
-            }
-        };
-        let (area, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 288.), Sense::hover());
-        let axis_width = text_width(ui, &format_amount(ceiling), FontId::proportional(11.)) + 12.;
-        let plot = Rect::from_min_max(area.min + vec2(axis_width, 28.), area.max - vec2(12., 54.));
-        let p = ui.painter();
-        for i in 1..=4 {
-            let y = plot.bottom() - plot.height() * i as f32 / 4.;
-            let grid = if quota && i == 4 {
-                theme::sub()
-            } else {
-                theme::tint(18)
-            };
-            p.extend(Shape::dashed_line(
-                &[pos2(plot.left(), y), pos2(plot.right(), y)],
-                Stroke::new(1., grid),
-                4.,
-                4.,
-            ));
-            p.text(
-                pos2(plot.left() - 8., y),
-                Align2::RIGHT_CENTER,
-                format_amount(ceiling * i as f64 / 4.),
-                FontId::proportional(11.),
-                theme::fg2(),
-            );
-        }
-        p.hline(
-            plot.x_range(),
-            plot.bottom(),
-            Stroke::new(1., theme::border()),
-        );
-        if points.is_empty() {
-            let message = if quota {
-                "No weekly usage"
-            } else {
-                "No on-demand usage"
-            };
-            p.text(
-                plot.center(),
-                Align2::CENTER_CENTER,
-                message,
-                FontId::proportional(14.),
-                theme::fg2(),
-            );
-            return;
-        }
-        let slot = plot.width() / points.len() as f32;
-        let ticks = (plot.width() / 56.).floor().clamp(1., 6.) as usize;
-        let step = if cycle.is_none()
-            && quota
-            && billing.weekly_quota_pct.is_some()
-            && points.len() <= ticks * 7
-        {
-            7
-        } else {
-            points.len().div_ceil(ticks)
-        };
-        for (index, (date, value)) in points.iter().enumerate() {
-            let x = plot.left() + (index as f32 + 0.5) * slot;
-            if index % step == 0 {
-                let label = p.layout_no_wrap(
-                    date.format("%m/%d").to_string(),
-                    FontId::proportional(11.),
-                    theme::fg2(),
-                );
-                let origin = pos2(x - label.size().x * 0.5, plot.bottom() + 18.);
-                p.add(
-                    epaint::TextShape::new(origin, label, theme::fg2())
-                        .with_angle_and_anchor(-std::f32::consts::FRAC_PI_4, Align2::CENTER_CENTER),
-                );
-            }
-            let Some(value) = *value else { continue };
-            let height = plot.height() * (value / ceiling).clamp(0., 1.) as f32;
-            let y = plot.bottom() - height;
-            if cycle.is_none() {
-                p.circle_filled(pos2(x, y), 4., theme::primary());
-            } else if height > 0. {
-                let width = slot * 0.8;
-                p.rect_filled(
-                    rect(pos2(x - width * 0.5, y), width, height),
-                    2,
-                    theme::primary(),
-                );
-            }
-            if response
-                .hover_pos()
-                .is_some_and(|pos| plot.contains(pos) && (pos.x - x).abs() < slot * 0.5)
-            {
-                let amount = if quota {
-                    format!("{value:.1}%")
-                } else {
-                    format_amount(value)
-                };
-                response.clone().on_hover_text(format!("{date} · {amount}"));
-            }
-        }
-    }
-
-    fn settings_analytics(&mut self, ui: &mut Ui, inline_picker: bool) {
-        if inline_picker {
-            ui.allocate_ui(vec2(ui.available_width(), 32.), |ui| self.cycle_picker(ui));
-        }
-        let billing = &self.cloud.snap.billing;
-        if self.cloud.quota.failed() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(if self.cloud.quota.show_previous {
-                    "Could not load the previous cycle."
-                } else {
-                    "Could not load the current cycle history."
-                });
-                if ui.button("Retry").clicked() {
-                    self.cloud.quota.retry();
-                    ui.ctx().request_repaint();
-                }
-            });
-        } else if self.cloud.quota.loading() {
-            ui.spinner();
-        }
-        let cycle = self.cloud.quota.selected();
-        let has_history = cycle.is_some();
-        let mut metrics = Vec::new();
-        if let Some(cycle) = cycle {
-            metrics.push((
-                "Weekly quota used".to_owned(),
-                "Your usage of your weekly quota included as part of your seat",
-                "Weekly average utilization",
-                cycle
-                    .average
-                    .map_or_else(|| "—".to_owned(), |n| format!("{n:.1}%")),
-                true,
-            ));
-            metrics.push((
-                "On-demand spend".to_owned(),
-                "Your own on-demand spend across Devin Cloud, Desktop, and CLI.",
-                "Cycle total",
-                dollars(cycle.total),
-                false,
-            ));
-        } else if self.cloud.quota.show_previous {
-            if !self.cloud.quota.failed() {
-                ui.spinner();
-            }
-        } else {
-            if let Some((label, used)) = quota_used(billing) {
-                metrics.push((
-                    format!("{label} used"),
-                    if billing.weekly_quota_pct.is_some() {
-                        "Your usage of your weekly quota included as part of your seat"
-                    } else {
-                        "Your usage of your daily quota included as part of your seat"
-                    },
-                    "Current utilization",
-                    format!("{used}%"),
-                    true,
-                ));
-            }
-            if let Some(used) = billing.cycle_used {
-                let (title, total) = if billing.cycle_in_dollars {
-                    ("On-demand spend", dollars(used))
-                } else {
-                    ("Current cycle", format!("{used:.2} ACUs"))
-                };
-                metrics.push((
-                    title.to_owned(),
-                    if billing.cycle_in_dollars {
-                        "Your own on-demand spend across Devin Cloud, Desktop, and CLI."
-                    } else {
-                        "Usage across Devin Cloud, Desktop, and CLI"
-                    },
-                    "Cycle total",
-                    total,
-                    false,
-                ));
-            }
-        }
-        let columns = if ui.available_width() < 600. { 1 } else { 2 };
-        for row in metrics.chunks(columns) {
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.;
-                ui.columns(row.len(), |cols| {
-                    for (col, (title, detail, label, number, quota)) in cols.iter_mut().zip(row) {
-                        card_frame()
-                            .inner_margin(Margin::symmetric(15, 24))
-                            .fill(theme::desktop_card())
-                            .show(col, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(RichText::new(title).font(semi(16.)));
-                                ui.add_space(2.);
-                                ui.label(RichText::new(*detail).color(theme::fg2()));
-                                ui.add_space(10.);
-                                ui.label(RichText::new(*label).size(12.).color(theme::fg2()));
-                                ui.label(RichText::new(number).size(16.));
-                                self.billing_chart(ui, *quota);
-                            });
-                    }
-                });
-            });
-            ui.add_space(16.);
-        }
-        if !metrics.is_empty() && !has_history && billing.cycle_window.is_some() {
-            ui.label(
-                RichText::new("Daily observations since opening Revin")
-                    .size(12.)
-                    .color(theme::fg2()),
-            );
-        }
-        if has_history {
-            ui.add_space(13.);
-        }
+    fn settings_analytics(&mut self, ui: &mut Ui) {
         self.token_table(ui);
         self.local_usage(ui);
         ui.add_space(16.);
@@ -1416,12 +1049,6 @@ impl App {
         let (activity, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), act_h), Sense::hover());
         self.activity_card(ui, activity);
-        if !self.cloud.quota.show_previous && self.cloud.snap.billing.cycle_used.is_some() {
-            ui.add_space(12.);
-            let (usage, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), self.usage_height(8)), Sense::hover());
-            self.usage_card(ui, usage);
-        }
         ui.hyperlink_to(
             "Open My Analytics",
             format!("{DEVIN_WEB}/settings/my-analytics"),
@@ -1431,11 +1058,6 @@ impl App {
     fn settings_account(&mut self, ui: &mut Ui) {
         let (name, email) = self.user_identity();
         let b = self.cloud.snap.billing.clone();
-        let plan = if b.plan_name.is_empty() {
-            "Devin".to_string()
-        } else {
-            format!("{} plan", b.plan_name)
-        };
         let profile_url = format!("{DEVIN_WEB}/settings/preferences");
         let profile_frame = card_frame().inner_margin(Margin::symmetric(18, 11));
         section_with_frame(ui, "Profile", profile_frame, |ui| {
@@ -1450,19 +1072,10 @@ impl App {
             {
                 cloud::open_url(&profile_url);
             }
-            let identifier = if b.user_id.is_empty() {
-                ("Account ID", "Your account identifier", &b.account_id)
-            } else {
-                (
-                    "User ID",
-                    "Your unique user identifier for API usage",
-                    &b.user_id,
-                )
-            };
             for (title, description, value) in [
                 ("Name", "Your display name", &name),
                 ("Email", "Your account email", &email),
-                identifier,
+                ("User ID", "Your unique user identifier for API usage", &b.user_id),
             ] {
                 if value.is_empty() {
                     continue;
@@ -1610,42 +1223,20 @@ impl App {
             self.save_prefs();
         }
 
-        let mut manage_usage = false;
-        section(ui, "Plan and usage", |ui| {
-            Grid::new("account_usage")
-                .num_columns(2)
-                .spacing([28., 8.])
-                .show(ui, |ui| {
-                    kv(ui, "Plan", &plan);
-                    if let Some((label, used)) = quota_used(&b) {
-                        kv(ui, label, &format!("{used}% used · {}", resets_in(&b)));
-                    }
-                    kv(ui, "Extra usage balance", &dollars(b.overage_dollars));
-                    if let Some(used) = b.cycle_used {
-                        let spent = if b.cycle_in_dollars {
-                            dollars(used)
-                        } else {
-                            format!("{used:.2} ACUs")
-                        };
-                        kv(
-                            ui,
-                            "This billing cycle",
-                            &format!("{spent} · Resets {}", b.cycle_resets),
-                        );
-                    }
-                });
-            ui.add_space(10.);
-            manage_usage = ui
-                .add(
-                    Button::new(RichText::new("Manage usage").color(theme::on_primary()))
-                        .fill(theme::primary())
-                        .corner_radius(7),
-                )
-                .clicked();
+        section(ui, "Devin Cloud", |ui| {
+            if !cloud::api::configured() {
+                if ui.button("Sign in to Cloud").clicked() {
+                    self.cloud_login.open();
+                }
+            } else if self.cloud.loading {
+                ui.spinner();
+            } else if self.cloud.snap.connected {
+                ui.label(format!("{} · {}", b.user_name, b.org_id));
+            } else {
+                ui.label(&self.cloud.snap.error);
+            }
+            ui.hyperlink_to("Manage usage", format!("{DEVIN_WEB}/settings/usage"));
         });
-        if manage_usage {
-            self.open_tools(tools_view::ToolsTab::Account);
-        }
 
         let cli = match &self.auth {
             Auth::Ready(info) => format!(
@@ -1744,10 +1335,6 @@ impl App {
         self.prefs.org_id = org_id.clone();
         self.save_prefs();
         self.cloud.org_pref = org_id;
-        self.cloud.quota = Default::default();
-        self.cloud.connections = Default::default();
-        self.cloud.notifications = Default::default();
-        self.cloud.snap = Default::default();
         self.cloud.refresh(self.ctx.clone());
         self.notice = "Switching organization...".into();
     }

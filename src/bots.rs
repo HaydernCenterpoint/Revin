@@ -49,7 +49,7 @@ impl App {
                     };
                 }
                 ui.checkbox(&mut self.desktop.archived, "Show archived");
-                if ui.button("Cloud bots").clicked() {
+                if ui.button("Open bots").clicked() {
                     self.open_bots_page();
                 }
             });

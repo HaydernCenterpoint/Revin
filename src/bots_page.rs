@@ -178,9 +178,7 @@ pub enum BotAsyncResult {
         result: Result<(String, String), String>,
     },
     Detail { bot_id: String, result: Result<cloud::BotDetail, String> },
-    Templates(Result<Vec<cloud::BotTemplate>, String>),
     Modes(Result<bot_modes::Catalog, String>),
-    CreatedBot(Result<cloud::Bot, String>),
     EnsuredSession { bot_id: String, result: Result<String, String> },
     Mutation { bot_id: String, notice: Result<String, String>, refresh_detail: bool, refresh_snapshot: bool },
 }
@@ -213,15 +211,10 @@ pub struct BotsPageState {
     pub detail_errors: HashMap<String, String>,
     pub loading_detail: HashSet<String>,
     pub avatars: HashMap<String, AvatarState>,
-    pub templates: Vec<cloud::BotTemplate>,
-    pub loading_templates: bool,
     pub modes: bot_modes::Catalog,
     modes_asked: Option<std::time::Instant>,
     pub templates_modal: bool,
     pub create_modal: bool,
-    pub create_local: bool,
-    pub create_step: u8,
-    pub create_search: String,
     pub create_avatar_tab: u8,
     pub create_cog: usize,
     pub create_icon: usize,
@@ -229,9 +222,7 @@ pub struct BotsPageState {
     pub create_upload_path: Option<PathBuf>,
     pub create_upload_tex: Option<TextureHandle>,
     pub create_error: String,
-    pub creating_cloud: bool,
     pub create_name: String,
-    pub create_template_id: Option<String>,
     pub create_instructions: String,
     /// Pictures picked here that still have to be written to the preferences.
     pub new_avatars: Vec<(String, (u8, usize, usize))>,
@@ -283,15 +274,10 @@ impl Default for BotsPageState {
             detail_errors: HashMap::new(),
             loading_detail: HashSet::new(),
             avatars: HashMap::new(),
-            templates: Vec::new(),
-            loading_templates: false,
             modes: Default::default(),
             modes_asked: None,
             templates_modal: false,
             create_modal: false,
-            create_local: false,
-            create_step: 0,
-            create_search: String::new(),
             create_avatar_tab: 0,
             create_cog: 11,
             create_icon: 0,
@@ -299,9 +285,7 @@ impl Default for BotsPageState {
             create_upload_path: None,
             create_upload_tex: None,
             create_error: String::new(),
-            creating_cloud: false,
             create_name: String::new(),
-            create_template_id: None,
             create_instructions: String::new(),
             new_avatars: Vec::new(),
             picture_open: false,
@@ -403,14 +387,6 @@ impl BotsPageState {
         self.spawn(ctx, move || BotAsyncResult::Modes(cloud::fetch_bot_modes(&org_id)));
     }
 
-    pub fn request_templates(&mut self, ctx: &Context, org_id: String) {
-        if self.loading_templates {
-            return;
-        }
-        self.loading_templates = true;
-        self.spawn(ctx, move || BotAsyncResult::Templates(cloud::fetch_bot_templates(&org_id)));
-    }
-
     /// Kind, shape and color of the picture selected in the picker.
     fn avatar_choice(&self) -> (u8, usize, usize) {
         match self.create_avatar_tab {
@@ -433,21 +409,6 @@ impl BotsPageState {
             let key = (kind == 0).then(|| cogs::avatar_key(shape, color));
             Ok((png.ok_or("Could not read this picture")?, key))
         }
-    }
-
-    pub fn create_cloud(&mut self, ctx: &Context, org_id: String, name: String, template_id: Option<String>) {
-        self.creating_cloud = true;
-        self.create_error.clear();
-        let file = self.avatar_file();
-        self.spawn(ctx, move || {
-            // The picture goes first: without it Devin would assign one of its own.
-            let result = file().and_then(|(png, key)| {
-                let url = cloud::upload_bot_avatar(&org_id, &png, key.as_deref())
-                    .map_err(|e| format!("The picture could not be uploaded. {e}"))?;
-                cloud::create_cloud_bot(&org_id, &name, template_id.as_deref(), &url)
-            });
-            BotAsyncResult::CreatedBot(result)
-        });
     }
 
     fn save_cloud_avatar(&mut self, ctx: &Context, bot: &cloud::Bot) {
@@ -527,8 +488,7 @@ impl BotsPageState {
         });
     }
 
-    pub fn poll(&mut self, ctx: &Context, cloud: &mut cloud::CloudState, notice: &mut String) -> Option<String> {
-        let mut created = None;
+    pub fn poll(&mut self, ctx: &Context, cloud: &mut cloud::CloudState, notice: &mut String) {
         let mut events = Vec::new();
         if let Some(rx) = &self.rx {
             while let Ok(ev) = rx.try_recv() {
@@ -606,39 +566,6 @@ impl BotsPageState {
                         self.modes = modes;
                     }
                 }
-                BotAsyncResult::Templates(result) => {
-                    self.loading_templates = false;
-                    match result {
-                        Ok(templates) => self.templates = templates,
-                        Err(e) => *notice = format!("Could not load bot templates: {e}"),
-                    }
-                }
-                BotAsyncResult::CreatedBot(result) => match result {
-                    Ok(bot) => {
-                        self.creating_cloud = false;
-                        self.create_error.clear();
-                        self.create_modal = false;
-                        self.create_step = 0;
-                        if !bot.avatar_url.is_empty() {
-                            self.new_avatars.push((bot.avatar_url.clone(), self.avatar_choice()));
-                        }
-                        self.create_name.clear();
-                        self.create_instructions.clear();
-                        self.create_search.clear();
-                        self.create_upload_path = None;
-                        self.create_upload_tex = None;
-                        self.create_template_id = None;
-                        created = Some(bot.id.clone());
-                        cloud.snap.bots.retain(|existing| existing.id != bot.id);
-                        cloud.snap.bots.push(bot);
-                        cloud.refresh(ctx.clone());
-                    }
-                    Err(e) => {
-                        self.creating_cloud = false;
-                        self.create_error = format!("Could not create bot: {e}");
-                        *notice = self.create_error.clone();
-                    }
-                },
                 BotAsyncResult::EnsuredSession { bot_id, result } => {
                     self.ensuring_session = None;
                     match result {
@@ -668,7 +595,6 @@ impl BotsPageState {
                 }
             }
         }
-        created
     }
 }
 
@@ -893,61 +819,6 @@ fn square_png(path: &Path) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-fn template_tagline(tpl: &cloud::BotTemplate) -> String {
-    match tpl.template_id.as_str() {
-        "lead-software-factory" => "Pull requests you merge".into(),
-        "lead-product-engineer" => "Builds features and fixes bugs".into(),
-        "lead-security-bot" => String::new(),
-        "lead-anomaly-watcher" => "Flags unusual product data".into(),
-        "lead-code-reaper" => "Removes dead code".into(),
-        "lead-workflow-importer" => "Takes over an existing agent".into(),
-        "lead-chief-of-staff" => "Updates and follow-ups".into(),
-        _ => tpl
-            .description
-            .split('.')
-            .next()
-            .map(|s| short(s.trim(), 34))
-            .unwrap_or_default(),
-    }
-}
-
-fn paint_template_icon(p: &Painter, center: Pos2, size: f32, slug: &str) {
-    let (bg, icon) = match slug {
-        "software-factory" => (Color32::from_rgb(0x2d, 0x9c, 0xdb), Icon::Monitor),
-        "product-engineer" => (Color32::from_rgb(0x6e, 0x7b, 0xf2), Icon::Code),
-        "security-engineer" => (Color32::from_rgb(0xf2, 0x6b, 0x1d), Icon::ShieldCheck),
-        "anomaly-watcher" => (Color32::from_rgb(0xd9, 0x77, 0x36), Icon::Zap),
-        "code-reaper" => (Color32::from_rgb(0xc4, 0x45, 0x9d), Icon::Trash),
-        "workflow-importer" => (Color32::from_rgb(0x52, 0x82, 0xf5), Icon::Repeat),
-        "chief-of-staff" => (Color32::from_rgb(0x6b, 0x72, 0x80), Icon::Users),
-        "devindash" => (Color32::from_rgb(0xea, 0x43, 0x35), Icon::Zap),
-        _ => (Color32::from_rgb(0x4c, 0x8d, 0xf6), Icon::Bot),
-    };
-    let box_r = Rect::from_center_size(center, Vec2::splat(size));
-    p.rect_filled(box_r, size * 0.24, bg.gamma_multiply(0.24));
-    p.rect_stroke(
-        box_r,
-        size * 0.24,
-        Stroke::new(1., bg.gamma_multiply(0.7)),
-        StrokeKind::Inside,
-    );
-    snapicon::paint(p, center, icon, size * 0.56, bg, 0.);
-}
-
-fn paint_custom_bot_cluster(ui: &Ui, center: Pos2, scale: f32) {
-    for (x, y, size, cog, color) in [
-        (-80., -46., 76., 7, 9),
-        (74., -46., 80., 12, 6),
-        (-78., 30., 84., 13, 2),
-        (84., 26., 80., 5, 0),
-        (-2., 6., 118., 11, 5),
-    ] {
-        let at = center + vec2(x, y) * scale;
-        let seed = format!("cluster{cog}");
-        cogs::paint(ui, at, size * scale, cog, color, Mood::Idle, &seed);
-    }
-}
-
 /// An icon avatar on its tinted disc. The icon plays its motion when hovered.
 fn paint_icon_avatar(ui: &Ui, center: Pos2, radius: f32, icon: usize, color: usize, seed: &str) {
     let ink = cogs::COLORS[color % cogs::COLORS.len()];
@@ -1019,11 +890,7 @@ impl App {
 
     pub fn poll_bots_page(&mut self) {
         let ctx = self.ctx.clone();
-        if let Some(id) = self.bots_page.poll(&ctx, &mut self.cloud, &mut self.notice)
-            && self.view == View::Bots
-        {
-            self.select_cloud_bot(&id);
-        }
+        self.bots_page.poll(&ctx, &mut self.cloud, &mut self.notice);
         if !self.bots_page.new_avatars.is_empty() {
             let picked = std::mem::take(&mut self.bots_page.new_avatars);
             self.prefs.bot_avatars.extend(picked);
@@ -1303,14 +1170,7 @@ impl App {
 impl App {
     fn open_create_bot_wizard(&mut self) {
         self.bots_page.create_modal = true;
-        self.bots_page.create_step = 0;
         self.bots_page.create_error.clear();
-        self.bots_page.creating_cloud = false;
-        if self.bots_page.templates.is_empty()
-            && let Some(org_id) = self.active_cloud_org()
-        {
-            self.bots_page.request_templates(&self.ctx.clone(), org_id);
-        }
     }
 
     pub fn bots_screen(&mut self, ui: &mut Ui, area: Rect) {
@@ -1478,7 +1338,7 @@ impl App {
         let more = icon_button(ui, more_r, Icon::More, "More", "bots_more");
         x -= 29.;
         let gallery_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
-        let gallery = hit(ui, gallery_r, "bots_templates").on_hover_text("All bots & templates");
+        let gallery = hit(ui, gallery_r, "bots_templates").on_hover_text("Create a local bot");
         if gallery.hovered() {
             ui.painter().rect_filled(gallery_r, 6, theme::tint(14));
         }
@@ -1942,18 +1802,6 @@ impl App {
 }
 
 impl App {
-    fn active_cloud_org(&self) -> Option<String> {
-        if let Some(bot) = self.active_cloud_bot()
-            && !bot.org_id.is_empty()
-        {
-            return Some(bot.org_id.clone());
-        }
-        if !self.cloud.snap.billing.org_id.is_empty() {
-            return Some(self.cloud.snap.billing.org_id.clone());
-        }
-        self.cloud.snap.bots.iter().find(|b| !b.org_id.is_empty()).map(|b| b.org_id.clone())
-    }
-
     pub(super) fn active_bot_display(&self) -> (String, String, Color32, bool) {
         if let Some(bot) = self.active_cloud_bot() {
             let accent = bot_accent(Some(&bot));
@@ -2994,18 +2842,20 @@ impl App {
         if enter_send && can_send {
             self.send_bot_prompt();
         }
-        x -= 32.;
-        let voice_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
-        let in_call = self.call.is_some() || self.want_call;
-        let voice = hit(ui, voice_r, "bot_voice").on_hover_text(if in_call { "End voice call" } else { "Start voice call" });
-        art::icon_resp(ui, voice_r.center(), Icon::Waveform, 13.5, if in_call { theme::primary() } else { theme::fg2() }, &voice);
-        if voice.clicked() {
-            if in_call {
-                self.end_call();
-            } else if self.chatting && self.transport.is_some() {
-                self.start_call();
-            } else {
-                self.notice = "Start a bot session before calling.".into();
+        if cfg!(windows) && !self.chat.is_cloud() {
+            x -= 32.;
+            let voice_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
+            let in_call = self.call.is_some() || self.want_call;
+            let voice = hit(ui, voice_r, "bot_voice").on_hover_text(if in_call { "End voice call" } else { "Start voice call" });
+            art::icon_resp(ui, voice_r.center(), Icon::Waveform, 13.5, if in_call { theme::primary() } else { theme::fg2() }, &voice);
+            if voice.clicked() {
+                if in_call {
+                    self.end_call();
+                } else if self.chatting && self.transport.is_some() {
+                    self.start_call();
+                } else {
+                    self.notice = "Start a bot session before calling.".into();
+                }
             }
         }
         x = self.dictation_button(ui, x - 15., controls_y) - 11.;
@@ -3509,14 +3359,7 @@ impl App {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             self.bots_page.create_modal = false;
             self.bots_page.create_error.clear();
-            self.bots_page.creating_cloud = false;
             return;
-        }
-        if self.bots_page.templates.is_empty()
-            && !self.bots_page.loading_templates
-            && let Some(org_id) = self.active_cloud_org()
-        {
-            self.bots_page.request_templates(&self.ctx.clone(), org_id);
         }
         let screen = ui.ctx().content_rect();
         let total_w = (screen.width() - 48.).clamp(540., 760.);
@@ -3524,7 +3367,6 @@ impl App {
         let left_w = (total_w * 0.44).clamp(220., 336.);
         let mut close = false;
         let mut create = false;
-        let mut retry_templates = false;
         let modal_frame = Frame::new()
             .fill(if theme::is_light() { theme::bg() } else { Color32::from_rgb(0x1f, 0x1f, 0x21) })
             .stroke(Stroke::new(1., theme::border()))
@@ -3555,105 +3397,63 @@ impl App {
                     ui.painter().circle_filled(corner, 6., theme::tint(14));
                 }
 
-                let step = self.bots_page.create_step;
-                let step_t = motion::appear(ui.ctx(), Id::unique(("create_bot_step_anim", step)), 0.2);
-                let selected_tpl = self
-                    .bots_page
-                    .create_template_id
-                    .as_deref()
-                    .and_then(|id| self.bots_page.templates.iter().find(|t| t.template_id == id))
-                    .cloned();
-
                 let mut left_ui = child(ui, left_r.shrink(22.), "create_bot_left");
-                left_ui.multiply_opacity(step_t);
-                if step == 0 {
-                    if let Some(tpl) = &selected_tpl {
-                        let cx = left_r.center().x;
-                        let icon_c = pos2(cx, left_r.center().y - 54.);
-                        paint_template_icon(left_ui.painter(), icon_c, 74., &tpl.icon);
-                        let mut text_ui = child(&mut left_ui, rect(pos2(left_r.left() + 26., icon_c.y + 52.), left_w - 52., 130.), "tpl_preview_copy");
-                        text_ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(&tpl.name).font(semi(18.)).color(theme::fg()));
-                            ui.add_space(6.);
-                            ui.add(Label::new(RichText::new(&tpl.description).size(12.5).color(theme::sub())).wrap());
-                        });
-                    } else {
-                        let cx = left_r.center().x;
-                        let cy = left_r.center().y - 34.;
-                        paint_custom_bot_cluster(&left_ui, pos2(cx, cy), (left_w / 320.).clamp(0.76, 1.0));
-                        let mut text_ui = child(&mut left_ui, rect(pos2(left_r.left() + 28., cy + 78.), left_w - 56., 90.), "custom_preview_copy");
-                        text_ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Your custom Bot").font(semi(18.)).color(theme::fg()));
-                            ui.add_space(6.);
-                            ui.add(Label::new(RichText::new("Create your own Bot and tell it the outcome you want").size(12.5).color(theme::sub())).wrap());
-                        });
-                    }
-                } else {
-                    let preview_key = Id::unique((
-                        "bot_preview_pop",
-                        self.bots_page.create_avatar_tab,
-                        self.bots_page.create_cog,
+                let preview_key = Id::unique((
+                    "bot_preview_pop",
+                    self.bots_page.create_avatar_tab,
+                    self.bots_page.create_cog,
+                    self.bots_page.create_icon,
+                    self.bots_page.create_color,
+                ));
+                let pop = motion::appear(ui.ctx(), preview_key, 0.16);
+                let av_c = pos2(left_r.center().x, left_r.center().y - 44.);
+                let av_sz = 114. * (0.9 + 0.1 * pop);
+                match self.bots_page.create_avatar_tab {
+                    1 => paint_icon_avatar(
+                        &left_ui,
+                        av_c,
+                        av_sz * 0.45,
                         self.bots_page.create_icon,
                         self.bots_page.create_color,
-                    ));
-                    let pop = motion::appear(ui.ctx(), preview_key, 0.16);
-                    let av_c = pos2(left_r.center().x, left_r.center().y - 44.);
-                    let av_sz = 114. * (0.9 + 0.1 * pop);
-                    match self.bots_page.create_avatar_tab {
-                        1 => paint_icon_avatar(
-                            &left_ui,
-                            av_c,
-                            av_sz * 0.45,
-                            self.bots_page.create_icon,
-                            self.bots_page.create_color,
-                            "preview",
-                        ),
-                        2 if self.bots_page.create_upload_tex.is_some() => {
-                            if let Some(tex) = &self.bots_page.create_upload_tex {
-                                let img_r = Rect::from_center_size(av_c, Vec2::splat(av_sz * 0.92));
-                                left_ui.painter().image(tex.id(), img_r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
-                            }
+                        "preview",
+                    ),
+                    2 if self.bots_page.create_upload_tex.is_some() => {
+                        if let Some(tex) = &self.bots_page.create_upload_tex {
+                            let img_r = Rect::from_center_size(av_c, Vec2::splat(av_sz * 0.92));
+                            left_ui.painter().image(tex.id(), img_r, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
                         }
-                        _ => cogs::paint(
-                            &left_ui,
-                            av_c,
-                            av_sz * 1.15,
-                            self.bots_page.create_cog,
-                            self.bots_page.create_color,
-                            Mood::Idle,
-                            "preview",
-                        ),
                     }
-                    let name_r = rect(pos2(left_r.left() + 34., av_c.y + 68.), left_w - 68., 34.);
-                    left_ui.painter().rect_filled(name_r, 8, theme::tint(18));
-                    let mut name_ui = child(&mut left_ui, name_r.shrink2(vec2(10., 4.)), "create_bot_name_wrap");
-                    name_ui.add(
-                        TextEdit::singleline(&mut self.bots_page.create_name)
-                            .align(Align2::CENTER_CENTER)
-                            .desired_width(f32::INFINITY)
-                            .frame(Frame::NONE)
-                            .font(semi(16.5))
-                            .text_color(theme::fg())
-                            .hint_text("Bot name"),
-                    );
-                    left_ui.painter().text(
-                        pos2(left_r.center().x, name_r.bottom() + 18.),
-                        Align2::CENTER_CENTER,
-                        cog_caption(self.bots_page.create_cog, self.bots_page.create_avatar_tab),
-                        FontId::proportional(12.5),
-                        theme::sub(),
-                    );
-                    let mode_r = rect(pos2(left_r.center().x - 68., left_r.bottom() - 42.), 136., 24.);
-                    let mut mode_ui = child(&mut left_ui, mode_r, "create_bot_target");
-                    mode_ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.;
-                        ui.selectable_value(&mut self.bots_page.create_local, false, RichText::new("Cloud").size(11.5));
-                        ui.selectable_value(&mut self.bots_page.create_local, true, RichText::new("Local").size(11.5));
-                    });
+                    _ => cogs::paint(
+                        &left_ui,
+                        av_c,
+                        av_sz * 1.15,
+                        self.bots_page.create_cog,
+                        self.bots_page.create_color,
+                        Mood::Idle,
+                        "preview",
+                    ),
                 }
+                let name_r = rect(pos2(left_r.left() + 34., av_c.y + 68.), left_w - 68., 34.);
+                left_ui.painter().rect_filled(name_r, 8, theme::tint(18));
+                let mut name_ui = child(&mut left_ui, name_r.shrink2(vec2(10., 4.)), "create_bot_name_wrap");
+                name_ui.add(
+                    TextEdit::singleline(&mut self.bots_page.create_name)
+                        .align(Align2::CENTER_CENTER)
+                        .desired_width(f32::INFINITY)
+                        .frame(Frame::NONE)
+                        .font(semi(16.5))
+                        .text_color(theme::fg())
+                        .hint_text("Bot name"),
+                );
+                left_ui.painter().text(
+                    pos2(left_r.center().x, name_r.bottom() + 18.),
+                    Align2::CENTER_CENTER,
+                    cog_caption(self.bots_page.create_cog, self.bots_page.create_avatar_tab),
+                    FontId::proportional(12.5),
+                    theme::sub(),
+                );
 
                 let mut right_ui = child(ui, right_r, "create_bot_right");
-                right_ui.multiply_opacity(step_t);
                 let close_r = Rect::from_center_size(pos2(right_r.right() - 14., right_r.top() + 14.), vec2(26., 26.));
                 if icon_button(&mut right_ui, close_r, Icon::Close, "Close", "create_bot_close").clicked() {
                     close = true;
@@ -3683,174 +3483,39 @@ impl App {
                     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
                 };
 
-                if step == 0 {
-                    right_ui.label(RichText::new("What's your goal?").font(semi(20.)).color(theme::fg()));
+                right_ui.label(RichText::new("Create a local bot").font(semi(20.)).color(theme::fg()));
+                right_ui.add_space(4.);
+                right_ui.label(RichText::new("You can set this Bot's behavior after creating it").size(12.5).color(theme::sub()));
+                right_ui.add_space(14.);
+                self.avatar_picker(&mut right_ui);
+                right_ui.add_space(8.);
+                right_ui.add(
+                    TextEdit::singleline(&mut self.bots_page.create_instructions)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Local bot instructions"),
+                );
+                if !self.bots_page.create_error.is_empty() {
                     right_ui.add_space(4.);
-                    right_ui.add(
-                        Label::new(
-                            RichText::new("Give a Bot an outcome to own. It plans the work, starts sessions and keeps going until it's done")
-                                .size(12.5)
-                                .color(theme::sub()),
-                        )
-                        .wrap(),
-                    );
-                    right_ui.add_space(14.);
-                    let list_h = (right_r.height() - 190.).max(180.);
-                    Frame::new()
-                        .fill(if theme::is_light() { theme::surface() } else { Color32::from_rgb(0x23, 0x23, 0x26) })
-                        .stroke(Stroke::new(1., theme::border_subtle()))
-                        .corner_radius(11)
-                        .inner_margin(Margin::same(0))
-                        .show(&mut right_ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let search_r = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover()).0;
-                            snapicon::paint(ui.painter(), pos2(search_r.left() + 18., search_r.center().y), Icon::Search, 14., theme::sub(), 0.);
-                            let mut su = child(ui, Rect::from_min_max(pos2(search_r.left() + 36., search_r.top() + 8.), pos2(search_r.right() - 12., search_r.bottom() - 8.)), "create_tpl_search");
-                            su.add(
-                                TextEdit::singleline(&mut self.bots_page.create_search)
-                                    .desired_width(f32::INFINITY)
-                                    .frame(Frame::NONE)
-                                    .font(FontId::proportional(13.))
-                                    .text_color(theme::fg())
-                                    .hint_text("Search templates"),
-                            );
-                            ui.painter().hline(search_r.x_range(), search_r.bottom(), Stroke::new(1., theme::border_subtle()));
-                            let query = self.bots_page.create_search.trim().to_ascii_lowercase();
-                            ScrollArea::vertical().id_salt("create_bot_tpl_scroll").max_height(list_h).show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.;
-                                let show_scratch = query.is_empty()
-                                    || "start from scratch a blank bot".contains(&query);
-                                if show_scratch {
-                                    let selected = self.bots_page.create_template_id.is_none();
-                                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::click());
-                                    selection_fill(ui, row, &resp, selected);
-                                    snapicon::paint(ui.painter(), pos2(row.left() + 20., row.center().y), Icon::Plus, 14., theme::fg2(), 0.);
-                                    let nr = ui.painter().text(pos2(row.left() + 38., row.center().y), Align2::LEFT_CENTER, "Start from scratch", semi(13.), theme::fg());
-                                    centered_label(ui, pos2(nr.right() + 8., row.center().y), "A blank Bot", FontId::proportional(12.5), theme::sub(), (row.right() - nr.right() - 18.).max(20.));
-                                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                    if resp.clicked() {
-                                        self.bots_page.create_template_id = None;
-                                    }
-                                    if resp.double_clicked() {
-                                        self.bots_page.create_step = 1;
-                                    }
-                                }
-                                let filtered: Vec<cloud::BotTemplate> = self
-                                    .bots_page
-                                    .templates
-                                    .iter()
-                                    .filter(|t| {
-                                        query.is_empty()
-                                            || t.name.to_ascii_lowercase().contains(&query)
-                                            || t.description.to_ascii_lowercase().contains(&query)
-                                    })
-                                    .cloned()
-                                    .collect();
-                                if self.bots_page.loading_templates && filtered.is_empty() {
-                                    ui.add_space(12.);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(14.);
-                                        ui.add(Spinner::new().size(13.));
-                                        ui.label(RichText::new("Loading templates…").size(12.5).color(theme::sub()));
-                                    });
-                                    ui.add_space(12.);
-                                } else if filtered.is_empty() && !show_scratch {
-                                    ui.add_space(14.);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(14.);
-                                        ui.label(RichText::new("No matching templates").size(12.5).color(theme::sub()));
-                                        if self.bots_page.templates.is_empty() && ui.small_button("Retry").clicked() {
-                                            retry_templates = true;
-                                        }
-                                    });
-                                    ui.add_space(14.);
-                                }
-                                for tpl in filtered {
-                                    let selected = self.bots_page.create_template_id.as_deref() == Some(tpl.template_id.as_str());
-                                    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::click());
-                                    selection_fill(ui, row, &resp, selected);
-                                    paint_template_icon(ui.painter(), pos2(row.left() + 20., row.center().y), 20., &tpl.icon);
-                                    let nr = ui.painter().text(pos2(row.left() + 38., row.center().y), Align2::LEFT_CENTER, &tpl.name, semi(13.), theme::fg());
-                                    let tag = template_tagline(&tpl);
-                                    if !tag.is_empty() {
-                                        let avail = (row.right() - nr.right() - 18.).max(0.);
-                                        if avail > 30. {
-                                            centered_label(ui, pos2(nr.right() + 8., row.center().y), &tag, FontId::proportional(12.5), theme::sub(), avail);
-                                        }
-                                    }
-                                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                    if resp.clicked() {
-                                        self.bots_page.create_template_id = Some(tpl.template_id.clone());
-                                    }
-                                    if resp.double_clicked() {
-                                        self.bots_page.create_template_id = Some(tpl.template_id);
-                                        self.bots_page.create_step = 1;
-                                    }
-                                }
-                            });
-                        });
-                    let foot = rect(pos2(right_r.left(), right_r.bottom() - 42.), right_r.width() - 6., 34.);
-                    let mut fu = child(&mut right_ui, foot, "create_step0_foot");
-                    fu.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if pill_btn(ui, "Continue", true, true).clicked() {
-                            if self.bots_page.create_name.trim().is_empty()
-                                && let Some(tpl) = &selected_tpl
-                            {
-                                self.bots_page.create_name = tpl.name.clone();
-                            }
-                            self.bots_page.create_error.clear();
-                            self.bots_page.create_step = 1;
-                        }
-                    });
-                } else {
-                    right_ui.label(RichText::new("Customize your Bot").font(semi(20.)).color(theme::fg()));
-                    right_ui.add_space(4.);
-                    right_ui.label(RichText::new("You can set this Bot's behavior after creating it").size(12.5).color(theme::sub()));
-                    right_ui.add_space(14.);
-                    self.avatar_picker(&mut right_ui);
-                    if self.bots_page.create_local {
-                        right_ui.add_space(8.);
-                        right_ui.add(
-                            TextEdit::singleline(&mut self.bots_page.create_instructions)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Local bot instructions"),
-                        );
-                    }
-                    if !self.bots_page.create_error.is_empty() {
-                        right_ui.add_space(4.);
-                        right_ui.label(RichText::new(&self.bots_page.create_error).size(11.5).color(theme::red()));
-                    }
-                    let foot = rect(pos2(right_r.left(), right_r.bottom() - 42.), right_r.width() - 6., 34.);
-                    let mut fu = child(&mut right_ui, foot, "create_step1_foot");
-                    fu.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let busy = self.bots_page.creating_cloud;
-                        let can_create = !busy && !self.bots_page.create_name.trim().is_empty();
-                        let label = if busy { "Creating…" } else { "Create" };
-                        if pill_btn(ui, label, true, can_create).clicked() {
-                            create = true;
-                        }
-                        ui.add_space(8.);
-                        if pill_btn(ui, "Back", false, !busy).clicked() {
-                            self.bots_page.create_error.clear();
-                            self.bots_page.create_step = 0;
-                        }
-                    });
+                    right_ui.label(RichText::new(&self.bots_page.create_error).size(11.5).color(theme::red()));
                 }
+                let foot = rect(pos2(right_r.left(), right_r.bottom() - 42.), right_r.width() - 6., 34.);
+                let mut fu = child(&mut right_ui, foot, "create_step1_foot");
+                fu.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can_create = !self.bots_page.create_name.trim().is_empty();
+                    if pill_btn(ui, "Create", true, can_create).clicked() {
+                        create = true;
+                    }
+                });
             });
-        if modal_resp.should_close() && !self.bots_page.creating_cloud {
+        if modal_resp.should_close() {
             close = true;
-        }
-        if retry_templates
-            && let Some(org_id) = self.active_cloud_org()
-        {
-            self.bots_page.request_templates(&self.ctx.clone(), org_id);
         }
         if create {
             let name = self.bots_page.create_name.trim().to_string();
             let instructions = self.bots_page.create_instructions.trim().to_string();
             if name.is_empty() {
                 self.bots_page.create_error = "Enter a bot name.".into();
-            } else if self.bots_page.create_local {
+            } else {
                 let bot = bots::LocalBot {
                     id: String::new(),
                     name,
@@ -3866,22 +3531,13 @@ impl App {
                 }
                 self.bots_page.create_name.clear();
                 self.bots_page.create_instructions.clear();
-                self.bots_page.create_search.clear();
-                self.bots_page.create_template_id = None;
-                self.bots_page.create_step = 0;
                 self.bots_page.create_error.clear();
                 close = true;
-            } else if let Some(org_id) = self.active_cloud_org() {
-                let template_id = self.bots_page.create_template_id.clone();
-                self.bots_page.create_cloud(&self.ctx.clone(), org_id, name, template_id);
-            } else {
-                self.bots_page.create_error = "No cloud organization is available for bot creation.".into();
             }
         }
         if close {
             self.bots_page.create_modal = false;
             self.bots_page.create_error.clear();
-            self.bots_page.creating_cloud = false;
         }
     }
 }
@@ -3993,20 +3649,11 @@ mod tests {
     }
 
     #[test]
-    fn filters_internal_bot_notices_and_builds_taglines() {
+    fn filters_internal_bot_notices() {
         assert!(is_internal_bot_notice("Connected to MCP server devin"));
         assert!(is_internal_bot_notice("Reconnecting to Devin Cloud..."));
         assert!(is_internal_bot_notice("Invalid value 'standard' for config option 'speed'"));
         assert!(!is_internal_bot_notice("Error: request timed out"));
-        let tpl = cloud::BotTemplate {
-            template_id: "lead-code-reaper".into(),
-            name: "Code Reaper".into(),
-            description: "Finds dead code.".into(),
-            tier: "builtin".into(),
-            icon: "code-reaper".into(),
-            avatar_url: String::new(),
-        };
-        assert_eq!(template_tagline(&tpl), "Removes dead code");
     }
 
     #[test]
