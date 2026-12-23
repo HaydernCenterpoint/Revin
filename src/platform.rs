@@ -394,3 +394,19 @@ $id='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.ex
         let _ = cmd.status();
     });
 }
+
+/// The browser must ask for the whole address. With a command shell in between, it would end at
+/// the "&" and the rest would run as a command.
+#[test]
+#[ignore = "opens a page in the default browser"]
+fn a_link_reaches_the_browser_whole() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    open_url(&format!("http://{}/page?a=1&ver&b=%26c", server.local_addr().unwrap()));
+    let mut page = server.accept().unwrap().0;
+    let mut asked = [0; 512];
+    let size = page.read(&mut asked).unwrap();
+    let _ = page.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 38\r\nConnection: close\r\n\r\nRevin link test. You can close this tab");
+    let asked = String::from_utf8_lossy(&asked[..size]).into_owned();
+    assert!(asked.starts_with("GET /page?a=1&ver&b=%26c HTTP"), "{asked}");
+}
