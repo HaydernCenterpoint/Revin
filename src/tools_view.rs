@@ -979,6 +979,17 @@ impl App {
                             self.login();
                         }
                     }
+                    agent::Auth::Missing => {
+                        ui.label(RichText::new("Devin is not on this computer yet.").color(theme::sub()));
+                        ui.horizontal(|ui| {
+                            if ui.button("Get Devin").clicked() {
+                                cloud::open_url(account::GET_DEVIN);
+                            }
+                            if ui.button("Check again").clicked() {
+                                self.auth = agent::Auth::check(self.ctx.clone(), false);
+                            }
+                        });
+                    }
                     agent::Auth::Failed(err) => {
                         ui.label(RichText::new(err).color(theme::red()));
                         if ui.button("Retry sign-in").clicked() {

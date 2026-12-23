@@ -306,6 +306,32 @@ fn kv(ui: &mut Ui, key: &str, value: &str) {
     ui.end_row();
 }
 
+pub const GET_DEVIN: &str = "https://devin.ai/download";
+const NEW_ISSUE: &str = "https://github.com/HaydernCenterpoint/Revin/issues/new";
+
+/// The report form, with only the version and the system filled in. Nothing is sent: the user
+/// writes the rest in the browser and decides there.
+fn report_address(version: &str, system: &str) -> String {
+    let (version, system) = (ws::percent_encode(version), ws::percent_encode(system));
+    format!("{NEW_ISSUE}?template=problem.yml&version={version}&system={system}")
+}
+
+pub fn report_problem() {
+    std::thread::spawn(|| {
+        cloud::open_url(&report_address(env!("CARGO_PKG_VERSION"), &platform::system()));
+    });
+}
+
+#[test]
+fn a_report_starts_with_the_version_and_system_only() {
+    assert_eq!(
+        report_address("0.2.6", "Windows 11 & more (x86_64)"),
+        format!("{NEW_ISSUE}?template=problem.yml&version=0.2.6&system=Windows%2011%20%26%20more%20%28x86_64%29")
+    );
+    let system = platform::system();
+    assert!(system.ends_with(&format!("({})", std::env::consts::ARCH)) && !system.contains('\n'), "{system}");
+}
+
 impl App {
     /// Name and email of whoever is signed in, from Devin Cloud or else the Devin CLI.
     pub fn user_identity(&self) -> (String, String) {
@@ -506,11 +532,13 @@ impl App {
         let ink = theme::fg();
         art::revin_logo_sized(&p, logo, 54., ink);
         p.text(pos2(cx, center - 77.), Align2::CENTER_CENTER, "Welcome to Revin", semi(17.), ink);
-        p.text(pos2(cx, center - 55.), Align2::CENTER_CENTER, "Sign in or create an account",
-            FontId::proportional(14.), theme::fg2());
+        let missing = matches!(self.auth, Auth::Missing);
+        let about = if missing { "First, get Devin on this computer" } else { "Sign in or create an account" };
+        p.text(pos2(cx, center - 55.), Align2::CENTER_CENTER, about, FontId::proportional(14.), theme::fg2());
 
         let checking = matches!(self.auth, Auth::Checking(_));
-        for (label, dy, primary) in [("Sign up", -7., true), ("Log in", 41., false)] {
+        let labels = if missing { ["Get Devin", "I have it now"] } else { ["Sign up", "Log in"] };
+        for (label, dy, primary) in [(labels[0], -7., true), (labels[1], 41., false)] {
             let r = Rect::from_center_size(pos2(cx, center + dy), vec2(width, 40.));
             let fill = if theme::is_light() { Color32::BLACK } else { Color32::WHITE };
             if primary {
@@ -522,18 +550,25 @@ impl App {
             let color = if primary { theme::solid_bg() } else { ink };
             p.text(r.center(), Align2::CENTER_CENTER, label, semi(13.), color);
             if response.clicked() && !checking {
-                if primary {
-                    cloud::open_url(&format!("{DEVIN_WEB}/signup"));
-                } else {
-                    self.login();
+                match (primary, missing) {
+                    (true, true) => cloud::open_url(GET_DEVIN),
+                    (true, false) => cloud::open_url(&format!("{DEVIN_WEB}/signup")),
+                    (false, true) => self.auth = Auth::check(self.ctx.clone(), false),
+                    (false, false) => self.login(),
                 }
             }
         }
 
         // Use the app without a Devin account: the built-in aicore agent and your own model API.
-        let own = "Use your own model instead (aicore)";
-        let own_w = text_width(ui, own, FontId::proportional(13.));
-        let own_r = Rect::from_center_size(pos2(cx, center + 94.), vec2(own_w + 20., 26.));
+        let line = center + 80.;
+        let or_w = 14.;
+        for (from, to) in [(cx - width / 2., cx - or_w), (cx + or_w, cx + width / 2.)] {
+            p.hline(from..=to, line, Stroke::new(1., theme::border_subtle()));
+        }
+        p.text(pos2(cx, line), Align2::CENTER_CENTER, "or", FontId::proportional(12.), theme::sub());
+        let own = "Use your own model";
+        let own_r = Rect::from_center_size(pos2(cx, center + 119.), vec2(width, 40.));
+        p.rect_stroke(own_r, 6, Stroke::new(1., theme::border()), StrokeKind::Inside);
         if hit(ui, own_r, "login_aicore")
             .on_hover_text("Chat and code with any Anthropic or OpenAI-compatible API, no Devin account needed")
             .clicked()
@@ -548,11 +583,18 @@ impl App {
             own_r.center(),
             Align2::CENTER_CENTER,
             own,
-            FontId::proportional(13.),
+            semi(13.),
             ink,
         );
+        p.text(
+            pos2(cx, own_r.bottom() + 14.),
+            Align2::CENTER_CENTER,
+            "No Devin account needed. Works with Anthropic and OpenAI-compatible APIs.",
+            FontId::proportional(11.),
+            theme::sub(),
+        );
 
-        let status_y = center + 128.;
+        let status_y = center + 178.;
         match &self.auth {
             Auth::Checking(_) => {
                 let message = if self.signing_in {
@@ -2182,6 +2224,9 @@ impl App {
                         Ok(_) => "Opening the Devin desktop app".into(),
                         Err(e) => format!("Could not open the Devin desktop app: {e}"),
                     };
+                }
+                if ui.button("Report a problem").clicked() {
+                    report_problem();
                 }
                 if ui.button("Devin docs").clicked() {
                     cloud::open_url("https://docs.devin.ai");

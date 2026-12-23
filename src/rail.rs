@@ -173,10 +173,11 @@ impl App {
         let mut help_pick = None;
         motion::menu(&help, 214., |ui| {
             for (icon, label, hint) in [
-                (Icon::MessageCircle, "Contact support", ""),
-                (Icon::BookOpen, "Documentation", ""),
+                (Icon::Bug, "Report a problem", ""),
+                (Icon::MessageCircle, "Devin support", ""),
+                (Icon::BookOpen, "Devin documentation", ""),
                 (Icon::Settings, "Keyboard shortcuts", "?"),
-                (Icon::Clock, "Changelog", ""),
+                (Icon::Clock, "What's new in Revin", ""),
             ] {
                 if popup_row(ui, icon, label, hint) {
                     help_pick = Some(label);
@@ -185,10 +186,11 @@ impl App {
             }
         });
         match help_pick {
-            Some("Contact support") => cloud::open_url("https://docs.devin.ai/support"),
-            Some("Documentation") => cloud::open_url("https://docs.devin.ai"),
+            Some("Report a problem") => account::report_problem(),
+            Some("Devin support") => cloud::open_url("https://docs.devin.ai/support"),
+            Some("Devin documentation") => cloud::open_url("https://docs.devin.ai"),
             Some("Keyboard shortcuts") => self.open_settings(SettingsTab::Shortcuts),
-            Some("Changelog") => cloud::open_url("https://docs.devin.ai/desktop/changelog"),
+            Some("What's new in Revin") => cloud::open_url("https://github.com/HaydernCenterpoint/Revin/releases"),
             _ => {}
         }
         let in_settings =

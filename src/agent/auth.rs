@@ -65,20 +65,13 @@ pub enum Auth {
     Checking(Receiver<io::Result<AccountInfo>>),
     Ready(AccountInfo),
     Offline,
+    /// Neither the Devin app nor its command line tool is on this computer.
+    Missing,
     Failed(String),
 }
 
 /// Optionally runs `devin auth login` (opens the browser), then reads `devin auth status`.
 fn auth_status(login: bool) -> io::Result<AccountInfo> {
-    read_status(login).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => io::Error::other(
-            "Devin is not on this computer yet. Install the Devin desktop app or its command line tool, then try again.",
-        ),
-        _ => error,
-    })
-}
-
-fn read_status(login: bool) -> io::Result<AccountInfo> {
     if login {
         let status = crate::platform::own_console(&mut devin_cmd())
             .args(["auth", "login"])
@@ -148,6 +141,7 @@ impl Auth {
             *self = match result {
                 Ok(info) if info.logged_in => Self::Ready(info),
                 Ok(_) => Self::Offline,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Self::Missing,
                 Err(e) => Self::Failed(e.to_string()),
             };
             return true;

@@ -1,0 +1,35 @@
+name: Report a problem
+description: Something in Revin does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Leave out keys, private code and conversations, and check screenshots before you add them.
+        Revin is not made by Cognition. For your Devin account or billing, use [Devin support](https://docs.devin.ai/support).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Revin version
+      placeholder: 0.2.6
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11, macOS 15, Ubuntu 24.04
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options: [Devin on this computer, Devin Cloud, aicore, Another agent, None of them]

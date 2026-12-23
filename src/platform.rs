@@ -3,7 +3,7 @@
 use std::{
     env, fs, io,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
 };
 
 /// Label for the primary shortcut modifier (`Modifiers::COMMAND`).
@@ -165,20 +165,44 @@ pub fn open_url(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return;
     }
-    let mut cmd = if cfg!(windows) {
-        let mut start = Command::new("cmd");
-        start.args(["/C", "start", "", url]);
-        start
-    } else if cfg!(target_os = "macos") {
-        let mut open = Command::new("open");
-        open.arg(url);
-        open
-    } else {
-        let mut open = Command::new("xdg-open");
-        open.arg(url);
-        open
+    // Links come from agents and web pages. They must never pass through a command shell, where
+    // everything after an "&" would run as a command.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let url = wide(url);
+        std::thread::spawn(move || {
+            let (none, verb) = (std::ptr::null(), wide("open"));
+            // SAFETY: both strings are NUL-terminated and outlive the call.
+            unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), none, none, SW_SHOWNORMAL) };
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+        use std::process::Stdio;
+        let _ = cmd.arg(url).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    }
+}
+
+/// The system's name and version, as people would write it in a bug report.
+pub fn system() -> String {
+    let read = |program: &str, args: &[&str]| {
+        let mut cmd = Command::new(program);
+        let out = background(&mut cmd).args(args).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned()).filter(|text| !text.is_empty())
     };
-    let _ = background(&mut cmd).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let name = if cfg!(windows) {
+        read("cmd", &["/C", "ver"])
+    } else if cfg!(target_os = "macos") {
+        read("sw_vers", &["-productVersion"]).map(|version| format!("macOS {version}"))
+    } else {
+        let about = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let name = about.lines().find_map(|line| line.strip_prefix("PRETTY_NAME="));
+        name.map(|name| name.trim_matches('"').to_owned())
+    };
+    format!("{} ({})", name.unwrap_or_else(|| env::consts::OS.to_owned()), env::consts::ARCH)
 }
 
 /// curl, which every supported OS ships (Windows 10+ in System32).
