@@ -251,7 +251,9 @@ for streaming responses and permission requests.
 
 - **Browser** uses WebView2 on Windows and WebKit on macOS. Linux opens links
   in the system browser and can attach a URL to a draft.
-- **Voice** uses Windows speech for local calls and dictation. On macOS and
+- **Dictation** records in the app and is written down by Devin's transcription
+  service, so it needs a Devin account.
+- **Voice** uses Windows speech for local calls. On macOS and
   Linux, use a Devin Cloud session for calls. Text-to-speech uses Windows
   speech, `say` on macOS and eSpeak or Speech Dispatcher on Linux.
 - **Editor** supports UTF-8 files up to 2 MB and checks for external changes

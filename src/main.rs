@@ -790,20 +790,11 @@ impl App {
         );
     }
 
-    /// Mic (Windows voice typing) and waveform (live voice call) buttons ending at right.
+    /// Mic (dictation) and waveform (live voice call) buttons ending at right.
     /// Returns the left edge of the mic button.
     pub fn voice_buttons(&mut self, ui: &mut Ui, right: f32, y: f32) -> f32 {
         let p = ui.painter().clone();
         let wave_r = Rect::from_center_size(pos2(right - 13., y), vec2(26., 26.));
-        let mic_r = Rect::from_center_size(pos2(right - 41., y), vec2(26., 26.));
-        let mic = hit(ui, mic_r, "voice_mic").on_hover_text(voice::DICTATION_TIP);
-        if mic.clicked() {
-            self.focus_prompt = true;
-            if let Err(hint) = voice::start_dictation() {
-                self.notice = hint.into();
-            }
-        }
-        art::glyph_resp(ui, mic_r.center(), '\u{e720}', 13., theme::fg2(), &mic);
         let in_call = self.call.is_some() || self.want_call;
         if in_call {
             p.rect_filled(wave_r, 6, Color32::from_rgb(38, 60, 104));
@@ -829,7 +820,7 @@ impl App {
             if in_call { theme::primary() } else { theme::fg2() },
             &wave,
         );
-        mic_r.left()
+        self.dictation_button(ui, wave_r.left() - 2., y)
     }
 
     /// Like the Devin app's call button: calls the open session, or starts a new one for the call.

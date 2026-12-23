@@ -313,9 +313,19 @@ pub fn curl_json(
     headers: &[(&str, &str)],
     body: Option<&Value>,
 ) -> Result<Value, String> {
+    curl_json_within(15, method, url, headers, body)
+}
+
+/// Like `curl_json`, for answers that take long.
+pub fn curl_json_within(
+    seconds: u32,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&Value>,
+) -> Result<Value, String> {
     let mut cfg = format!(
-        "url = \"{}\"\nrequest = \"{}\"\nconnect-timeout = 8\nmax-time = 15\n",
-        url, method
+        "url = \"{url}\"\nrequest = \"{method}\"\nconnect-timeout = 8\nmax-time = {seconds}\n"
     );
     for (k, v) in headers {
         let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");

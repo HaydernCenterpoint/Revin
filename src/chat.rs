@@ -385,6 +385,7 @@ impl App {
         self.poll_swarm();
         self.poll_copies();
         self.poll_presence();
+        self.poll_dictation();
         self.poll_media();
         self.poll_remote();
         self.poll_call();

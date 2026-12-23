@@ -1,5 +1,6 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
 mod connection;
+pub(super) mod dictation;
 pub(super) mod panes;
 pub(crate) mod swarm;
 mod queue;

@@ -3008,17 +3008,7 @@ impl App {
                 self.notice = "Start a bot session before calling.".into();
             }
         }
-        x -= 28.;
-        let mic_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
-        let mic = hit(ui, mic_r, "bot_mic").on_hover_text("Dictate");
-        art::icon_resp(ui, mic_r.center(), Icon::Mic, 13.5, theme::fg2(), &mic);
-        if mic.clicked() {
-            ui.ctx().memory_mut(|m| m.request_focus(prompt_id));
-            if let Err(msg) = voice::start_dictation() {
-                self.notice = msg.into();
-            }
-        }
-        x -= 24.;
+        x = self.dictation_button(ui, x - 15., controls_y) - 11.;
 
         if self.chat.is_aicore() {
             let slot = Rect::from_min_max(

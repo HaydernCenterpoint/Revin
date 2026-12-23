@@ -217,6 +217,7 @@ pub struct Desktop {
     pub(super) plugins: plugins::Plugins,
     pub(super) tokens: tokens::Tokens,
     pub(super) presence: presence::Presence,
+    pub(super) dictation: sessions::dictation::Dictation,
     pub(super) remote: sessions::remote::Remote,
     pub(crate) swarm: Option<sessions::swarm::Swarm>,
     pub(super) shortcut_filter: String,
