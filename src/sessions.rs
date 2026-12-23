@@ -1,6 +1,6 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
 mod connection;
-pub(super) mod dictation;
+mod dictation;
 pub(super) mod panes;
 pub(crate) mod swarm;
 mod queue;
@@ -209,6 +209,7 @@ impl Chat {
             let interrupted = event.as_ref().is_ok_and(|v| {
                 v["result"]["stopReason"]
                     .as_str()
+                    .or_else(|| v["params"]["update"]["stopReason"].as_str())
                     .is_some_and(|s| s != "end_turn")
             });
             let replies = match event.and_then(|msg| self.handle(msg, folder)) {
@@ -382,7 +383,7 @@ impl App {
             && self
                 .call
                 .as_ref()
-                .is_some_and(|c| c.kind == voice::CallKind::Local && !c.is_deafened())
+                .is_some_and(|c| !c.is_deafened())
             && let Some(ChatItem::Assistant(body)) = self
                 .chat
                 .items
@@ -1628,7 +1629,7 @@ mod tests {
             chat.cloud_platform = platform;
             chat.pending = "hello".into();
             let created = json!({"id":2,"result":{"sessionId":"abc","configOptions":[
-                {"id":"platform","options":[{"value":value}]}
+                {"configId":"platform","options":[{"value":value}]}
             ]}});
             let setup = chat.handle(created, folder).unwrap();
             assert_eq!(setup.len(), 1);
@@ -1636,12 +1637,12 @@ mod tests {
             assert_eq!(
                 setup[0]["params"],
                 json!({
-                    "sessionId":"abc","configId":"platform","value":value
+                    "sessionId":"abc","configId":"platform","type":"id","value":value
                 })
             );
             assert!(!chat.connected && chat.waiting);
             let ack = json!({"id":setup[0]["id"],"result":{"configOptions":[
-                {"id":"platform","currentValue":value}
+                {"configId":"platform","currentValue":value}
             ]}});
             let replies = chat.handle(ack.clone(), folder).unwrap();
             assert!(chat.connected);
@@ -1668,7 +1669,7 @@ mod tests {
             chat.cloud_platform = agent::CloudPlatform::Windows;
             chat.pending = "hello".into();
             let created = json!({"id":2,"result":{"sessionId":"abc","configOptions":[
-                {"id":"platform","currentValue":"windows"}
+                {"configId":"platform","currentValue":"windows","options":[{"value":"windows"}]}
             ]}});
             let setup = chat.handle(created, folder).unwrap();
             let ack = json!({"id":setup[0]["id"],"result":result});
@@ -1689,7 +1690,9 @@ mod tests {
         let mut transport = Some(transport);
         let folder = Path::new(".");
         incoming
-            .send(Ok(json!({"id":2,"result":{"sessionId":"abc"}})))
+            .send(Ok(json!({"id":2,"result":{"sessionId":"abc","configOptions":[
+                {"configId":"platform","options":[{"value":"windows"}]}
+            ]}})))
             .unwrap();
         assert!(!chat.receive(&mut transport, folder).connected);
         let request = outgoing.try_recv().unwrap();
@@ -1911,14 +1914,17 @@ mod tests {
             incoming.send(Ok(event)).unwrap();
         }
         chat.receive(&mut transport, Path::new("."));
-        assert_eq!(outgoing.try_recv().unwrap()["method"], "session/load");
+        assert_eq!(outgoing.try_recv().unwrap()["method"], "session/resume");
         assert!(chat.connected && chat.queue_paused);
         let voice = chat.prompt("voice transcript".into(), &[]);
         incoming
             .send(Ok(
-                json!({"id":voice["id"],"result":{"stopReason":"end_turn"}}),
+                json!({"id":voice["id"],"result":{"messageId":"new"}}),
             ))
             .unwrap();
+        incoming.send(Ok(json!({"method":"session/update","params":{"update":{
+            "sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"
+        }}}))).unwrap();
         chat.receive(&mut transport, Path::new("."));
         assert!(outgoing.try_recv().is_err());
         assert!(chat.send_next(transport.as_ref().unwrap()));

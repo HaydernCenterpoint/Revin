@@ -92,9 +92,8 @@ struct HomeGrid {
     usage: Rect,
 }
 
-/// Where the list of models starts in the Usage card, and the height of its last row.
+/// Where the list of models starts in the Usage card for locally counted tokens.
 const USAGE_ROWS: f32 = 98.;
-const USAGE_TILES: f32 = 66.;
 
 impl HomeGrid {
     fn new(
@@ -114,7 +113,7 @@ impl HomeGrid {
         let stats_w = width - stats.x;
         // Beside the lists, Usage ends where they end. It spreads its rows or drops some to fit.
         let usage = if split {
-            let least = USAGE_ROWS + 2. * 22. + 10. + USAGE_TILES;
+            let least = USAGE_ROWS + 2. * 22. + 10.;
             (work.y - GAP).clamp(least.min(usage), usage_most + 25.)
         } else {
             usage
@@ -174,9 +173,7 @@ impl App {
                     .iter()
                     .any(|pr| pr.author.eq_ignore_ascii_case(&self.github.login));
         self.desktop.tokens.refresh(ui.ctx());
-        let has_usage = self.cloud.snap.billing.cycle_used.is_some()
-            || self.cloud.loading
-            || !self.desktop.tokens.is_empty();
+        let has_usage = !self.desktop.tokens.is_empty();
         let list_height = |len: usize, rows: usize, show_status: bool| {
             if len > 0 {
                 48. + 44. * len.min(rows) as f32
@@ -2021,14 +2018,10 @@ impl App {
         }
     }
 
-    /// The billing cycle, or the calendar month when it is unknown.
     pub(super) fn this_month(&self) -> std::ops::Range<NaiveDate> {
-        let (start, end) = self.cloud.snap.billing.cycle_window.unwrap_or_else(|| {
-            let today = Local::now().date_naive();
-            let first = today.with_day(1).unwrap_or(today);
-            (first, first + Months::new(1))
-        });
-        start..end
+        let today = Local::now().date_naive();
+        let first = today.with_day(1).unwrap_or(today);
+        first..first + Months::new(1)
     }
 
     fn model_name(&self, id: &str) -> String {
@@ -2047,64 +2040,24 @@ impl App {
         short.unwrap_or(&name).to_owned()
     }
 
-    /// Money, balance and quota, each as a label, a value, a note and how much is used (0 to 1).
-    fn usage_tiles(&self) -> Vec<(&'static str, String, String, Option<f32>)> {
-        let b = &self.cloud.snap.billing;
-        let mut tiles = Vec::new();
-        if let Some(used) = b.cycle_used {
-            let amount = |v: f64| {
-                if b.cycle_in_dollars { format!("${v:.2}") } else { format!("{v:.1} ACUs") }
-            };
-            let note = match b.cycle_limit {
-                Some(limit) => format!("of {}", amount(limit)),
-                None if b.cycle_resets.is_empty() => "this cycle".to_owned(),
-                None => format!("resets {}", b.cycle_resets),
-            };
-            let share = b.cycle_limit.filter(|limit| *limit > 0.);
-            tiles.push(("Spent", amount(used), note, share.map(|limit| (used / limit) as f32)));
-        }
-        if b.cycle_used.is_some() || !b.plan_name.is_empty() {
-            let note = if b.available_flex_credits > 0 {
-                format!("+ {} flex", b.available_flex_credits)
-            } else if b.credit_balance > 0. {
-                format!("+ {:.1} ACUs", b.credit_balance)
-            } else {
-                "available".to_owned()
-            };
-            tiles.push(("Credit", format!("${:.2}", b.overage_dollars), note, None));
-        }
-        let quota = [("this week", b.weekly_quota_pct), ("today", b.daily_quota_pct)];
-        if let Some((when, left)) = quota.into_iter().find_map(|(when, left)| Some((when, left?))) {
-            let used = (100 - left).clamp(0, 100) as f32 / 100.;
-            tiles.push(("Quota", format!("{left}% left"), when.to_owned(), Some(used)));
-        }
-        tiles
-    }
-
     /// Room for this many models, or for all there are.
     pub(super) fn usage_height(&self, models: usize) -> f32 {
         let tokens = &self.desktop.tokens;
         let all = tokens::ranked(&tokens.models(Some(self.this_month())), |id| self.model_family(id));
         let models = all.len().min(models);
-        let tiles = if self.usage_tiles().is_empty() { 0. } else { USAGE_TILES };
-        match (tokens.is_empty(), tiles > 0.) {
-            (true, false) => 80.,
-            (true, true) => 44. + tiles,
-            _ => USAGE_ROWS + models as f32 * 22. + 10. + tiles,
-        }
+        if tokens.is_empty() { 80. } else { USAGE_ROWS + models as f32 * 22. + 10. }
     }
 
-    /// Tokens and the models that used them, then spend, credit and quota side by side.
+    /// Tokens counted locally, grouped by model.
     pub(super) fn usage_card(&mut self, ui: &mut Ui, r: Rect) {
         let icon = self.card(ui, r, "Usage");
         art::gauge_icon(ui.painter(), icon, theme::fg2());
         let t = self.reveal(ui, 0.3);
         let (left, right) = (r.left() + 16., r.right() - 16.);
         let width = right - left;
-        let tiles = self.usage_tiles();
         let tokens = &self.desktop.tokens;
-        if tiles.is_empty() && tokens.is_empty() {
-            let note = if self.cloud.loading || tokens.loading() {
+        if tokens.is_empty() {
+            let note = if tokens.loading() {
                 "Syncing..."
             } else {
                 "No usage yet"
@@ -2117,135 +2070,109 @@ impl App {
             .interact(body, ui.scope_id().with("usage_card"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         let open = resp.clicked();
-        let tiles_h = if tiles.is_empty() { 0. } else { USAGE_TILES };
 
-        if !tokens.is_empty() {
-            let id = ui.scope_id().with("usage_all_time");
-            let mut overall = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
-            // The period, as a small switch in the corner.
-            let font = FontId::proportional(11.5);
-            let mut x = right;
-            for (value, label) in [(true, "All time"), (false, "Month")] {
-                let w = text_width(ui, label, font.clone()) + 16.;
-                let slot = rect(pos2(x - w, r.top() + 11.), w, 21.);
-                let on = overall == value;
-                let press = hit(ui, slot, label);
-                if on {
-                    ui.painter().rect_filled(slot, 10.5, theme::tint(22));
-                }
-                let ink = if on || press.hovered() { theme::fg() } else { theme::sub() };
-                ui.painter()
-                    .text(slot.center(), Align2::CENTER_CENTER, label, font.clone(), ink);
-                if press.clicked() {
-                    overall = value;
-                    ui.data_mut(|data| data.insert_temp(id, value));
-                }
-                x -= w + 2.;
+        let id = ui.scope_id().with("usage_all_time");
+        let mut overall = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+        // The period, as a small switch in the corner.
+        let font = FontId::proportional(11.5);
+        let mut x = right;
+        for (value, label) in [(true, "All time"), (false, "Month")] {
+            let w = text_width(ui, label, font.clone()) + 16.;
+            let slot = rect(pos2(x - w, r.top() + 11.), w, 21.);
+            let on = overall == value;
+            let press = hit(ui, slot, label);
+            if on {
+                ui.painter().rect_filled(slot, 10.5, theme::tint(22));
             }
-
-            let models = tokens.models((!overall).then(|| self.this_month()));
-            let sum = tokens::sum(&models);
-            let total = sum.total();
-            let since = tokens
-                .since()
-                .filter(|_| overall)
-                .map(|day| format!(" since {}", day.format("%b %-d, %Y")))
-                .unwrap_or_default();
-            resp.on_hover_text(format!(
-                "{} new input, {} output, {} read from cache, in {} replies.\nCounts Devin sessions on this computer{since}.",
-                tokens::short_number(sum.input),
-                tokens::short_number(sum.output),
-                tokens::short_number(sum.cached),
-                sum.replies,
-            ));
-            let shown = tokens::short_number((total as f64 * t as f64) as u64);
-            let at = pos2(left, r.top() + 60.);
-            let number = centered_label(ui, at, &shown, semi(26.), theme::fg(), width);
-            let unit = pos2(number.right() + 7., at.y + 4.);
-            centered_label(ui, unit, "tokens", FontId::proportional(13.), theme::sub(), 60.);
-            let fresh = format!("{} without cache", tokens::short_number(sum.input + sum.output));
-            ui.painter().text(
-                pos2(right, at.y + 4.),
-                Align2::RIGHT_CENTER,
-                fresh,
-                FontId::proportional(12.),
-                theme::sub(),
-            );
-
-            // One bar for all tokens. Its colors are the key to the list below.
-            let rows = tokens::ranked(&models, |id| self.model_family(id));
-            let inks = [
-                theme::primary(),
-                Color32::from_rgb(44, 186, 166),
-                Color32::from_rgb(150, 122, 244),
-                theme::amber(),
-                Color32::from_rgb(234, 112, 150),
-                Color32::from_rgb(104, 196, 92),
-                Color32::from_rgb(240, 138, 74),
-                Color32::from_rgb(84, 160, 226),
-            ];
-            let top = r.top() + USAGE_ROWS;
-            let room = r.bottom() - tiles_h - 10. - top;
-            let count = rows.len().min(8).min((room / 22.).floor().max(0.) as usize);
-            let bar = rect(pos2(left, r.top() + 82.), width, 8.);
-            ui.painter().rect_filled(bar, 4, theme::tint(18));
-            let mut x = left;
-            for ((_, count), ink) in rows.iter().zip(inks).take(count) {
-                let w = width * t * count.total() as f32 / total.max(1) as f32;
-                let part = rect(pos2(x, bar.top()), (w - 1.5).max(1.), 8.);
-                let ends = CornerRadius {
-                    nw: if x == left { 4 } else { 0 },
-                    sw: if x == left { 4 } else { 0 },
-                    ne: 0,
-                    se: 0,
-                };
-                ui.painter().rect_filled(part, ends, ink);
-                x += w;
+            let ink = if on || press.hovered() { theme::fg() } else { theme::sub() };
+            ui.painter()
+                .text(slot.center(), Align2::CENTER_CENTER, label, font.clone(), ink);
+            if press.clicked() {
+                overall = value;
+                ui.data_mut(|data| data.insert_temp(id, value));
             }
-
-            // Taller cards spread the rows instead of leaving a hole.
-            let step = (room / count.max(1) as f32).clamp(22., 28.);
-            for (i, ((name, used), ink)) in rows.iter().zip(inks).take(count).enumerate() {
-                let y = top + step * (i as f32 + 0.5);
-                ui.painter().circle_filled(pos2(left + 4., y), 4., ink);
-                let share = used.total() as f64 / total.max(1) as f64 * 100.;
-                let share = if share < 1. { "<1%".to_owned() } else { format!("{share:.0}%") };
-                let font = FontId::proportional(12.5);
-                ui.painter()
-                    .text(pos2(right, y), Align2::RIGHT_CENTER, share, font.clone(), theme::sub());
-                ui.painter().text(
-                    pos2(right - 42., y),
-                    Align2::RIGHT_CENTER,
-                    tokens::short_number(used.total()),
-                    font.clone(),
-                    theme::fg(),
-                );
-                model_picker::paint_brand(ui, pos2(left + 23., y), 14., name);
-                centered_label(ui, pos2(left + 37., y), name, font, theme::fg2(), width - 137.);
-            }
+            x -= w + 2.;
         }
 
-        if !tiles.is_empty() {
-            let top = r.bottom() - USAGE_TILES;
+        let models = tokens.models((!overall).then(|| self.this_month()));
+        let sum = tokens::sum(&models);
+        let total = sum.total();
+        let since = tokens
+            .since()
+            .filter(|_| overall)
+            .map(|day| format!(" since {}", day.format("%b %-d, %Y")))
+            .unwrap_or_default();
+        resp.on_hover_text(format!(
+            "{} new input, {} output, {} read from cache, in {} replies.\nCounts Devin sessions on this computer{since}.",
+            tokens::short_number(sum.input),
+            tokens::short_number(sum.output),
+            tokens::short_number(sum.cached),
+            sum.replies,
+        ));
+        let shown = tokens::short_number((total as f64 * t as f64) as u64);
+        let at = pos2(left, r.top() + 60.);
+        let number = centered_label(ui, at, &shown, semi(26.), theme::fg(), width);
+        let unit = pos2(number.right() + 7., at.y + 4.);
+        centered_label(ui, unit, "tokens", FontId::proportional(13.), theme::sub(), 60.);
+        let fresh = format!("{} without cache", tokens::short_number(sum.input + sum.output));
+        ui.painter().text(
+            pos2(right, at.y + 4.),
+            Align2::RIGHT_CENTER,
+            fresh,
+            FontId::proportional(12.),
+            theme::sub(),
+        );
+
+        // One bar for all tokens. Its colors are the key to the list below.
+        let rows = tokens::ranked(&models, |id| self.model_family(id));
+        let inks = [
+            theme::primary(),
+            Color32::from_rgb(44, 186, 166),
+            Color32::from_rgb(150, 122, 244),
+            theme::amber(),
+            Color32::from_rgb(234, 112, 150),
+            Color32::from_rgb(104, 196, 92),
+            Color32::from_rgb(240, 138, 74),
+            Color32::from_rgb(84, 160, 226),
+        ];
+        let top = r.top() + USAGE_ROWS;
+        let room = r.bottom() - 10. - top;
+        let count = rows.len().min(8).min((room / 22.).floor().max(0.) as usize);
+        let bar = rect(pos2(left, r.top() + 82.), width, 8.);
+        ui.painter().rect_filled(bar, 4, theme::tint(18));
+        let mut x = left;
+        for ((_, count), ink) in rows.iter().zip(inks).take(count) {
+            let w = width * t * count.total() as f32 / total.max(1) as f32;
+            let part = rect(pos2(x, bar.top()), (w - 1.5).max(1.), 8.);
+            let ends = CornerRadius {
+                nw: if x == left { 4 } else { 0 },
+                sw: if x == left { 4 } else { 0 },
+                ne: 0,
+                se: 0,
+            };
+            ui.painter().rect_filled(part, ends, ink);
+            x += w;
+        }
+
+        // Taller cards spread the rows instead of leaving a hole.
+        let step = (room / count.max(1) as f32).clamp(22., 28.);
+        for (i, ((name, used), ink)) in rows.iter().zip(inks).take(count).enumerate() {
+            let y = top + step * (i as f32 + 0.5);
+            ui.painter().circle_filled(pos2(left + 4., y), 4., ink);
+            let share = used.total() as f64 / total.max(1) as f64 * 100.;
+            let share = if share < 1. { "<1%".to_owned() } else { format!("{share:.0}%") };
+            let font = FontId::proportional(12.5);
             ui.painter()
-                .hline(left..=right, top, Stroke::new(1., theme::border_subtle()));
-            let step = width / tiles.len() as f32;
-            for (i, (label, value, note, used)) in tiles.iter().enumerate() {
-                let x = left + step * i as f32 + if i > 0 { 12. } else { 0. };
-                let w = left + step * (i + 1) as f32 - x - 4.;
-                if i > 0 {
-                    ui.painter()
-                        .vline(x - 12., top + 13.0..=top + 53., Stroke::new(1., theme::border_subtle()));
-                }
-                let ink = match used {
-                    Some(0.9..) => theme::red(),
-                    Some(0.7..) => theme::amber(),
-                    _ => theme::fg(),
-                };
-                text_fit(ui, pos2(x, top + 10.), label, 11.5, theme::sub(), w);
-                text_fit_font(ui, pos2(x, top + 25.), value, semi(15.), ink, w);
-                text_fit(ui, pos2(x, top + 44.), note, 11.5, theme::sub(), w);
-            }
+                .text(pos2(right, y), Align2::RIGHT_CENTER, share, font.clone(), theme::sub());
+            ui.painter().text(
+                pos2(right - 42., y),
+                Align2::RIGHT_CENTER,
+                tokens::short_number(used.total()),
+                font.clone(),
+                theme::fg(),
+            );
+            model_picker::paint_brand(ui, pos2(left + 23., y), 14., name);
+            centered_label(ui, pos2(left + 37., y), name, font, theme::fg2(), width - 137.);
         }
         if open {
             self.open_settings(account::SettingsTab::Analytics);

@@ -333,7 +333,7 @@ impl App {
                 Err(error) => self.desktop.remote.error = format!("Could not start: {error}"),
             }
         }
-        let watch = settings.on && settings.connect && self.auth.is_ready();
+        let watch = settings.on && settings.connect && crate::cloud::api::configured();
         if watch && self.desktop.remote.watcher.is_none() {
             let org = &self.cloud.snap.billing.org_id;
             let org = if org.is_empty() { &self.cloud.org_pref } else { org };
@@ -675,12 +675,21 @@ fn watch(transport: &Transport, alive: &AtomicBool, report: &Mutex<String>) {
     while alive.load(Ordering::Relaxed) {
         match transport.events.recv_timeout(Duration::from_millis(500)) {
             Ok(Ok(event)) => {
-                ready |= event["id"] == 1 && event["result"].is_object();
+                if event["method"] == "_revin/reconnecting" {
+                    ready = false;
+                    asked.followed.clear();
+                    looked = None;
+                } else if event.get("method").is_some() && event.get("id").is_some() {
+                    transport.send(json!({"id":event["id"],"error":{"code":-32601,"message":"Unsupported client request"}}));
+                    continue;
+                } else if event["id"] == 1 && event["result"]["protocolVersion"] == 2 {
+                    ready = true;
+                }
                 asked.take(&event);
                 for session in asked.fresh(&event, chrono::Utc::now().timestamp()) {
                     next += 1;
-                    let params = json!({ "sessionId": session, "cwd": "/", "mcpServers": [] });
-                    transport.send(json!({ "id": next, "method": "session/load", "params": params }));
+                    let params = json!({ "sessionId": session, "cwd": "/", "mcpServers": [], "replayFrom": {"type":"start"} });
+                    transport.send(json!({ "id": next, "method": "session/resume", "params": params }));
                 }
             }
             Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -748,7 +757,7 @@ impl Asked {
         let (update, session) = (&event["params"]["update"], event["params"]["sessionId"].as_str());
         let (Some(session), meta) = (session, &update["_meta"]) else { return };
         let origin = meta["cognition.ai/sender"]["origin"].as_str().unwrap_or_default();
-        if update["sessionUpdate"] == "user_message_chunk" && matches!(origin, "android" | "ios" | "mobile") {
+        if matches!(update["sessionUpdate"].as_str(), Some("user_message_chunk" | "user_message")) && matches!(origin, "android" | "ios" | "mobile") {
             self.phones.insert(session.to_owned());
         }
         let Some(request) = meta["cognition.ai/requestId"].as_str() else { return };

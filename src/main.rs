@@ -9,6 +9,7 @@ mod appearance;
 mod analysis;
 mod art;
 mod attachments;
+#[cfg(test)]
 mod audio;
 mod automations;
 mod board;
@@ -798,6 +799,9 @@ impl App {
     /// Mic (dictation) and waveform (live voice call) buttons ending at right.
     /// Returns the left edge of the mic button.
     pub fn voice_buttons(&mut self, ui: &mut Ui, right: f32, y: f32) -> f32 {
+        if !cfg!(windows) || self.cloud_mode || self.chat.is_cloud() {
+            return self.dictation_button(ui, right, y);
+        }
         let p = ui.painter().clone();
         let wave_r = Rect::from_center_size(pos2(right - 13., y), vec2(26., 26.));
         let in_call = self.call.is_some() || self.want_call;
@@ -828,8 +832,11 @@ impl App {
         self.dictation_button(ui, wave_r.left() - 2., y)
     }
 
-    /// Like the Devin app's call button: calls the open session, or starts a new one for the call.
+    /// Start Windows speech recognition for a local session.
     pub fn start_call(&mut self) {
+        if !cfg!(windows) || self.cloud_mode || self.chat.is_cloud() {
+            return;
+        }
         if !self.aicore_mode && !self.auth.is_ready() {
             self.login();
             return;
@@ -1485,7 +1492,7 @@ impl App {
     }
 
     fn submit(&mut self, run: bool) {
-        if run && !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
+        if run && !self.cloud_mode && !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
             self.login();
             return;
         }
@@ -1628,7 +1635,7 @@ impl App {
                 self.refresh_github();
             }
             ui.separator();
-            if self.auth.is_ready() {
+            if self.auth.is_ready() || cloud::api::configured() {
                 if ui.button("Sign out").clicked() {
                     self.log_out();
                 }
@@ -1945,7 +1952,7 @@ impl App {
             return;
         }
         self.poll_updates();
-        let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
+        let signed_in = cloud::api::configured() || self.auth.is_ready() || self.prefs.aicore_only;
         // The dashboard and its cards reveal their bars on hover.
         if self.view == View::Sessions && !self.chatting {
             ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
@@ -2176,6 +2183,7 @@ impl App {
 }
 
 fn main() {
+    cloud::api::take_pat();
     #[cfg(windows)]
     if computer::requested() {
         computer::run();
@@ -2328,7 +2336,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     }
 
     let mut cloud = cloud::CloudState::default();
-    cloud.org_pref = prefs.org_id.clone();
+    // A saved desktop organization can belong to a different user than this PAT.
     if !setup::requested() {
         cloud.refresh(ctx.clone());
         setup::clean_up();
@@ -2355,7 +2363,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         chat: Default::default(),
         transport: None,
         chatting: false,
-        cloud_mode: prefs.run_in_cloud,
+        cloud_mode: prefs.run_in_cloud || (cloud::api::configured() && !prefs.run_with_aicore && !agent::devin_binary().is_file()),
         aicore_mode: prefs.run_with_aicore,
         aicore_sessions: byom::saved_sessions(),
         model_probe: Default::default(),

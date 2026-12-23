@@ -1,0 +1,213 @@
+//! Public Devin endpoints only. The CLI manages its own sign-in.
+use super::{CloudSession, CloudSnapshot, OrgInfo, curl_json};
+use chrono::DateTime;
+use serde_json::Value;
+use std::sync::Mutex;
+
+pub const SET_PAT: &str = "Set DEVIN_PAT to a cog_ personal access token before starting Revin.";
+static PAT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Called at startup before any worker threads or child processes exist.
+pub fn take_pat() {
+    let token = std::env::var("DEVIN_PAT").unwrap_or_default();
+    // SAFETY: main calls this first, while the process is single-threaded.
+    // Terminals, third-party agents and the local CLI must not inherit the PAT.
+    unsafe { std::env::remove_var("DEVIN_PAT") };
+    if valid_pat(&token) {
+        *PAT.lock().unwrap() = Some(token);
+    }
+}
+
+fn valid_pat(value: &str) -> bool {
+    value.strip_prefix("cog_").is_some_and(|key| {
+        !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
+    })
+}
+
+pub fn configured() -> bool {
+    PAT.lock().unwrap().is_some()
+}
+
+pub fn sign_out() {
+    *PAT.lock().unwrap() = None;
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub struct Access {
+    authorization: String,
+    pub org: String,
+    user: String,
+    name: String,
+}
+
+fn v3(auth: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    let url = format!("https://api.devin.ai/v3/{path}");
+    let headers = [("Authorization", auth), ("Content-Type", "application/json")];
+    // A response body can contain sensitive information. Only report status.
+    curl_json(method, &url, &headers, body).map_err(|error| {
+        let status = error.split(':').next().unwrap_or_default();
+        if status.starts_with("HTTP ") {
+            format!("Devin API request failed ({status})")
+        } else {
+            "Could not reach the Devin API or read its response.".into()
+        }
+    })
+}
+
+impl Access {
+    pub fn load(org_hint: &str) -> Result<Self, String> {
+        let authorization = {
+            let pat = PAT.lock().unwrap();
+            let token = pat.as_deref().ok_or(SET_PAT)?;
+            format!("Bearer {token}")
+        };
+        // Service keys also start with cog_. Verify the principal before
+        // forwarding a credential to ACP or operating on any organization.
+        let identity = v3(&authorization, "GET", "self", None)?;
+        let org = std::env::var("DEVIN_ORG_ID").unwrap_or_default();
+        let selected = if org.is_empty() { org_hint } else { &org };
+        Self::from_identity(authorization, &identity, selected)
+    }
+
+    fn from_identity(authorization: String, identity: &Value, selected: &str) -> Result<Self, String> {
+        if identity["principal_type"] != "pat_user" {
+            return Err(SET_PAT.into());
+        }
+        let org = if selected.is_empty() {
+            identity["devin_sessions_org_id"].as_str().unwrap_or_default()
+        } else {
+            selected
+        };
+        if !org.is_empty() && (!org.starts_with("org-") || !valid_id(org)) {
+            return Err("Invalid Devin organization ID.".into());
+        }
+        let user = identity["user_id"].as_str().filter(|id| valid_id(id))
+            .ok_or("Missing Devin user ID.")?;
+        Ok(Self {
+            authorization,
+            org: org.into(),
+            user: user.into(),
+            name: identity["user_name"].as_str().unwrap_or_default().into(),
+        })
+    }
+
+    pub fn authorization(&self) -> &str {
+        &self.authorization
+    }
+
+    pub fn request(&self, method: &str, resource: &str, body: Option<&Value>) -> Result<Value, String> {
+        if self.org.is_empty() {
+            return Err("Set DEVIN_ORG_ID to your Devin organization ID.".into());
+        }
+        let path = format!("organizations/{}/{resource}", self.org);
+        v3(&self.authorization, method, &path, body)
+    }
+
+    pub fn archive(&self, id: &str) -> Result<(), String> {
+        if !valid_id(id) || !id.starts_with("devin-") {
+            return Err("Invalid Devin session ID.".into());
+        }
+        self.request("POST", &format!("sessions/{id}/archive"), None)?;
+        Ok(())
+    }
+
+    fn snapshot(self) -> Result<CloudSnapshot, String> {
+        let mut snap = CloudSnapshot::default();
+        let query = format!("sessions?first=200&is_archived=false&user_ids={}", self.user);
+        let mut path = query.clone();
+        let mut cursors = std::collections::HashSet::new();
+        loop {
+            let page = self.request("GET", &path, None)?;
+            let items = page["items"].as_array().ok_or("Missing Devin sessions.")?;
+            snap.sessions.extend(items.iter().filter_map(parse_session));
+            if page["has_next_page"] != true {
+                break;
+            }
+            let cursor = page["end_cursor"].as_str().filter(|s| !s.is_empty())
+                .ok_or("Missing Devin session cursor.")?;
+            if !cursors.insert(cursor.to_owned()) {
+                return Err("Repeated Devin session cursor.".into());
+            }
+            path = format!("{query}&after={}", crate::ws::percent_encode(cursor));
+        }
+        snap.connected = true;
+        snap.billing.user_name = self.name;
+        snap.billing.user_id = self.user;
+        snap.billing.org_id = self.org.clone();
+        snap.billing.org_name = self.org.clone();
+        snap.orgs.push(OrgInfo { name: self.org.clone(), org_id: self.org, ..Default::default() });
+        Ok(snap)
+    }
+}
+
+pub fn fetch_snapshot(org: &str) -> CloudSnapshot {
+    Access::load(org).and_then(Access::snapshot).unwrap_or_else(|error| CloudSnapshot {
+        error,
+        ..Default::default()
+    })
+}
+
+fn parse_session(item: &Value) -> Option<CloudSession> {
+    let id = item["session_id"].as_str()?;
+    let updated = item["updated_at"].as_i64().or_else(|| item["created_at"].as_i64())?;
+    let status = item["status_detail"].as_str().or_else(|| item["status"].as_str()).unwrap_or_default();
+    let pull_request = item["pull_requests"].as_array().and_then(|prs| {
+        let Some(pr) = prs.first() else { return Some("No PR".into()) };
+        match pr["pr_state"].as_str()?.to_ascii_lowercase().as_str() {
+            "merged" => Some("Merged".into()),
+            "open" => Some("Open".into()),
+            "closed" => Some("Closed".into()),
+            _ => None,
+        }
+    });
+    Some(CloudSession {
+        id: id.into(),
+        title: item["title"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(id).into(),
+        updated_at: DateTime::from_timestamp(updated, 0)?.to_rfc3339(),
+        done: status == "finished" || item["is_archived"] == true,
+        status: status.into(),
+        acus: item["acus_consumed"].as_f64().unwrap_or_default(),
+        pull_request,
+        space: String::new(),
+        pinned: false,
+        unread: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn requires_a_personal_token_and_a_safe_organization() {
+        assert!(valid_pat("cog_example-123"));
+        for token in ["", "cog_", "legacy", "cog_a\nb", "cog_a b", "cog_x\""] {
+            assert!(!valid_pat(token));
+        }
+        let mut identity = json!({"principal_type":"pat_user","user_id":"user-1","devin_sessions_org_id":"org-default"});
+        let access = |data: &Value, org: &str| Access::from_identity(String::new(), data, org);
+        assert_eq!(access(&identity, "").unwrap().org, "org-default");
+        assert_eq!(access(&identity, "org-other").unwrap().org, "org-other");
+        assert!(access(&identity, "org-x/../bad").is_err());
+        identity["principal_type"] = json!("service_user");
+        assert!(access(&identity, "").is_err());
+    }
+
+    #[test]
+    fn reads_v3_session_fields() {
+        let session = parse_session(&json!({
+            "session_id":"devin-test", "title":null, "updated_at":1700000000,
+            "status":"suspended", "status_detail":"finished", "acus_consumed":2.5,
+            "pull_requests":[{"pr_state":"merged"}]
+        })).unwrap();
+        assert_eq!(session.title, "devin-test");
+        assert_eq!(session.updated_at, "2023-11-14T22:13:20+00:00");
+        assert_eq!(session.acus, 2.5);
+        assert!(session.done);
+        assert_eq!(session.pull_request.as_deref(), Some("Merged"));
+    }
+}

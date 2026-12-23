@@ -24,7 +24,7 @@ impl Status {
     pub fn from_cloud(status: &str) -> Self {
         match status.to_ascii_lowercase().as_str() {
             "running" | "working" => Self::Running,
-            "waiting_for_review" => Self::Review,
+            "waiting_for_review" | "waiting_for_user" | "waiting_for_approval" => Self::Review,
             "finished" | "done" => Self::Done,
             _ => Self::Recent,
         }

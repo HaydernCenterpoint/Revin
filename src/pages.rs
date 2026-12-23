@@ -107,7 +107,7 @@ impl App {
             let disabled_mcps = self.hub.mcp_servers.len().saturating_sub(active_mcps);
             let changed = self.git.info.changed.len();
             let mode = self.mode_for(self.send_target());
-            let api_key_set = std::env::var_os("DEVIN_API_KEY").is_some_and(|v| !v.is_empty());
+            let api_key_set = cloud::api::configured();
 
             let stats = [
                 ("Permission mode", if mode.is_empty() { "default".into() } else { mode }, Icon::ShieldCheck, theme::primary()),
@@ -154,7 +154,7 @@ impl App {
                     Icon::Globe,
                     "Cloud Security & Remediation",
                     if api_key_set {
-                        "DEVIN_API_KEY detected in environment. Open Security on the web for org-wide scans and threat triage."
+                        "DEVIN_PAT detected in environment. Open Security on the web for org-wide scans and threat triage."
                     } else {
                         "Org-wide repository scanning, false-positive triage, and Security Bot setup are hosted on app.devin.ai."
                     },

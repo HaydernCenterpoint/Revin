@@ -181,6 +181,9 @@ impl App {
         let steers = self.chat.supports_steering && !self.prefs.desktop.queue;
         let queue_hint = running_cloud && !steers && !self.chat.stopped;
         let hint = match (desktop, home) {
+            (_, true) if self.send_target() == SendTarget::Cloud && !crate::cloud::api::configured() => {
+                "Set DEVIN_PAT to a cog_ token and restart to use Cloud."
+            }
             (false, true) => "What should Devin work on?",
             (false, false) => "Ask Devin a follow-up",
             (true, true) if self.send_target() == SendTarget::Cloud => {

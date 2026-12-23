@@ -323,7 +323,7 @@ impl Hub {
         match Transport::pipe(ctx, self.command(), false) {
             Ok(t) => {
                 let id = self.alloc(HubReq::Init);
-                t.send(init_request(id, true));
+                t.send(init_request(id));
                 self.transport = Some(t);
                 self.last_error.clear();
             }

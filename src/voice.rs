@@ -1,6 +1,6 @@
-use crate::{audio, ws::WsTransport};
+#[cfg(test)]
+use crate::audio;
 use crate::ui::Context;
-use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
@@ -50,7 +50,7 @@ pub fn start_dictation() -> Result<(), &'static str> {
     Err(if cfg!(target_os = "macos") {
         "Press Fn twice (or your Dictation shortcut) to dictate into the prompt."
     } else {
-        "Linux has no built-in dictation. Type your prompt, or start a voice call from a Devin Cloud session."
+        "Use your system speech input to dictate into the prompt."
     })
 }
 
@@ -200,24 +200,14 @@ pub(crate) fn b64_decode(text: &str) -> Vec<u8> {
     out
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum CallKind {
-    /// Devin's realtime voice agent, attached to a Devin Cloud session.
-    Cloud,
-    /// Windows speech recognition feeding a local session, replies spoken aloud.
-    Local,
-}
-
 enum CallEvent {
     Live,
-    Turn { user: bool, text: String },
     Heard(String),
     Ended(Option<String>),
 }
 
 /// A live voice conversation with Devin.
 pub struct Call {
-    pub kind: CallKind,
     pub connected_at: Option<Instant>,
     pub muted: Arc<AtomicBool>,
     pub deafened: Arc<AtomicBool>,
@@ -239,10 +229,9 @@ pub struct Call {
 }
 
 impl Call {
-    fn new(kind: CallKind) -> (Self, Sender<CallEvent>) {
+    fn new() -> (Self, Sender<CallEvent>) {
         let (tx, events) = mpsc::channel();
         let call = Self {
-            kind,
             connected_at: None,
             muted: Arc::default(),
             deafened: Arc::default(),
@@ -260,27 +249,12 @@ impl Call {
         (call, tx)
     }
 
-    /// Calls the Devin Cloud session `devin_id` the way the Devin app does:
-    /// /voice/{id}/realtime hands out a voice agent socket that streams 24 kHz PCM both ways.
-    pub fn cloud(ctx: Context, devin_id: String, org_id: String) -> Self {
-        let (call, tx) = Self::new(CallKind::Cloud);
-        let shared = (call.muted.clone(), call.deafened.clone(), call.volume.clone(), call.stop.clone());
-        thread::spawn(move || {
-            let result = run_cloud(&ctx, &devin_id, &org_id, &tx, shared);
-            let _ = tx.send(CallEvent::Ended(result.err()));
-            ctx.request_repaint();
-        });
-        call
-    }
-
     /// Listens with Windows speech recognition. Recognized phrases collect in `heard`.
-    /// macOS and Linux have no speech recognition a desktop app can drive from the command line,
-    /// so there the call ends right away with a hint to call a Devin Cloud session instead.
     pub fn local(ctx: Context) -> Self {
-        let (mut call, tx) = Self::new(CallKind::Local);
+        let (mut call, tx) = Self::new();
         if !cfg!(windows) {
             call.ended = Some(Some(
-                "Local voice calls use Windows speech recognition. On macOS and Linux, start the call from a Devin Cloud session.".into(),
+                "Local voice calls use Windows speech recognition.".into(),
             ));
             return call;
         }
@@ -361,9 +335,6 @@ impl Call {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 CallEvent::Live => self.connected_at = Some(Instant::now()),
-                CallEvent::Turn { user, text } => {
-                    self.caption = if user { format!("You: {text}") } else { format!("Devin: {text}") };
-                }
                 CallEvent::Heard(text) if !ignore_speech && !self.is_muted() && !text.is_empty() => {
                     self.caption = format!("You: {text}");
                     if !self.heard.is_empty() {
@@ -388,140 +359,12 @@ impl Drop for Call {
     }
 }
 
-type CallFlags = (Arc<AtomicBool>, Arc<AtomicBool>, Arc<AtomicU32>, Arc<AtomicBool>);
-
-/// Splits "wss://host/path?query" into host and path-with-query for WinHTTP.
-fn split_wss(url: &str) -> Option<(&str, &str)> {
-    let rest = url.strip_prefix("wss://")?;
-    let slash = rest.find('/').unwrap_or(rest.len());
-    let path = if slash == rest.len() { "/" } else { &rest[slash..] };
-    Some((&rest[..slash], path))
-}
-
-fn run_cloud(ctx: &Context, devin_id: &str, org_id: &str, tx: &Sender<CallEvent>, flags: CallFlags) -> Result<(), String> {
-    let (muted, deafened, volume, stop) = flags;
-    let creds = crate::cloud::Credentials::load().ok_or("No Devin credentials found. Sign in first.")?;
-    let token = crate::cloud::exchange_devin_token(&creds)?;
-    let org = if org_id.is_empty() { creds.org_id.clone() } else { org_id.to_string() };
-    let api_host = creds.devin_api_url.trim_start_matches("https://").split('/').next().unwrap_or("api.devin.ai");
-    let origin = format!("https://{}", creds.devin_webapp_host);
-    let path = format!(
-        "/voice/{devin_id}/realtime?token={}&org_id={}",
-        crate::ws::percent_encode(&token),
-        crate::ws::percent_encode(&org)
-    );
-    let control = WsTransport::connect(ctx.clone(), api_host, &path, &origin).map_err(|e| e.to_string())?;
-    control.send_raw(json!({ "type": "start" }));
-
-    let mut last_ping = Instant::now();
-    let mut end_after_reply = false;
-    let handle_control = |msg: Value, end_after_reply: &mut bool| -> Result<Option<Value>, String> {
-        match msg["type"].as_str().unwrap_or_default() {
-            "session" => return Ok(Some(msg)),
-            "user_transcript" => {
-                let text = msg["text"].as_str().unwrap_or_default().to_string();
-                let _ = tx.send(CallEvent::Turn { user: true, text });
-                ctx.request_repaint();
-            }
-            "devin_message" if msg["end_call"].as_bool() == Some(true) => *end_after_reply = true,
-            "error" => return Err("Devin's voice model reported an error.".into()),
-            _ => {}
-        }
-        Ok(None)
-    };
-
-    let session = loop {
-        if stop.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        match control.events.recv_timeout(Duration::from_millis(100)) {
-            Ok(Ok(msg)) => {
-                if let Some(session) = handle_control(msg, &mut end_after_reply)? {
-                    break session;
-                }
-            }
-            Ok(Err(e)) => return Err(voice_close_reason(&e.to_string())),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("The voice call closed.".into()),
-        }
-    };
-    let url = session["url"].as_str().unwrap_or_default();
-    let (agent_host, agent_path) = split_wss(url).ok_or("Devin sent an unexpected voice agent address.")?;
-    let agent = WsTransport::connect(ctx.clone(), agent_host, agent_path, &origin).map_err(|e| e.to_string())?;
-    agent.send_raw(json!({ "type": "conversation_initiation_client_data" }));
-
-    let player = audio::Player::open()?;
-    let (_mic, chunks) = audio::Mic::open()?;
-    let _ = tx.send(CallEvent::Live);
-    ctx.request_repaint();
-
-    while !stop.load(Ordering::SeqCst) {
-        while let Ok(pcm) = chunks.try_recv() {
-            let silent = muted.load(Ordering::Relaxed);
-            let level = if silent { 0. } else { audio::level(&pcm) };
-            volume.store((level * 100.) as u32, Ordering::Relaxed);
-            // Muted calls keep streaming silence so the agent's turn timing stays intact.
-            let payload = if silent { vec![0u8; pcm.len()] } else { pcm };
-            agent.send_raw(json!({ "user_audio_chunk": b64_encode(&payload) }));
-            ctx.request_repaint();
-        }
-        while let Ok(event) = agent.events.try_recv() {
-            let msg = event.map_err(|e| e.to_string())?;
-            match msg["type"].as_str().unwrap_or_default() {
-                "audio" if !deafened.load(Ordering::Relaxed) => {
-                    player.play(b64_decode(msg["audio_event"]["audio_base_64"].as_str().unwrap_or_default()));
-                }
-                "interruption" => player.interrupt(),
-                "ping" => agent.send_raw(json!({ "type": "pong", "event_id": msg["ping_event"]["event_id"] })),
-                "agent_response" => {
-                    let text = msg["agent_response_event"]["agent_response"].as_str().unwrap_or_default().trim();
-                    if !text.is_empty() {
-                        let _ = tx.send(CallEvent::Turn { user: false, text: text.to_string() });
-                        ctx.request_repaint();
-                    }
-                }
-                _ => {}
-            }
-        }
-        while let Ok(event) = control.events.try_recv() {
-            let msg = event.map_err(|e| voice_close_reason(&e.to_string()))?;
-            handle_control(msg, &mut end_after_reply)?;
-        }
-        if end_after_reply && !player.playing() {
-            return Ok(());
-        }
-        if last_ping.elapsed() >= Duration::from_secs(20) {
-            control.send_raw(json!({ "type": "ping" }));
-            last_ping = Instant::now();
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    Ok(())
-}
-
-/// Turns the server's close reasons into the messages the Devin app shows.
-fn voice_close_reason(raw: &str) -> String {
-    let known = [
-        ("Too many calls", "Too many voice calls are running. Try again in a moment."),
-        ("A voice call is already active", "A voice call is already active for this session."),
-        ("Voice mode is not enabled", "Voice mode is not enabled for your Devin organization."),
-        ("Voice calls are not available in Free mode", "Voice calls are not available on the Free plan."),
-        ("Voice call has ended", "The voice call ended."),
-    ];
-    known
-        .iter()
-        .find(|(reason, _)| raw.contains(reason))
-        .map(|(_, message)| message.to_string())
-        .unwrap_or_else(|| format!("Voice call closed: {raw}"))
-}
-
 #[test]
 fn base64_round_trip() {
     for data in [&b""[..], b"a", b"ab", b"abc", b"\x00\xff\x10devin"] {
         assert_eq!(b64_decode(&b64_encode(data)), data);
     }
     assert_eq!(b64_encode(b"Devin"), "RGV2aW4=");
-    assert_eq!(split_wss("wss://agent.example/v1/convai?sig=1"), Some(("agent.example", "/v1/convai?sig=1")));
 }
 
 #[test]
@@ -543,4 +386,3 @@ fn microphone_records_chunks() {
     thread::sleep(Duration::from_millis(400));
     assert!(!player.playing());
 }
-

@@ -30,13 +30,28 @@ fn is_timeout(e: &tungstenite::Error) -> bool {
     matches!(e, tungstenite::Error::Io(io) if matches!(io.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
 }
 
+fn upgrade_request(authorization: &str) -> io::Result<tungstenite::http::Request<()>> {
+    let mut request = format!("wss://{}{}", super::HOST, super::PATH)
+        .into_client_request().map_err(io::Error::other)?;
+    let mut header = HeaderValue::from_str(authorization).map_err(io::Error::other)?;
+    header.set_sensitive(true);
+    request.headers_mut().insert("Authorization", header);
+    Ok(request)
+}
+
+#[test]
+fn authenticates_only_in_the_upgrade_header() {
+    let request = upgrade_request("Bearer cog_example").unwrap();
+    assert_eq!(request.uri(), "wss://api.devin.ai/acp/live");
+    assert_eq!(request.headers()["Authorization"], "Bearer cog_example");
+    assert!(request.headers()["Authorization"].is_sensitive());
+    assert!(!request.headers().contains_key("Origin"));
+}
+
 impl WsTransport {
-    pub fn connect(ctx: Context, host: &str, path: &str, origin: &str) -> io::Result<Self> {
-        let mut request = format!("wss://{host}{path}").into_client_request().map_err(io::Error::other)?;
-        request
-            .headers_mut()
-            .insert("Origin", HeaderValue::from_str(origin).map_err(io::Error::other)?);
-        let tcp = TcpStream::connect((host, 443))?;
+    pub fn connect(ctx: Context, authorization: &str) -> io::Result<Self> {
+        let request = upgrade_request(authorization)?;
+        let tcp = TcpStream::connect((super::HOST, 443))?;
         let tls = native_tls::TlsConnector::new().map_err(io::Error::other)?;
         let (mut socket, _) = tungstenite::client_tls_with_config(request, tcp, None, Some(Connector::NativeTls(tls)))
             .map_err(|e| io::Error::other(format!("Devin Cloud WebSocket handshake failed: {e}")))?;
@@ -56,11 +71,19 @@ impl WsTransport {
                     ctx.request_repaint();
                 }
             };
+            let mut last_ping = std::time::Instant::now();
             loop {
                 if closed_thread.load(Ordering::SeqCst) {
                     let _ = socket.close(None);
                     let _ = socket.flush();
                     break;
+                }
+                if last_ping.elapsed() >= Duration::from_secs(30) {
+                    if socket.send(Message::Ping(Default::default())).is_err() {
+                        report("Devin Cloud WebSocket ping failed".into());
+                        break;
+                    }
+                    last_ping = std::time::Instant::now();
                 }
                 while let Ok(message) = outgoing.try_recv() {
                     if let Err(e) = socket.send(Message::text(message.to_string())) {
@@ -99,11 +122,6 @@ impl WsTransport {
 
     pub fn send(&self, mut message: Value) {
         message["jsonrpc"] = json!("2.0");
-        self.send_raw(message);
-    }
-
-    /// Sends the message as-is, for non JSON-RPC sockets such as voice calls.
-    pub fn send_raw(&self, message: Value) {
         let _ = self.send.send(message);
     }
 }
