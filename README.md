@@ -121,7 +121,8 @@ Get the newest version from [Releases](https://github.com/HaydernCenterpoint/Rev
 | **macOS**, Apple Silicon | `Revin-macOS-arm64.dmg` or `.zip` | Open it and drag Revin to Applications. |
 | **macOS**, Intel | `Revin-macOS-x64.dmg` or `.zip` | Open it and drag Revin to Applications. |
 | **Ubuntu and Debian** x64 | `Revin-Linux.deb` | `sudo apt install ./Revin-Linux.deb` |
-| **Other Linux** x64 | `Revin-Linux.tar.gz` | Extract it and run `./revin`. Needs glibc 2.35 or newer. |
+| **Other Linux** x64 | `Revin-Linux.AppImage` | Run `chmod +x Revin-Linux.AppImage`, then open it. Needs glibc 2.35 or newer. |
+| **Other Linux** x64, no AppImage | `Revin-Linux.tar.gz` | Extract it and run `./revin`. Needs glibc 2.35 or newer. |
 
 > [!IMPORTANT]
 > The Windows setup is signed with a self-made certificate, so SmartScreen warns about an unknown publisher. Choose **More info**, then **Run anyway**.
