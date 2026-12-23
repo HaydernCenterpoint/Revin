@@ -17,6 +17,10 @@ use std::{
 
 const PARALLEL: usize = 4;
 const MAX_TASKS: usize = 8;
+/// Heights in the card.
+const HEAD: f32 = 66.;
+const ROW: f32 = 34.;
+const FOOT: f32 = 48.;
 /// Folder names show in the session list.
 const LEAD: &str = "swarm-lead";
 
@@ -1067,7 +1071,7 @@ impl App {
     pub(crate) fn swarm_height(&self) -> f32 {
         match &self.desktop.swarm {
             Some(swarm) if swarm.owns(self.chat.tab_id) => {
-                84. + swarm.tasks.len().min(6) as f32 * 28.
+                HEAD + FOOT + swarm.tasks.len().min(6) as f32 * ROW
             }
             _ => 0.,
         }
@@ -1098,12 +1102,59 @@ impl App {
             Stage::Applied => ("Applied to your project".to_owned(), theme::green()),
             Stage::Failed(why) => (why.clone(), theme::red()),
         };
-        let y = r.top() + 20.;
-        snapicon::paint(ui.painter(), pos2(r.left() + 20., y), Icon::Users, 14., theme::primary(), 0.);
-        centered_label(ui, pos2(r.left() + 34., y), "Swarm", semi(13.), theme::fg(), 60.);
-        let left = r.left() + 86.;
-        centered_label(ui, pos2(left, y), &status, FontId::proportional(12.), ink, r.right() - left - 14.);
-        let rows = Rect::from_min_max(pos2(r.left() + 8., r.top() + 38.), pos2(r.right() - 8., r.bottom() - 42.));
+        let time = ui.input(|input| input.time);
+        let p = ui.painter().clone();
+        let mark = pos2(r.left() + 26., r.top() + 27.);
+        let busy = matches!(
+            swarm.stage,
+            Stage::Preparing | Stage::Planning | Stage::Running | Stage::Reviewing | Stage::Saving
+        );
+        if busy {
+            art::revin_loader_at(&p, mark, 25., theme::fg(), time);
+            ui.ctx().request_repaint();
+        } else {
+            art::revin_logo_sized(&p, mark, 25., theme::fg());
+        }
+        let left = r.left() + 48.;
+        let right = r.right() - 16.;
+        let mut end = right;
+        if on > 0 {
+            let count = p.text(
+                pos2(right, r.top() + 27.),
+                Align2::RIGHT_CENTER,
+                format!("{ended}/{on}"),
+                semi(15.),
+                theme::fg(),
+            );
+            end = count.left() - 14.;
+        }
+        centered_label(ui, pos2(left, r.top() + 19.), "Swarm", semi(13.5), theme::fg(), 80.);
+        centered_label(ui, pos2(left, r.top() + 36.), &status, FontId::proportional(12.), ink, end - left);
+
+        // One piece for each task, in the color of how it goes.
+        let (from, wide) = (r.left() + 16., r.width() - 32.);
+        let pieces = on.max(1) as f32;
+        let mut colors: Vec<Color32> = Vec::new();
+        for task in swarm.tasks.iter().filter(|task| task.enabled) {
+            let pulse = 0.55 + 0.25 * ((time * 3.2 + colors.len() as f64 * 0.7).sin() as f32);
+            colors.push(match &task.state {
+                State::Done => theme::green(),
+                State::Conflict => theme::amber(),
+                State::Failed(_) => theme::red(),
+                State::Waiting => theme::tint(26),
+                _ => theme::primary().gamma_multiply(pulse),
+            });
+        }
+        if colors.is_empty() {
+            colors.push(theme::tint(26));
+        }
+        for (i, ink) in colors.into_iter().enumerate() {
+            let step = wide / pieces;
+            let piece = rect(pos2(from + step * i as f32, r.top() + 53.), (step - 3.).max(2.), 4.);
+            p.rect_filled(piece, 2, ink);
+        }
+
+        let rows = Rect::from_min_max(pos2(r.left() + 8., r.top() + HEAD), pos2(r.right() - 8., r.bottom() - FOOT + 4.));
         let mut list = child(ui, rows, "swarm_tasks");
         let mut open = None;
         let editing = swarm.stage == Stage::Ready;
@@ -1116,7 +1167,7 @@ impl App {
                 }
             }
         });
-        let bar = Rect::from_min_max(pos2(r.left() + 12., r.bottom() - 38.), r.max - vec2(12., 8.));
+        let bar = Rect::from_min_max(pos2(r.left() + 14., r.bottom() - 38.), r.max - vec2(14., 8.));
         let mut bar = child(ui, bar, "swarm_actions");
         let (mut start, mut stop, mut discard, mut apply_it) = (false, false, false, false);
         let mut again = false;
@@ -1188,37 +1239,43 @@ impl App {
 
     /// One task. Returns whether to open its session.
     fn swarm_row(&self, ui: &mut Ui, task: &mut Task, i: usize, editing: bool, live: Option<String>) -> bool {
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
         let resp = hit(ui, row, &format!("swarm_row{i}"));
         let y = row.center().y;
-        let mark = pos2(row.left() + 13., y);
+        let mark = pos2(row.left() + 18., y);
         let time = ui.input(|input| input.time);
+        let shape = row.shrink2(vec2(0., 1.));
+        if task.state.running() && !editing {
+            ui.painter().rect_filled(shape, 8, theme::primary().gamma_multiply(0.09));
+        }
+        ui.painter().rect_filled(shape, 8, motion::hover_fill(ui.ctx(), &resp, 14));
+        let badge = |icon: Icon, ink: Color32| {
+            ui.painter().circle_filled(mark, 9., ink.gamma_multiply(0.18));
+            snapicon::paint(ui.painter(), mark, icon, 10.5, ink, 0.);
+        };
         match &task.state {
-            _ if editing => {
-                let (icon, ink) = if task.enabled {
-                    (Icon::Check, theme::primary())
-                } else {
-                    (Icon::Close, theme::sub())
-                };
-                snapicon::paint(ui.painter(), mark, icon, 12., ink, 0.);
-            }
-            State::Done => snapicon::paint(ui.painter(), mark, Icon::Check, 12., theme::green(), 0.),
-            State::Conflict => snapicon::paint(ui.painter(), mark, Icon::Check, 12., theme::amber(), 0.),
-            State::Failed(_) => snapicon::paint(ui.painter(), mark, Icon::Close, 12., theme::red(), 0.),
+            _ if editing && task.enabled => badge(Icon::Check, theme::primary()),
+            _ if editing => badge(Icon::Close, theme::sub()),
+            State::Done => badge(Icon::Check, theme::green()),
+            State::Conflict => badge(Icon::Check, theme::amber()),
+            State::Failed(_) => badge(Icon::Close, theme::red()),
             State::Waiting => {
-                ui.painter().circle_stroke(mark, 3.5, Stroke::new(1.2, theme::sub()));
+                ui.painter().circle_stroke(mark, 4., Stroke::new(1.3, theme::sub().gamma_multiply(0.8)));
             }
             _ => {
-                art::revin_loader_at(ui.painter(), mark, 14., theme::primary(), time);
+                art::revin_loader_at(ui.painter(), mark, 17., theme::fg(), time);
                 ui.ctx().request_repaint();
             }
         }
-        let pill = rect(pos2(row.right() - 96., row.top() + 4.), 90., 20.);
-        let ink = if task.engine == Engine::Flash { theme::amber() } else { theme::primary() };
-        ui.painter().rect_filled(pill, 10, ink.gamma_multiply(0.16));
-        let font = FontId::proportional(11.);
-        ui.painter()
-            .text(pill.center(), Align2::CENTER_CENTER, task.engine.label(), font, ink);
+        // The model, with its logo. In the plan a click on it changes the model.
+        let name = task.engine.label();
+        let font = FontId::proportional(11.5);
+        let pill_w = 32. + text_width(ui, "SWE-2 Flash", font.clone());
+        let pill = rect(pos2(row.right() - pill_w - 6., y - 11.), pill_w, 22.);
+        ui.painter().rect_filled(pill, 11, theme::tint(if editing { 24 } else { 14 }));
+        model_picker::paint_brand(ui, pos2(pill.left() + 13., y), 13., name);
+        let ink = if task.enabled { theme::fg2() } else { theme::sub() };
+        ui.painter().text(pos2(pill.left() + 24., y), Align2::LEFT_CENTER, name, font, ink);
         let note = match &task.state {
             _ if editing && !task.enabled => "Skipped".into(),
             _ if editing => String::new(),
@@ -1231,15 +1288,24 @@ impl App {
             State::Conflict => "Done, the lead merges it".into(),
             State::Failed(why) => why.clone(),
         };
-        let room = pill.left() - row.left() - 38.;
+        let mut end = pill.left() - 12.;
+        if task.state.running()
+            && let Some(since) = task.since
+        {
+            let seconds = since.elapsed().as_secs();
+            let text = if seconds < 60 { format!("{seconds}s") } else { format!("{}m {:02}s", seconds / 60, seconds % 60) };
+            let font = FontId::proportional(11.5);
+            end = ui.painter().text(pos2(end, y), Align2::RIGHT_CENTER, text, font, theme::sub()).left() - 12.;
+        }
+        let room = end - row.left() - 36.;
         let title_room = if note.is_empty() { room } else { room * 0.55 };
         let fg = if task.enabled { theme::fg() } else { theme::sub() };
-        let title = pos2(row.left() + 27., y);
+        let title = pos2(row.left() + 36., y);
         let shown = centered_label(ui, title, &task.title, FontId::proportional(13.), fg, title_room);
         if !note.is_empty() {
             let at = pos2(shown.right() + 10., y);
             let ink = if note == "Needs you" { theme::amber() } else { theme::sub() };
-            centered_label(ui, at, &note, FontId::proportional(12.), ink, pill.left() - at.x - 10.);
+            centered_label(ui, at, &note, FontId::proportional(12.), ink, end - at.x);
         }
         if editing {
             let over = ui.input(|input| input.pointer.pos.is_some_and(|p| pill.contains(p)));
