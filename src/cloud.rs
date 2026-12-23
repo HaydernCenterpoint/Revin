@@ -324,8 +324,12 @@ pub fn curl_json_within(
     headers: &[(&str, &str)],
     body: Option<&Value>,
 ) -> Result<Value, String> {
+    // The URL goes into curl's config unescaped, so a quote or line break could add directives.
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_control() || matches!(c, '"' | '\\')) {
+        return Err("Refused unsafe API URL".into());
+    }
     let mut cfg = format!(
-        "url = \"{url}\"\nrequest = \"{method}\"\nconnect-timeout = 8\nmax-time = {seconds}\n"
+        "url = \"{url}\"\nrequest = \"{method}\"\nproto = \"=https\"\nconnect-timeout = 8\nmax-time = {seconds}\n"
     );
     for (k, v) in headers {
         let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
@@ -1987,6 +1991,13 @@ mod tests {
     fn curl_bytes_rejects_non_http_and_injected_urls() {
         assert!(curl_bytes("file:///etc/passwd").is_err());
         assert!(curl_bytes("https://example.com/a\"\noutput = \"pwn").is_err());
+    }
+
+    #[test]
+    fn curl_json_rejects_injected_and_plain_http_urls() {
+        for url in ["https://api.github.com/a\"\nurl = \"https://evil.example", "https://a\\b", "http://api.github.com/user"] {
+            assert_eq!(curl_json("GET", url, &[], None).unwrap_err(), "Refused unsafe API URL", "{url}");
+        }
     }
 
 }

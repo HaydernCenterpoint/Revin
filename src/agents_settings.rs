@@ -408,7 +408,7 @@ impl App {
             note(ui, format!("Version {} · {}", agent.version, agent.license));
             note(ui, agent.origin());
             if let Source::Archive { sha256: None, .. } = agent.source {
-                note(ui, "The publisher gives no checksum for this download.".into());
+                note(ui, "The publisher gives no checksum for this download, so it cannot be installed.".into());
             }
             ui.separator();
             if let Some(current) = installed {

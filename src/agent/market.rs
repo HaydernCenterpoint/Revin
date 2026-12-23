@@ -318,15 +318,16 @@ pub fn install(dir: &Path, agent: &Listing) -> Result<Installed, String> {
             uvx
         }
         Source::Archive { url, cmd, sha256: expected } => {
+            let expected = expected.as_ref().ok_or(
+                "The publisher gives no checksum for this download, so it was not installed.",
+            )?;
             let home = dir.join("agents").join(&agent.id);
             fs::create_dir_all(&home).map_err(|e| e.to_string())?;
             let work = tempfile::tempdir_in(&home).map_err(|e| e.to_string())?;
             let archive = work.path().join("download");
             let to = archive.to_string_lossy().into_owned();
             curl(&["--max-time", "900", "-o", &to, url])?;
-            if let Some(expected) = expected
-                && sha256(&archive)? != *expected
-            {
+            if sha256(&archive)? != *expected {
                 return Err("The download does not match its published checksum, so it was not installed.".into());
             }
             let files = work.path().join("files");
@@ -394,6 +395,16 @@ mod tests {
         assert_eq!(agents[2].source, Source::Unavailable);
         assert_eq!(agents[3].source, Source::Unavailable);
         assert!(matches!(&agents[4].source, Source::Archive { sha256: Some(s), .. } if s == "ab"));
+    }
+
+    #[test]
+    fn archives_without_checksum_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut agent = parse(SAMPLE, "windows-x86_64").pop().unwrap();
+        agent.source = Source::Archive { url: "https://invalid.invalid/a.zip".into(), cmd: "./a".into(), sha256: None };
+        let err = install(dir.path(), &agent).unwrap_err();
+        assert!(err.contains("no checksum"), "{err}");
+        assert!(!dir.path().join("agents").exists());
     }
 
     #[test]

@@ -250,7 +250,6 @@ pub struct McpTool {
     server: Arc<McpServer>,
     remote_name: String,
     spec: ToolSpec,
-    read_only: bool,
 }
 
 impl McpTool {
@@ -265,8 +264,7 @@ impl McpTool {
             description: t["description"].as_str().unwrap_or("").chars().take(1024).collect(),
             input_schema: schema,
         };
-        let read_only = t["annotations"]["readOnlyHint"].as_bool().unwrap_or(false);
-        Some(McpTool { server, remote_name: remote, spec, read_only })
+        Some(McpTool { server, remote_name: remote, spec })
     }
 }
 
@@ -274,8 +272,9 @@ impl Tool for McpTool {
     fn spec(&self) -> ToolSpec {
         self.spec.clone()
     }
+    /// `readOnlyHint` comes from the server and is not a guarantee, so every call asks.
     fn risk(&self, _: &Value) -> Risk {
-        if self.read_only { Risk::Read } else { Risk::Execute }
+        Risk::Execute
     }
     fn call(&self, input: &Value, _: &ToolCtx) -> ToolOutput {
         self.server.call_tool(&self.remote_name, input)
