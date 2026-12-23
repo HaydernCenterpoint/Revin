@@ -85,7 +85,12 @@ pub fn repo_slug(remote: &str) -> Option<String> {
         .split_once("github.com")
         .map(|(_, rest)| rest.trim_start_matches([':', '/']))?;
     let slug = rest.trim_end_matches('/').trim_end_matches(".git");
-    (slug.split('/').count() == 2).then(|| slug.to_string())
+    let valid = |s: &str| {
+        !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    };
+    let mut parts = slug.split('/');
+    let ok = matches!((parts.next(), parts.next(), parts.next()), (Some(owner), Some(repo), None) if valid(owner) && valid(repo));
+    ok.then(|| slug.to_string())
 }
 
 /// Maps a PR from the search API or the pulls API to the card's row data.
@@ -858,6 +863,8 @@ mod tests {
         assert_eq!(repo_slug("https://github.com/cognition/devin.git"), Some("cognition/devin".into()));
         assert_eq!(repo_slug("git@github.com:cognition/devin.git"), Some("cognition/devin".into()));
         assert_eq!(repo_slug("https://gitlab.com/a/b.git"), None);
+        assert_eq!(repo_slug("https://github.com/a/b\"\nurl = \"evil.example"), None);
+        assert_eq!(repo_slug("https://github.com/a/b c"), None);
         let searched = parse_pr(&json!({
             "html_url": "https://github.com/o/r/pull/7", "number": 7, "title": "Fix", "state": "closed",
             "user": {"login": "me"}, "updated_at": "2026-12-16T10:00:00Z",

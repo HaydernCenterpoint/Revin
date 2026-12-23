@@ -83,7 +83,8 @@ pub fn client_capabilities_meta() -> Value {
     })
 }
 
-fn init_request(id: u64) -> Value {
+/// Devin's own CLI needs the API key; third-party ACP agents must never see it.
+fn init_request(id: u64, devin_credentials: bool) -> Value {
     let mut meta = client_capabilities_meta();
     // Shell commands stream their output instead of reporting it once at the end.
     meta["terminal_output"] = json!(true);
@@ -97,7 +98,7 @@ fn init_request(id: u64) -> Value {
         },
         "clientInfo": { "name": "revin", "version": "0.2.0" }
     });
-    if let Some(creds) = crate::cloud::Credentials::load() {
+    if devin_credentials && let Some(creds) = crate::cloud::Credentials::load() {
         params["_meta"] = json!({
             "cognition.ai/clientEnvironment": {
                 "acpBackend": "windsurf",
@@ -117,6 +118,13 @@ fn init_request(id: u64) -> Value {
 mod tests {
     use super::auth::parse_auth_status;
     use super::*;
+
+    #[test]
+    fn only_devin_gets_the_api_key() {
+        let acp = init_request(1, false);
+        assert!(acp["params"].get("_meta").is_none());
+        assert_eq!(acp["method"], "initialize");
+    }
 
     #[test]
     fn parses_auth_and_models() {

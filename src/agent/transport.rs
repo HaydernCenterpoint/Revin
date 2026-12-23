@@ -305,7 +305,9 @@ impl Transport {
         cmd.args(args)
             .envs(env.iter().map(|(k, v)| (k, v)))
             .current_dir(folder);
-        Self::pipe(ctx, cmd, true)
+        let transport = Self::pipe(ctx, cmd, false)?;
+        transport.send(init_request(1, false));
+        Ok(transport)
     }
 
     pub(super) fn pipe(ctx: Context, mut cmd: Command, auto_init: bool) -> io::Result<Self> {
@@ -348,7 +350,7 @@ impl Transport {
             events,
         };
         if auto_init {
-            transport.send(init_request(1));
+            transport.send(init_request(1, true));
         }
         Ok(transport)
     }

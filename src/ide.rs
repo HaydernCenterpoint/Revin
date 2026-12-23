@@ -14,7 +14,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 #[cfg(windows)]
@@ -132,13 +132,12 @@ struct ActionPayload {
 }
 
 fn make_token() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let pid = std::process::id() as u128;
-    let addr = (&nanos as *const u128) as u128;
-    let mix = nanos.wrapping_mul(6364136223846793005) ^ (pid << 40) ^ (addr << 12);
-    format!("{mix:032x}")
+    crate::media::secret()
+}
+
+/// `file` from the bridge, only when it lies inside the open project folder.
+fn project_file(folder: &Path, file: &str) -> Option<PathBuf> {
+    aicore::tools::resolve_in(folder, file).ok()
 }
 
 fn constant_eq(a: &str, b: &str) -> bool {
@@ -1097,7 +1096,7 @@ impl App {
                     if !ic.file.is_empty() {
                         self.ide.context = ic.clone();
                     }
-                    self.handle_ide_action(act, ic);
+                    self.handle_ide_action(act, ic, true);
                 }
             }
         }
@@ -1114,8 +1113,8 @@ impl App {
                 "File: {}\nLines: {}-{}\n\n{fence}{}\n{}\n{fence}",
                 ic.relative_path, ic.start_line, ic.end_line, ic.language, ic.selection
             )
-        } else if !ic.file.is_empty() {
-            fs::read_to_string(&ic.file)
+        } else if let Some(file) = (!ic.file.is_empty()).then(|| project_file(&self.folder, &ic.file)).flatten() {
+            fs::read_to_string(&file)
                 .map(|s| {
                     let clipped: String = s.chars().take(16000).collect();
                     format!("File: {}\n\n{fence}{}\n{}\n{fence}", ic.relative_path, ic.language, clipped)
@@ -1128,12 +1127,14 @@ impl App {
         self.attachments.push((label, body.into()));
     }
 
-    fn send_ide_prompt(&mut self, prompt: String, ic: &IdeContext) {
+    /// Any local process with the bridge token can send actions, so theirs wait in the draft.
+    fn send_ide_prompt(&mut self, prompt: String, ic: &IdeContext, from_bridge: bool) {
         self.ide.ai_open = true;
         if !ic.file.is_empty() {
             self.attach_ide_context(ic);
         }
-        if self.chatting
+        if !from_bridge
+            && self.chatting
             && self.transport.is_some()
             && !self.chat.waiting
             && (self.chat.supports_images || !crate::attachments::has_image(&self.attachments))
@@ -1145,7 +1146,7 @@ impl App {
             }
         } else {
             self.draft = prompt;
-            if !self.chatting {
+            if !from_bridge && !self.chatting {
                 self.submit(true);
             } else {
                 self.focus_prompt = true;
@@ -1153,7 +1154,7 @@ impl App {
         }
     }
 
-    fn handle_ide_action(&mut self, action: IdeAction, ic: IdeContext) {
+    fn handle_ide_action(&mut self, action: IdeAction, ic: IdeContext, from_bridge: bool) {
         match action {
             IdeAction::Ask => {
                 self.ide.ai_open = true;
@@ -1167,7 +1168,7 @@ impl App {
                 } else {
                     format!("Explain {target} clearly, including its purpose and any edge cases.")
                 };
-                self.send_ide_prompt(prompt, &ic);
+                self.send_ide_prompt(prompt, &ic, from_bridge);
             }
             IdeAction::Fix => {
                 let target = ic.label();
@@ -1178,7 +1179,7 @@ impl App {
                 } else {
                     "Check the workspace for compiler or lint errors and fix them.".into()
                 };
-                self.send_ide_prompt(prompt, &ic);
+                self.send_ide_prompt(prompt, &ic, from_bridge);
             }
             IdeAction::Review => {
                 let target = ic.label();
@@ -1187,7 +1188,7 @@ impl App {
                 } else {
                     format!("Review {target} for correctness, edge cases, and readability.")
                 };
-                self.send_ide_prompt(prompt, &ic);
+                self.send_ide_prompt(prompt, &ic, from_bridge);
             }
             IdeAction::Attach => {
                 self.ide.ai_open = true;
@@ -1356,7 +1357,7 @@ impl App {
                 "__open_folder" => self.pick_folder(),
                 "__ask_selection" => {
                     let ic = self.ide.context.clone();
-                    self.handle_ide_action(IdeAction::Ask, ic);
+                    self.handle_ide_action(IdeAction::Ask, ic, false);
                 }
                 "__toggle_ai" => self.ide.ai_open = !self.ide.ai_open,
                 "__restart_rscode" => {
@@ -1696,15 +1697,15 @@ impl App {
         match more_pick {
             Some(0) => {
                 let ic = self.ide.context.clone();
-                self.handle_ide_action(IdeAction::Explain, ic);
+                self.handle_ide_action(IdeAction::Explain, ic, false);
             }
             Some(1) => {
                 let ic = self.ide.context.clone();
-                self.handle_ide_action(IdeAction::Fix, ic);
+                self.handle_ide_action(IdeAction::Fix, ic, false);
             }
             Some(2) => {
                 let ic = self.ide.context.clone();
-                self.handle_ide_action(IdeAction::Review, ic);
+                self.handle_ide_action(IdeAction::Review, ic, false);
             }
             Some(3) => self.goto_view(View::Sessions),
             Some(4) => {
@@ -1828,7 +1829,7 @@ impl App {
                 text_fit(ui, pos2(cr.left() + 22., cr.top() + 3.), &badge, 11.5, theme::fg2(), cw - 26.);
                 if cbtn.clicked() {
                     let ic = self.ide.context.clone();
-                    self.handle_ide_action(IdeAction::Attach, ic);
+                    self.handle_ide_action(IdeAction::Attach, ic, false);
                 }
             }
 
@@ -1923,6 +1924,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_files_stay_in_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("a.rs");
+        fs::write(&inside, "x").unwrap();
+        assert!(project_file(dir.path(), &inside.to_string_lossy()).is_some());
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(project_file(dir.path(), &outside.path().to_string_lossy()), None);
+        assert_eq!(project_file(dir.path(), "../secret"), None);
+    }
+
+    #[test]
+    fn bridge_tokens_are_random() {
+        let (a, b) = (make_token(), make_token());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+    }
 
     fn http_roundtrip(port: u16, req: &str) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
