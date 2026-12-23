@@ -24,7 +24,7 @@
 
 <p align="center">
   <a href="https://github.com/HaydernCenterpoint/Revin/releases/latest/download/Revin-demo.mp4"><img src="./assets/readme/demo.webp" width="640" alt="Watch the demo video"></a><br>
-  <sub>Watch the demo (58 seconds)</sub>
+  <sub>Watch the demo (60 seconds, with sound)</sub>
 </p>
 
 > [!NOTE]
@@ -99,6 +99,9 @@ An editor, a terminal, search, Git changes and a browser open beside the chat.
 | **Projects** | Start a session in any project with one click, or chat with no project at all. |
 | **Pictures and videos** | Open them next to the chat (in your system's viewer on Linux). |
 | **Use it from your phone** | Experimental. The Devin app on your phone can pass messages to Revin. See [below](#from-your-phone). |
+| **Dictation** | Speak your prompt. Devin's transcription service writes it down, also in Vietnamese. |
+| **Tray otter** | On Windows, an otter in the tray types while agents work and asks when one needs you. |
+| **Less memory** | On Windows, sessions that are done go to sleep after 10 minutes and wake when you open them. |
 | **Duplicate a session** | Copy a conversation from an older message, even while the agent works. |
 | **Bots and automations** | Chat with your Devin bots and schedule recurring tasks. |
 | **Plugins and MCP** | Browse the marketplace, and add, sign in to or switch off MCP servers. |
@@ -285,6 +288,8 @@ Revin is an unofficial desktop client for Devin. The project is not affiliated w
 File, folder and language icons come from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT).
 
 The icons of tool calls and their motion come from [lucide-animated](https://lucide-animated.com) (MIT) and [Lucide](https://lucide.dev) (ISC).
+
+The music of the demo is played with recorded instruments from [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0).
 
 Many of the otters' games are inspired by [Clawd 400](https://github.com/khiqwq/clawd-400) by khiqwq. The drawings are Revin's own.
 
