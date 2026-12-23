@@ -1054,6 +1054,16 @@ impl App {
             .is_some_and(|swarm| swarm.owns(self.chat.tab_id) && matches!(swarm.stage, Stage::Running))
     }
 
+    /// The tasks of the open session's swarm that are being worked on.
+    pub(crate) fn swarm_helpers(&self) -> Vec<crate::mascot::Helper> {
+        let swarm = self.desktop.swarm.as_ref().filter(|swarm| swarm.owns(self.chat.tab_id));
+        let tasks = swarm.into_iter().flat_map(|swarm| swarm.tasks.iter().enumerate());
+        tasks
+            .filter(|(_, task)| matches!(task.state, State::Starting | State::Working))
+            .map(|(i, task)| crate::mascot::Helper { id: format!("task {i}"), name: task.title.clone() })
+            .collect()
+    }
+
     pub(crate) fn swarm_height(&self) -> f32 {
         match &self.desktop.swarm {
             Some(swarm) if swarm.owns(self.chat.tab_id) => {

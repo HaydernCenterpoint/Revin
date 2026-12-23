@@ -323,6 +323,8 @@ mod tests {
             until: 1_000_000,
             lift: None,
             errand: None,
+            helper: None,
+            leaving: false,
         }
     }
 

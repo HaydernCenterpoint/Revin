@@ -3,6 +3,7 @@ mod auth;
 mod catalog;
 mod config;
 mod conversation;
+mod subagents;
 pub mod hub;
 pub mod market;
 pub mod registry;
@@ -58,6 +59,9 @@ impl CloudPlatform {
         }
     }
 }
+
+/// The title of a session until its first prompt names it.
+pub const NEW_SESSION: &str = "New session";
 
 pub fn devin_cmd() -> Command {
     let mut cmd = Command::new(devin_binary());

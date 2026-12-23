@@ -209,6 +209,7 @@ impl Chat {
                     self.pause_queue();
                     self.connected = false;
                     self.waiting = false;
+                    self.stop_subagents();
                     self.permissions.clear();
                     self.items.push(ChatItem::Notice(e.to_string()));
                     *transport = None;
@@ -503,7 +504,7 @@ impl App {
 
     /// Sessions running in this window are listed before their agent has saved them.
     pub(super) fn add_live_sessions(&self, entries: &mut Vec<Entry>) {
-        for (chat, folder) in self.open_chats().filter(|(chat, _)| chat.waiting) {
+        for (chat, folder) in self.open_chats().filter(|(chat, _)| chat.waiting || chat.untouched()) {
             let (Some(sel), Some(id)) = (chat.selection(), chat.id.as_ref()) else {
                 continue;
             };
@@ -521,7 +522,7 @@ impl App {
                 stamp: Local::now().timestamp(),
                 cwd: folder.clone(),
                 done: false,
-                status: board::Status::Running,
+                status: if chat.waiting { board::Status::Running } else { board::Status::Recent },
                 pull_request: None,
                 space: String::new(),
                 unread: false,

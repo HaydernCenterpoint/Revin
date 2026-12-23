@@ -285,6 +285,11 @@ pub struct Chat {
     pub undone: Option<crate::requests::Undone>,
     pub copying: Option<crate::duplicate::Request>,
     pub copied: Option<Result<crate::duplicate::Ready, String>>,
+    /// Subagents that are running now.
+    pub subagents: Vec<crate::mascot::Helper>,
+    /// The row of each subagent, and the calls it already lists.
+    pub(super) agent_rows: HashMap<String, String>,
+    pub(super) agent_steps: std::collections::HashSet<String>,
     pub waiting: bool,
     pub connected: bool,
     pub supports_images: bool,
@@ -534,6 +539,11 @@ impl Chat {
         }
     }
 
+    /// Opened ahead of its first prompt, which has not come yet.
+    pub fn untouched(&self) -> bool {
+        self.items.is_empty() && self.pending.is_empty() && self.title == super::NEW_SESSION
+    }
+
     pub fn prompt(
         &mut self,
         prompt: String,
@@ -556,6 +566,9 @@ impl Chat {
             }
         }
         self.dedupe_trailing_assistant();
+        if self.untouched() && !prompt.trim().is_empty() {
+            self.title = crate::short(prompt.trim(), 64);
+        }
         self.items.push(ChatItem::User(if attachments.is_empty() {
             prompt.clone()
         } else {
@@ -656,6 +669,8 @@ impl Chat {
     }
 
     fn session_ready(&mut self, res: &Value) -> io::Result<Vec<Value>> {
+        // An old session replays the subagents it once had.
+        self.stop_subagents();
         if self.id.is_none() {
             let sid = res["sessionId"]
                 .as_str()
@@ -923,6 +938,7 @@ impl Chat {
                 self.permissions.clear();
                 let stop = msg["result"]["stopReason"].as_str().unwrap_or("end_turn");
                 if stop != "end_turn" {
+                    self.stop_subagents();
                     self.items
                         .push(ChatItem::Notice(format!("Stopped: {stop}")));
                 }
@@ -936,7 +952,10 @@ impl Chat {
         Ok(vec![])
     }
 
-    fn handle_update(&mut self, u: &Value) {
+    pub(super) fn handle_update(&mut self, u: &Value) {
+        if self.subagent_update(u) {
+            return;
+        }
         self.apply_update(u);
         match u["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" | "agent_message" => self.push_image(&u["content"], false),

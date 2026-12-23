@@ -117,6 +117,7 @@ fn tool_summary(tool: &agent::ToolCallState) -> (&'static str, String) {
             if done { "Searched" } else { "Searching" },
             subject(&["Search for ", "Searched for ", "Searching for ", "Search ", "Searched "]).replace('`', ""),
         ),
+        "run_subagent" => ("Subagent", title.to_owned()),
         "fetch" if title.starts_with("http") => (if done { "Opened" } else { "Opening" }, title.to_owned()),
         _ => ("", title.to_owned()),
     }
@@ -2541,7 +2542,9 @@ impl App {
             };
             let y = if ground < composer.top() - 24. { ground } else { composer.top() };
             let (left, right) = (composer.left() + 8., composer.right() - 8.);
-            mascot::show(ui, ("chat", self.chat.tab_id), left, right, y, mood, &crew);
+            let mut helpers = self.chat.subagents.clone();
+            helpers.extend(self.swarm_helpers());
+            mascot::show(ui, ("chat", self.chat.tab_id), left, right, y, mood, &crew, Some(&helpers));
         }
     }
 

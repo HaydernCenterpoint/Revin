@@ -1784,6 +1784,7 @@ impl App {
                         self.desktop.properties = true;
                     }
                     board::SidebarAction::Delete => self.delete_session(entry.sel),
+                    board::SidebarAction::NewHere => self.new_session_in(entry.cwd),
                 }
             }
         });

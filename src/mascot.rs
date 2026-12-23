@@ -4,6 +4,9 @@ use super::*;
 use serde::{Deserialize, Serialize};
 
 mod snow;
+mod tricks;
+
+use tricks::Trick;
 
 const W: usize = 64;
 const H: usize = 64;
@@ -203,6 +206,11 @@ enum Act {
     Slide,
     /// Catches a snowflake on the tongue.
     Catch,
+    Trick(Trick),
+    /// Comes out of the ground.
+    Rise,
+    /// Goes back into it.
+    Dig,
 }
 
 /// What the agents are doing, as far as the crew cares.
@@ -485,6 +493,16 @@ fn pose(act: Act, frame: u64, facing: f32, look: (f32, f32), sway: f32) -> Pose 
             pose.eyes = if frame < 12 { Eyes::Shut } else { Eyes::Open };
             pose.mouth = if frame < 12 { 3 } else { 1 };
         }
+        Act::Trick(trick) => tricks::pose(trick, frame, facing, &mut pose),
+        Act::Rise | Act::Dig => {
+            // Digs with both paws, then pulls itself up.
+            let dig = step(2, &[0., 4.]);
+            pose.arms = [(-14., 40. + dig), (14., 44. - dig)];
+            if act == Act::Rise && frame > 14 {
+                pose.eyes = Eyes::Joy;
+            }
+            pose.mouth = 1;
+        }
         Act::Dizzy => {
             let wobble = step(2, &[-2., -1., 0., 1., 2., 1., 0., -1.]);
             pose.head = (wobble, breath);
@@ -517,7 +535,17 @@ fn draw_swaying(
         let standing = draw_upright(outfit, act, frame, facing, look, sway);
         return snow::lay_down(&standing, facing, frame);
     }
-    draw_upright(outfit, act, frame, facing, look, sway)
+    let art = draw_upright(outfit, act, frame, facing, look, sway);
+    match act {
+        Act::Trick(trick) => tricks::tumble(trick, art, frame, facing),
+        Act::Rise => {
+            // The hill stays a moment longer than the otter needs it.
+            let deep = 46. - (frame as f32 - 8.).max(0.) * 4.;
+            tricks::buried(&art, deep.max(if frame + 2 < RISE { 3. } else { 0. }), frame)
+        }
+        Act::Dig => tricks::buried(&art, 3. + (frame as f32 - 6.).max(0.) * 4., frame),
+        _ => art,
+    }
 }
 
 fn draw_upright(
@@ -751,6 +779,9 @@ fn draw_upright(
         c.part(|x, y| ellipse(x, y, bx + hand.0, hand.1 + b - 2., 2.6, 2.6), |_, _| WHITE);
     }
     extras(&mut c, act, frame);
+    if let Act::Trick(trick) = act {
+        tricks::props(&mut c, trick, frame, facing, &pose);
+    }
     c
 }
 
@@ -1370,6 +1401,9 @@ impl Default for Crew {
 }
 
 const LEAP: u64 = 9;
+/// Ticks it takes to come out of the ground, and to be gone again.
+const RISE: u64 = 26;
+const DIG: u64 = 20;
 
 /// An otter that is off the ground because of the user.
 #[derive(Clone, Copy, Debug)]
@@ -1425,6 +1459,69 @@ struct Actor {
     lift: Option<Lift>,
     /// Where it is going to build a snowman.
     errand: Option<f32>,
+    /// The subagent it stands for.
+    helper: Option<Helper>,
+    leaving: bool,
+}
+
+/// A subagent at work. Each one is an otter that comes out of the ground.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Helper {
+    pub id: String,
+    pub name: String,
+}
+
+/// The most helpers that come out at once.
+const HELPERS: usize = 7;
+
+/// Lets new helpers out of the ground and sends finished ones back.
+fn staff(
+    crew: &mut Vec<Actor>,
+    helpers: &[Helper],
+    outfits: &[Outfit],
+    room: usize,
+    tick: u64,
+    width: f32,
+    seed: &mut u64,
+) {
+    let stands_for = |actor: &Actor, id: &str| actor.helper.as_ref().is_some_and(|helper| helper.id == id);
+    for actor in crew.iter_mut().filter(|actor| actor.helper.is_some() && !actor.leaving) {
+        if !helpers.iter().any(|helper| stands_for(actor, &helper.id)) {
+            actor.leaving = true;
+            actor.errand = None;
+            if actor.lift.is_none() {
+                actor.play(Act::Cheer, tick, 30);
+            }
+        }
+    }
+    crew.retain(|actor| !(actor.leaving && actor.act == Act::Dig && tick >= actor.until));
+    for helper in helpers {
+        if crew.len() >= room.min(HELPERS + 1) {
+            break;
+        }
+        if crew.iter().any(|actor| stands_for(actor, &helper.id)) {
+            continue;
+        }
+        // The emptiest place, and clothes nobody else wears.
+        let gap = |x: f32| crew.iter().map(|actor| (actor.x - x).abs()).fold(f32::MAX, f32::min);
+        let spots = (1..12).map(|i| width * i as f32 / 12.);
+        let x = spots.max_by(|a, b| gap(*a).total_cmp(&gap(*b))).unwrap_or(width / 2.);
+        let start = dice(seed) as usize;
+        let mut choice = (0..outfits.len()).map(|i| outfits[(start + i) % outfits.len()]);
+        let fresh = choice.find(|outfit| crew.iter().all(|actor| actor.outfit != *outfit));
+        crew.push(Actor {
+            outfit: fresh.unwrap_or(outfits[start % outfits.len()]),
+            x: x.clamp(24., (width - 24.).max(24.)),
+            facing: if dice(seed) % 2 == 0 { 1. } else { -1. },
+            act: Act::Rise,
+            since: tick,
+            until: tick + RISE,
+            lift: None,
+            errand: None,
+            helper: Some(helper.clone()),
+            leaving: false,
+        });
+    }
 }
 
 impl Actor {
@@ -1503,6 +1600,15 @@ fn dice(seed: &mut u64) -> u64 {
 
 fn next_act(mood: Mood, first: bool, roll: u64) -> (Act, u64) {
     let length = 14 + roll / 100 % 30;
+    let playful = match mood {
+        Mood::Calm => 45,
+        Mood::Busy if !first => 25,
+        _ => 0,
+    };
+    if roll / 5_000 % 100 < playful {
+        let trick = tricks::pick(mood, roll / 500_000);
+        return (Act::Trick(trick), trick.ticks());
+    }
     match (mood, roll % 100) {
         (Mood::Ask, _) => (Act::Ask, 24),
         (Mood::Oops, _) => (Act::Oops, 24),
@@ -1532,13 +1638,21 @@ fn advance(crew: &mut [Actor], mood: Mood, tick: u64, width: f32, seed: &mut u64
         if me.lift.is_some() {
             continue;
         }
+        if tick >= me.until && me.leaving {
+            if me.act != Act::Dig {
+                me.play(Act::Dig, tick, DIG);
+            }
+            continue;
+        }
         if tick >= me.until {
             // Landing from a leap keeps the run going.
             if me.act == Act::Leap && dice(seed) % 3 > 0 {
                 me.play(Act::Run, tick, 12);
             } else {
                 let roll = dice(seed);
-                let (act, ticks) = next_act(mood, i == 0, roll);
+                // Helpers sit at a laptop more often than not.
+                let first = i == 0 || me.helper.is_some() && roll / 11 % 5 < 3;
+                let (act, ticks) = next_act(mood, first, roll);
                 me.play(act, tick, ticks);
                 if roll / 7 % 3 == 0 {
                     me.facing = -me.facing;
@@ -1551,6 +1665,7 @@ fn advance(crew: &mut [Actor], mood: Mood, tick: u64, width: f32, seed: &mut u64
             Act::Leap => 4.,
             // Fast at first, then it runs out.
             Act::Slide => (6. - (tick.saturating_sub(me.since)) as f32 * 0.27).max(0.).round(),
+            Act::Trick(trick) => trick.speed(tick.saturating_sub(me.since)),
             _ => 0.,
         };
         me.x += speed * me.facing;
@@ -1635,12 +1750,25 @@ fn unit(ctx: &Context) -> f32 {
 }
 
 /// Lets the crew loose on the line from `left` to `right` at height `y`.
-pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32, mood: Mood, wanted: &Crew) {
+/// With `helpers` it is the main agent alone, plus one otter for each of them.
+#[allow(clippy::too_many_arguments)]
+pub fn show(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    left: f32,
+    right: f32,
+    y: f32,
+    mood: Mood,
+    wanted: &Crew,
+    helpers: Option<&[Helper]>,
+) {
     let ctx = ui.ctx().clone();
     let unit = unit(&ctx);
     let scale = ctx.pixels_per_point();
     let width = (right - left) / unit;
-    let count = (wanted.count.round() as usize).min(wanted.wearing().len()).min((width / 60.) as usize);
+    let room = (width / 60.) as usize;
+    let count = if helpers.is_some() { 1 } else { wanted.count.round() as usize };
+    let count = count.min(wanted.wearing().len()).min(room);
     if !wanted.on || count == 0 {
         return;
     }
@@ -1653,7 +1781,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     let clock = (now * FPS) as u64;
     let mut stage = ctx.data(|d| d.get_temp::<Option<Stage>>(key)).flatten();
     if stage.as_ref().is_none_or(|stage| stage.wanted != *wanted
-            || stage.crew.len() != count
+            || stage.crew.iter().filter(|actor| actor.helper.is_none()).count() != count
             || stage.snowy != wanted.winter()) {
         let mut seed = chrono::Utc::now().timestamp_millis() as u64 | 1;
         let start = dice(&mut seed) as usize;
@@ -1667,6 +1795,8 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
                 until: clock + 14 + i as u64 * 9,
                 lift: None,
                 errand: None,
+                helper: None,
+                leaving: false,
             })
             .collect();
         let looks = crew.iter().map(|actor| {
@@ -1690,6 +1820,15 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         });
     }
     let Some(mut stage) = stage else { return };
+    if let Some(helpers) = helpers {
+        staff(&mut stage.crew, helpers, wanted.wearing(), room, clock, width, &mut stage.seed);
+        // Pictures belong to places. The drawing below refreshes those of everyone who moved up.
+        stage.looks.truncate(stage.crew.len());
+        for actor in &stage.crew[stage.looks.len()..] {
+            let look = Look::new(actor, clock, (0, 0));
+            stage.looks.push((ctx.load_texture("mascot", look.picture(), TextureOptions::NEAREST), look));
+        }
+    }
     let moved = match (pointer, stage.pointer) {
         (Some(now), Some(before)) => (now - before) / unit / seconds,
         _ => Vec2::ZERO,
@@ -1702,7 +1841,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         // Finished work is worth a party. Other news is acted on at once.
         let done = stage.mood == Mood::Busy && mood == Mood::Calm;
         for (i, actor) in stage.crew.iter_mut().enumerate() {
-            if actor.lift.is_some() {
+            if actor.lift.is_some() || actor.leaving || actor.act == Act::Rise {
                 continue;
             }
             if done {
@@ -1716,7 +1855,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     let sleepy = mood == Mood::Calm && now - stage.active > NAP;
     if sleepy != stage.slept {
         stage.slept = sleepy;
-        for actor in stage.crew.iter_mut().filter(|actor| actor.lift.is_none()) {
+        for actor in stage.crew.iter_mut().filter(|actor| actor.lift.is_none() && !actor.leaving) {
             let act = if sleepy { Act::Sleep } else { Act::Stand };
             actor.play(act, clock, if sleepy { u64::MAX / 2 } else { 8 });
         }
@@ -1736,6 +1875,7 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
     while stage.tick < clock {
         stage.tick += 1;
         advance(&mut stage.crew, mood, stage.tick, width, &mut stage.seed);
+        tricks::together(&mut stage.crew, mood, stage.tick, &mut stage.seed);
         if stage.snowy {
             snow::play(&mut stage.crew, &mut stage.man, mood, stage.tick, width, &mut stage.seed);
         }
@@ -1793,10 +1933,11 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
                 shaken: 0.,
             });
             actor.play(Act::Held, clock, 0);
-        } else if resp.clicked() && actor.lift.is_none() {
+        } else if resp.clicked() && actor.lift.is_none() && !actor.leaving {
+            // A click asks for a trick.
             stage.active = now;
-            let act = if actor.act == Act::Wave { Act::Cheer } else { Act::Wave };
-            actor.play(act, clock, 26);
+            let trick = tricks::pick(Mood::Calm, dice(&mut stage.seed));
+            actor.play(Act::Trick(trick), clock, trick.ticks());
         }
         let facing = actor.facing;
         let mut next = None;
@@ -1862,7 +2003,11 @@ pub fn show(ui: &mut Ui, id: impl std::hash::Hash, left: f32, right: f32, y: f32
         } else {
             ui.painter().image(texture.id(), r, uv, Color32::WHITE);
             resp.on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!("{}. Drag to pick up", actor.outfit.name()));
+                .on_hover_text(match (&actor.helper, helpers) {
+                    (Some(helper), _) => format!("Subagent: {}", helper.name),
+                    (None, Some(_)) => "Main agent. Click for a trick, drag to pick up".into(),
+                    (None, None) => format!("{}. Click for a trick, drag to pick up", actor.outfit.name()),
+                });
         }
     }
     for ball in &stage.balls {
@@ -2028,6 +2173,17 @@ mod tests {
                 assert!((1000..3200).contains(&filled), "{act:?} {filled}");
             }
         }
+        for trick in Trick::ALONE.into_iter().chain([Trick::Dance, Trick::HighFive]) {
+            for facing in [-1., 1.] {
+                let frame = |f| draw(Outfit::Hero, Act::Trick(trick), f, facing, (0., 0.)).0;
+                let frames: Vec<_> = (0..trick.ticks()).step_by(7).map(frame).collect();
+                assert!(frames.iter().any(|frame| *frame != frames[0]), "{trick:?} stands still");
+                for frame in frames {
+                    let filled = frame.iter().flatten().count();
+                    assert!((700..3600).contains(&filled), "{trick:?} {filled}");
+                }
+            }
+        }
         // It faces the way it runs.
         let run = |facing| draw(Outfit::Classic, Act::Run, 0, facing, (0., 0.)).0;
         assert_ne!(run(1.), run(-1.));
@@ -2044,6 +2200,8 @@ mod tests {
             until: 1000,
             lift: None,
             errand: None,
+            helper: None,
+            leaving: false,
         };
         let mut seed = 7;
         let mut crew = [actor(60., Act::Run), actor(100., Act::Stand)];
@@ -2070,6 +2228,34 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_comes_out_of_the_ground_and_goes_back() {
+        let helper = |id: &str| Helper { id: id.into(), name: id.into() };
+        let both = [helper("a"), helper("b")];
+        let mut seed = 9;
+        let mut crew = Vec::new();
+        staff(&mut crew, &both, &Outfit::ALL, 9, 0, 500., &mut seed);
+        assert!(crew.len() == 2 && crew.iter().all(|actor| actor.act == Act::Rise));
+        assert!((crew[0].x - crew[1].x).abs() > 100. && crew[0].outfit != crew[1].outfit);
+        for tick in 1..200 {
+            advance(&mut crew, Mood::Busy, tick, 500., &mut seed);
+            let running = if tick < 60 { &both[..] } else { &both[1..] };
+            staff(&mut crew, running, &Outfit::ALL, 9, tick, 500., &mut seed);
+        }
+        assert_eq!(crew.len(), 1);
+        assert_eq!(crew[0].helper, Some(helper("b")));
+        // No more come out than there is room for.
+        let many: Vec<_> = (0..30).map(|i| helper(&i.to_string())).collect();
+        staff(&mut crew, &many, &Outfit::ALL, 5, 200, 300., &mut seed);
+        assert_eq!(crew.iter().filter(|actor| !actor.leaving).count(), 4);
+        // Little of it shows at first, and all of it at the end.
+        let shown = |act, frame| {
+            let art = draw(Outfit::Classic, act, frame, 1., (0., 0.));
+            art.0.iter().flatten().filter(|ink| **ink == FUR).count()
+        };
+        assert!(shown(Act::Rise, 2) < 30 && shown(Act::Rise, RISE) > 200 && shown(Act::Dig, DIG) < 30);
+    }
+
+    #[test]
     fn a_snowball_hits_the_one_it_was_thrown_at() {
         for (from, to) in [(60., 100.), (300., 120.), (60., 290.)] {
             let actor = |x: f32, act| Actor {
@@ -2081,6 +2267,8 @@ mod tests {
                 until: 1000,
                 lift: None,
                 errand: None,
+                helper: None,
+                leaving: false,
             };
             let mut crew = [actor(from, Act::Throw), actor(to, Act::Stand)];
             let mut balls = Vec::new();
@@ -2165,6 +2353,12 @@ mod tests {
             }
         }
         sheet.save(out.join("hanging.png")).unwrap();
+        for trick in Trick::ALONE.into_iter().chain([Trick::Dance, Trick::HighFive]) {
+            let frame = |i: u64| draw(Outfit::Classic, Act::Trick(trick), i * trick.ticks() / 12 + i % 2, 1., (0., 0.));
+            strip(&format!("trick {trick:?}"), (0..12).map(frame).collect());
+        }
+        let rise = |i: u64| draw(Outfit::Classic, Act::Rise, i * 2 + 2, 1., (0., 0.));
+        strip("trick ground", (0..12).map(rise).collect());
         for act in ACTS {
             strip(&format!("{act:?}"), (0..16).map(|f| draw(Outfit::Classic, act, f, 1., (0., 0.))).collect());
         }

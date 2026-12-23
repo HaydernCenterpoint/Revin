@@ -66,7 +66,7 @@ impl Glyph {
             "delete" => Self::Trash,
             "search" => Self::Search,
             "fetch" => Self::Earth,
-            "think" => Self::Brain,
+            "think" | "run_subagent" => Self::Brain,
             _ => Self::Wrench,
         }
     }

@@ -670,6 +670,8 @@ pub(super) enum SidebarAction {
     CopyLink,
     Properties,
     Delete,
+    /// A new session in the project of this one.
+    NewHere,
 }
 
 struct SidebarGroup<'a> {
@@ -908,6 +910,40 @@ fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool) -> Option<SidebarAction
     action
 }
 
+/// The plus of a project. It turns under the pointer, sinks in when pressed, and a click sends it
+/// once around with a ring that spreads and fades.
+fn new_session_mark(ui: &Ui, center: Pos2, plus: &Response, clicked: Id, row_hovered: bool) {
+    let motion = crate::appearance::motion_scale();
+    let hover = motion::hover(ui.ctx(), plus);
+    let age = ui.data(|data| data.get_temp::<f64>(clicked)).map_or(1., |at| {
+        if motion <= 0. { 1. } else { ((ui.input(|i| i.time) - at) as f32 / (0.55 * motion)).clamp(0., 1.) }
+    });
+    let spin = 1. - (1. - age).powi(3);
+    let p = ui.painter();
+    if hover > 0. {
+        let tile = Rect::from_center_size(center, Vec2::splat(18. + 4. * hover));
+        p.rect_filled(tile, 6, theme::tint(28).gamma_multiply(hover));
+    }
+    if age < 1. {
+        let ring = Stroke::new(1.5, theme::accent().gamma_multiply(1. - age));
+        p.circle_stroke(center, 6. + 11. * spin, ring);
+        ui.ctx().request_repaint();
+    }
+    let ink = if plus.hovered() || age < 1. {
+        theme::fg()
+    } else if row_hovered {
+        theme::fg2()
+    } else {
+        theme::sub()
+    };
+    let arm = 4.6 * (1. + 0.15 * hover) * if plus.hovered() && ui.input(|i| i.pointer.down) { 0.75 } else { 1. };
+    let (sin, cos) = ((hover + spin * 2.) * std::f32::consts::FRAC_PI_2).sin_cos();
+    for (x, y) in [(cos, sin), (-sin, cos)] {
+        let tip = vec2(x, y) * arm;
+        p.line_segment([center - tip, center + tip], Stroke::new(1.5, ink));
+    }
+}
+
 impl App {
     pub(super) fn session_groups(
         &mut self,
@@ -961,7 +997,30 @@ impl App {
             let count_text = group.rows.len().to_string();
             let count_font = FontId::proportional(11.5);
             let count_w = text_width(ui, &count_text, count_font.clone());
-            let count_right = head.right() - 10.;
+            // The newest session with a folder says where the project is.
+            let place = if group.icon == Icon::Folder && group.name != "Swarm" {
+                group.rows.iter().find(|entry| !entry.cwd.as_os_str().is_empty())
+            } else {
+                None
+            };
+            let count_right = head.right() - if place.is_some() { 32. } else { 10. };
+            if let Some(entry) = place {
+                let center = pos2(head.right() - 15., head.center().y);
+                let area = Rect::from_center_size(center, vec2(24., 24.));
+                let plus = ui
+                    .interact(area, id.with("new"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(format!("New session in {}", group.name));
+                plus.widget_info(|| {
+                    WidgetInfo::labeled(Role::Button, true, format!("New session in {}", group.name))
+                });
+                if plus.clicked() {
+                    let now = ui.input(|i| i.time);
+                    ui.data_mut(|data| data.insert_temp(id.with("new_at"), now));
+                    open = Some(((*entry).clone(), SidebarAction::NewHere));
+                }
+                new_session_mark(ui, center, &plus, id.with("new_at"), response.hovered());
+            }
             ui.painter().text(
                 pos2(count_right, head.center().y),
                 Align2::RIGHT_CENTER,

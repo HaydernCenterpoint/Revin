@@ -62,7 +62,7 @@ pub(super) struct Summary {
 pub(super) fn summarize(items: &[ChatItem]) -> Summary {
     let mut out = Summary::default();
     let (mut edited, mut read) = (BTreeSet::new(), BTreeSet::new());
-    let [mut commands, mut searches, mut pages, mut other] = [0; 4];
+    let [mut commands, mut searches, mut pages, mut agents, mut other] = [0; 5];
     for item in items {
         let ChatItem::Tool(tool) = item else { continue };
         out.failed += usize::from(tool.status == "failed");
@@ -81,6 +81,7 @@ pub(super) fn summarize(items: &[ChatItem]) -> Summary {
             "execute" => commands += 1,
             "search" => searches += 1,
             "fetch" => pages += 1,
+            "run_subagent" => agents += 1,
             _ => other += 1,
         }
     }
@@ -90,6 +91,7 @@ pub(super) fn summarize(items: &[ChatItem]) -> Summary {
         ("read", read.len(), "file", "files", Glyph::File),
         ("searched", searches, "time", "times", Glyph::Search),
         ("opened", pages, "page", "pages", Glyph::Earth),
+        ("started", agents, "subagent", "subagents", Glyph::Brain),
         ("used", other, "tool", "tools", Glyph::Wrench),
     ];
     let mut words = Vec::new();

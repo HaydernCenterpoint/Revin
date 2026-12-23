@@ -295,7 +295,7 @@ impl App {
                     mascot::Mood::Calm
                 };
                 let (left, right) = (composer.left() + 110., composer.right() - 140.);
-                mascot::show(ui, "home", left, right, composer.top(), mood, crew);
+                mascot::show(ui, "home", left, right, composer.top(), mood, crew, None);
                 let agents_top = composer.bottom() + harness::TRAY_H + 22.;
                 if agents_h > 0. {
                     let r = rect(pos2(col_left, agents_top), grid.width, agents_h);

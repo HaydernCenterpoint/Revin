@@ -158,6 +158,37 @@ impl App {
         }
     }
 
+    /// Opens an empty session in a project right away, ready to type in.
+    pub fn new_session_in(&mut self, folder: PathBuf) {
+        if !folder.is_dir() {
+            self.notice = format!("{} is not there any more.", folder.display());
+            return;
+        }
+        // A second click does not pile up empty sessions.
+        if self.chatting && self.folder == folder && self.chat.untouched() && self.transport.is_some() {
+            self.goto_view(View::Sessions);
+            self.focus_prompt = true;
+            return;
+        }
+        let waiting = |tab: &super::Tab| tab.chatting && tab.folder == folder && tab.chat.untouched() && tab.transport.is_some();
+        if let Some(index) = self.background.iter().position(waiting) {
+            self.activate_tab(index);
+            return;
+        }
+        if self.send_target() == SendTarget::Cloud {
+            self.set_send_target(self.desktop.local_target.unwrap_or(SendTarget::Local));
+        }
+        if !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
+            self.login();
+            return;
+        }
+        self.park_chat();
+        self.set_folder(folder);
+        self.start_session(crate::agent::NEW_SESSION.into(), None);
+        self.goto_view(View::Sessions);
+        self.focus_prompt = true;
+    }
+
     pub fn open_saved(&mut self, selected: Selection, cwd: PathBuf, title: String) {
         self.open_saved_in_view(selected, cwd, title, false);
     }
