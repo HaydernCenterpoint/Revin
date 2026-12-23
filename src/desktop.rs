@@ -110,6 +110,9 @@ pub struct Preferences {
     pub queue: bool,
     /// Sessions that are done and not looked at give their memory back.
     pub sleep_sessions: bool,
+    pub tray_icon: bool,
+    /// Closing the window leaves Revin running behind its tray icon.
+    pub close_to_tray: bool,
     /// The user took GitHub away from Revin, although Git is signed in.
     pub github_off: bool,
     pub animated_bg: bool,
@@ -159,6 +162,8 @@ impl Default for Preferences {
             word_wrap: false,
             queue: true,
             sleep_sessions: true,
+            tray_icon: true,
+            close_to_tray: false,
             github_off: false,
             animated_bg: true,
             horizon_bg: false,
@@ -223,6 +228,7 @@ pub struct Desktop {
     pub(super) plugins: plugins::Plugins,
     pub(super) tokens: tokens::Tokens,
     pub(super) presence: presence::Presence,
+    pub(super) tray: tray::Tray,
     pub(super) sleep: sessions::sleep::Sleep,
     pub(super) dictation: sessions::dictation::Dictation,
     pub(super) remote: sessions::remote::Remote,
@@ -547,6 +553,28 @@ impl App {
                 self.desktop.editor_settings = true;
             }
         });
+        if cfg!(windows) {
+            section(ui, "Tray", |ui| {
+                let p = &mut self.prefs.desktop;
+                let mut changed = app_settings::switch(
+                    ui,
+                    "An otter in the tray",
+                    "It types while agents work and asks when one needs you",
+                    &mut p.tray_icon,
+                );
+                if p.tray_icon {
+                    changed |= app_settings::switch(
+                        ui,
+                        "Keep running when the window is closed",
+                        "Agents go on working. Quit from the menu of the otter",
+                        &mut p.close_to_tray,
+                    );
+                }
+                if changed {
+                    self.save_prefs();
+                }
+            });
+        }
         section(ui, "Extensions", |ui| self.marketplace_settings(ui));
         section(ui, "Notifications", |ui| self.alert_settings(ui));
         section(ui, "Chat", |ui| self.chat_settings(ui));

@@ -2047,6 +2047,46 @@ fn still(mood: usize) -> Canvas {
     }
 }
 
+/// The head of an otter for the tray, 32 by 32: 0 is calm, 1 works, 2 has a question.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn badge(mood: usize, frame: usize) -> image::RgbaImage {
+    const SIDE: usize = 32;
+    let art = match mood {
+        1 => draw(Outfit::Coder, Act::Type, 1 + frame as u64 % 2, 1., (0., 0.)),
+        2 => draw(Outfit::Classic, Act::Stand, 4 + frame as u64, 1., (0., 0.)),
+        _ => draw(Outfit::Beanie, Act::Stand, 5, 1., (0., 0.)),
+    };
+    let solid = |x: usize, y: usize| art.0[y * W + x].is_some();
+    let rows: Vec<usize> = (0..H).filter(|y| (0..W).filter(|x| solid(*x, *y)).count() > 8).collect();
+    let top = rows.first().copied().unwrap_or(0).min(H - SIDE);
+    let columns: Vec<usize> = (0..W).filter(|x| (top..top + SIDE / 2).any(|y| solid(*x, y))).collect();
+    let middle = (columns.first().copied().unwrap_or(0) + columns.last().copied().unwrap_or(W)) / 2;
+    let left = middle.saturating_sub(SIDE / 2).min(W - SIDE);
+    let mut image = image::RgbaImage::from_fn(SIDE as u32, SIDE as u32, |x, y| {
+        match art.0[(top + y as usize) * W + left + x as usize] {
+            Some([r, g, b]) => image::Rgba([r, g, b, 255]),
+            None => image::Rgba([0; 4]),
+        }
+    });
+    let mark = match mood {
+        1 => Some([84, 160, 255]),
+        2 if frame % 2 == 0 => Some([255, 176, 32]),
+        2 => Some([255, 214, 120]),
+        _ => None,
+    };
+    if let Some([r, g, b]) = mark {
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            let away = (x as f32 - 25.5).hypot(y as f32 - 25.5);
+            if away < 4.6 {
+                *pixel = image::Rgba([r, g, b, 255]);
+            } else if away < 6.2 {
+                *pixel = image::Rgba([16, 18, 24, 255]);
+            }
+        }
+    }
+    image
+}
+
 /// The still as an image with square pixels, on Revin's blue.
 pub fn portrait(mood: usize, scale: u32) -> image::RgbaImage {
     let art = still(mood);
@@ -2353,6 +2393,9 @@ mod tests {
             }
         }
         sheet.save(out.join("hanging.png")).unwrap();
+        for (mood, frame) in (0..3).flat_map(|mood| (0..4).map(move |frame| (mood, frame))) {
+            badge(mood, frame).save(out.join(format!("badge{mood}{frame}.png"))).unwrap();
+        }
         for trick in Trick::ALONE.into_iter().chain([Trick::Dance, Trick::HighFive]) {
             let frame = |i: u64| draw(Outfit::Classic, Act::Trick(trick), i * trick.ticks() / 12 + i % 2, 1., (0., 0.));
             strip(&format!("trick {trick:?}"), (0..12).map(frame).collect());

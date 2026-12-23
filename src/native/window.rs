@@ -880,6 +880,7 @@ impl WindowIcon {
                 return;
             };
             let hwnd = raw.hwnd.get() as *mut _;
+            crate::tray::set_window(raw.hwnd.get());
             let mut pixels = _icon.rgba.clone();
             for p in pixels.chunks_exact_mut(4) {
                 p.swap(0, 2);

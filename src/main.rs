@@ -73,6 +73,7 @@ mod tokens;
 mod toolicon;
 mod toolicon_data;
 mod toolrun;
+mod tray;
 mod tools_view;
 mod voice;
 mod winter;
@@ -2101,7 +2102,9 @@ impl App {
                 && !self.desktop.workspaces.open
                 && self.chat.permissions.is_empty(),
         );
-        self.editor.guard_exit(ui.ctx());
+        if !self.close_to_tray() {
+            self.editor.guard_exit(ui.ctx());
+        }
         pictures::viewer(&ctx);
         self.undo_dialog(&ctx);
         self.plugin_dialog(&ctx);
