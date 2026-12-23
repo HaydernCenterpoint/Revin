@@ -582,72 +582,32 @@ pub fn arrow_up(p: &Painter, c: Pos2, color: Color32) {
     p.add(Shape::line(vec![c + vec2(-4., -1.), c + vec2(0., -5.), c + vec2(4., -1.)], s));
 }
 
-/// The Revin mark: three joined hexagons pointing left, normalized to [-0.5, 0.5].
-const REVIN_LOGO_VERTS: &[[f32; 2]] = &[
-    [0.02513, 0.0906], [0.04187, 0.09833], [0.05945, 0.103], [0.07747, 0.1045],
-    [0.09551, 0.103], [0.1131, 0.09833], [0.1299, 0.0906], [0.2177, 0.04042],
-    [0.2283, 0.03775], [0.238, 0.03777], [0.2516, 0.04228], [0.4196, 0.1389],
-    [0.4338, 0.153], [0.439, 0.1723], [0.439, 0.365], [0.4338, 0.3844],
-    [0.4196, 0.3985], [0.2524, 0.4948], [0.233, 0.5], [0.2137, 0.4948],
-    [0.04643, 0.3985], [0.03511, 0.3885], [0.0302, 0.38], [0.02755, 0.3695],
-    [0.0272, 0.2685], [0.02557, 0.2502], [0.02082, 0.2327], [0.01316, 0.2163],
-    [0.002803, 0.2015], [-0.01003, 0.1887], [-0.02513, 0.1781], [-0.04187, 0.1704],
-    [-0.05945, 0.1657], [-0.07747, 0.1642], [-0.09551, 0.1657], [-0.1131, 0.1704],
-    [-0.1299, 0.1781], [-0.2177, 0.2283], [-0.2283, 0.231], [-0.2381, 0.2311],
-    [-0.2517, 0.2267], [-0.4198, 0.1299], [-0.4339, 0.1158], [-0.4391, 0.09656],
-    [-0.4391, -0.09615], [-0.434, -0.1155], [-0.4198, -0.1295], [-0.2525, -0.2259],
-    [-0.238, -0.2307], [-0.2283, -0.2309], [-0.2178, -0.2282], [-0.1299, -0.1779],
-    [-0.1132, -0.1702], [-0.0956, -0.1656], [-0.07759, -0.164], [-0.05958, -0.1656],
-    [-0.04199, -0.1702], [-0.02526, -0.1779], [-0.0102, -0.1885], [0.002627, -0.2014],
-    [0.01299, -0.2162], [0.02067, -0.2326], [0.02544, -0.2501], [0.02708, -0.2685],
-    [0.02737, -0.3694], [0.03008, -0.3799], [0.03508, -0.3885], [0.04592, -0.3981],
-    [0.2138, -0.4948], [0.2232, -0.4987], [0.2332, -0.5], [0.2431, -0.4987],
-    [0.2525, -0.4948], [0.4198, -0.3985], [0.4339, -0.3844], [0.4391, -0.3651],
-    [0.4391, -0.1724], [0.434, -0.1531], [0.4198, -0.139], [0.2525, -0.04265],
-    [0.2382, -0.03785], [0.2284, -0.03786], [0.2181, -0.04061], [0.1302, -0.09083],
-    [0.1135, -0.09857], [0.09593, -0.1032], [0.0779, -0.1048], [0.05987, -0.1032],
-    [0.04227, -0.09857], [0.02552, -0.09083], [0.01046, -0.08026], [-0.00236, -0.06739],
-    [-0.01272, -0.05258], [-0.0204, -0.03621], [-0.02517, -0.01866], [-0.02681, -0.0003069],
-    [-0.02518, 0.01804], [-0.02043, 0.03556], [-0.01277, 0.05191], [-0.002414, 0.06671],
-    [0.01042, 0.0796],
+/// The mark: an R of blocks whose leg breaks off. Runs of blocks as x, y, width and height on a
+/// grid of 5 by 7.
+const LOGO_BODY: [[u8; 4]; 4] = [[0, 0, 1, 7], [1, 0, 3, 1], [4, 1, 1, 2], [1, 3, 3, 1]];
+const LOGO_LEG: [[u8; 2]; 3] = [[2, 4], [3, 5], [4, 6]];
+/// Every block in the order a pen would draw it.
+const LOGO_STROKE: [[u8; 2]; 18] = [
+    [0, 6], [0, 5], [0, 4], [0, 3], [0, 2], [0, 1], [0, 0], [1, 0], [2, 0], [3, 0], [4, 1], [4, 2], [3, 3], [2, 3],
+    [1, 3], [2, 4], [3, 5], [4, 6],
 ];
 
-const REVIN_LOGO_TRIS: &[u32] = &[
-    6, 7, 8, 6, 8, 9, 6, 9, 10, 5, 6, 10,
-    5, 10, 11, 4, 5, 11, 3, 4, 11, 2, 3, 11,
-    2, 11, 12, 2, 12, 13, 2, 13, 14, 1, 2, 14,
-    0, 1, 14, 0, 14, 15, 0, 15, 16, 100, 0, 16,
-    100, 16, 17, 100, 17, 18, 100, 18, 19, 100, 19, 20,
-    20, 21, 22, 20, 22, 23, 20, 23, 24, 100, 20, 24,
-    100, 24, 25, 100, 25, 26, 100, 26, 27, 100, 27, 28,
-    100, 28, 29, 100, 29, 30, 100, 30, 31, 100, 31, 32,
-    100, 32, 33, 100, 33, 34, 100, 34, 35, 100, 35, 36,
-    100, 36, 37, 100, 37, 38, 100, 38, 39, 100, 39, 40,
-    100, 40, 41, 100, 41, 42, 100, 42, 43, 100, 43, 44,
-    100, 44, 45, 100, 45, 46, 46, 47, 48, 46, 48, 49,
-    46, 49, 50, 46, 50, 51, 46, 51, 52, 46, 52, 53,
-    46, 53, 54, 46, 54, 55, 63, 64, 65, 63, 65, 66,
-    63, 66, 67, 62, 63, 67, 62, 67, 68, 61, 62, 68,
-    60, 61, 68, 59, 60, 68, 59, 68, 69, 59, 69, 70,
-    59, 70, 71, 59, 71, 72, 59, 72, 73, 58, 59, 73,
-    57, 58, 73, 57, 73, 74, 56, 57, 74, 56, 74, 75,
-    56, 75, 76, 55, 56, 76, 46, 55, 76, 46, 76, 77,
-    46, 77, 78, 78, 79, 80, 78, 80, 81, 78, 81, 82,
-    78, 82, 83, 78, 83, 84, 78, 84, 85, 78, 85, 86,
-    46, 78, 86, 46, 86, 87, 46, 87, 88, 46, 88, 89,
-    46, 89, 90, 46, 90, 91, 46, 91, 92, 46, 92, 93,
-    46, 93, 94, 46, 94, 95, 46, 95, 96, 46, 96, 97,
-    46, 97, 98, 46, 98, 99, 46, 99, 100,
-];
+/// The rust color of the leg, as bright as the rest of the mark allows.
+fn logo_rust(color: Color32) -> Color32 {
+    let rust = if theme::is_light() { Color32::from_rgb(217, 86, 31) } else { Color32::from_rgb(255, 122, 61) };
+    rust.gamma_multiply(color.a() as f32 / 255.)
+}
 
-fn point_in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
-    let sign = |p1: Pos2, p2: Pos2, p3: Pos2| {
-        (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y)
-    };
-    let d1 = sign(p, a, b);
-    let d2 = sign(p, b, c);
-    let d3 = sign(p, c, a);
-    (d1 >= 0. && d2 >= 0. && d3 >= 0.) || (d1 <= 0. && d2 <= 0. && d3 <= 0.)
+/// Where the blocks of a mark of this height go, on whole pixels so that they stay sharp.
+fn logo_grid(p: &Painter, c: Pos2, size: f32) -> impl Fn(u8, u8, u8, u8) -> Rect {
+    let scale = p.pixels_per_point();
+    let block = (size * scale / 7.).round().max(1.);
+    let left = (c.x * scale - block * 2.5).round();
+    let top = (c.y * scale - block * 3.5).round();
+    move |x, y, w, h| {
+        let at = pos2(left + block * x as f32, top + block * y as f32) / scale;
+        Rect::from_min_size(at, vec2(block * w as f32, block * h as f32) / scale)
+    }
 }
 
 fn inside_rounded_square(x: f32, y: f32, size: f32, radius: f32) -> bool {
@@ -661,60 +621,29 @@ fn inside_rounded_square(x: f32, y: f32, size: f32, radius: f32) -> bool {
     dx * dx + dy * dy <= radius * radius
 }
 
-/// The official three-lobe hexagonal Devin brand mark, centered on `c`.
+/// The Revin mark, centered on `c`.
 pub fn revin_logo_sized(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let outline = REVIN_LOGO_VERTS
-        .iter()
-        .map(|&[x, y]| c + vec2(x * size, y * size))
-        .collect::<Vec<_>>();
-    p.add(Shape::Path(epaint::PathShape {
-        points: outline,
-        closed: true,
-        fill: color,
-        stroke: epaint::PathStroke::NONE,
-    }));
+    let grid = logo_grid(p, c, size);
+    for [x, y, w, h] in LOGO_BODY {
+        p.rect_filled(grid(x, y, w, h), 0, color);
+    }
+    for [x, y] in LOGO_LEG {
+        p.rect_filled(grid(x, y, 1, 1), 0, logo_rust(color));
+    }
 }
 
-/// The official Devin brand mark at the size used by most in-app headers.
-#[allow(dead_code)]
-pub fn revin_logo(p: &Painter, c: Pos2, color: Color32) {
-    revin_logo_sized(p, c, 17.5, color);
-}
-
-/// The Devin mark as a loader. It turns by one lobe per beat with a soft start and stop, breathes
-/// slightly, and a light travels from lobe to lobe.
+/// The mark as a loader: a light runs along the letter and out through its leg.
 pub fn revin_loader_at(p: &Painter, c: Pos2, size: f32, color: Color32, time: f64) {
-    const BEAT: f64 = 1.35;
-    const LOBES: [[f32; 2]; 3] = [[0.233, 0.269], [-0.228, 0.], [0.233, -0.269]];
-    let beats = time / BEAT;
-    let x = beats.fract() as f32;
-    // Quintic smoothstep: speed and acceleration are zero at both ends, so beats join smoothly.
-    let eased = x * x * x * (x * (x * 6. - 15.) + 10.);
-    let angle = ((beats.floor() % 3.) as f32 + eased) * std::f32::consts::TAU / 3.;
-    let scale = size * (1. - 0.09 * (x * std::f32::consts::PI).sin().powi(2));
-    let (sin, cos) = angle.sin_cos();
-    let place = |[x, y]: [f32; 2]| c + vec2(x * cos - y * sin, x * sin + y * cos) * scale;
-    let shape = |points: Vec<Pos2>, fill: Color32| {
-        p.add(Shape::Path(epaint::PathShape {
-            points,
-            closed: true,
-            fill,
-            stroke: epaint::PathStroke::NONE,
-        }));
-    };
-    shape(
-        REVIN_LOGO_VERTS.iter().map(|&v| place(v)).collect(),
-        color.gamma_multiply(0.42),
-    );
-    for (i, [cx, cy]) in LOBES.into_iter().enumerate() {
-        let phase = (time / BEAT - i as f64 / 3.) as f32 * std::f32::consts::TAU;
-        let glow = (0.5 + 0.5 * phase.cos()).powi(2);
-        let lobe = REVIN_LOGO_VERTS
-            .iter()
-            .filter(|[x, y]| (x - cx).hypot(y - cy) < 0.262)
-            .map(|&v| place(v))
-            .collect();
-        shape(lobe, color.gamma_multiply(glow * 0.9));
+    const LAP: f64 = 1.5;
+    const TAIL: f32 = 9.;
+    let blocks = LOGO_STROKE.len() as f32;
+    let head = (time / LAP).fract() as f32 * (blocks + TAIL);
+    let grid = logo_grid(p, c, size);
+    for (i, [x, y]) in LOGO_STROKE.into_iter().enumerate() {
+        let behind = head - i as f32;
+        let light = if behind < 0. { 0. } else { (1. - behind / TAIL).max(0.) };
+        let ink = if LOGO_LEG.contains(&[x, y]) { logo_rust(color) } else { color };
+        p.rect_filled(grid(x, y, 1, 1), 0, ink.gamma_multiply(0.3 + 0.7 * light));
     }
 }
 
@@ -725,59 +654,50 @@ pub fn revin_loader(ui: &mut Ui, size: f32, color: Color32) {
 }
 
 /// Rasterizes the exact Devin mark on a white rounded squircle for the native window icon.
+const ICON_TILE: [u8; 3] = [27, 30, 38];
+
 pub fn window_icon() -> IconData {
-    application_icon([255, 255, 255])
+    app_icon(64)
 }
 
-pub fn application_icon(badge: [u8; 3]) -> IconData {
-    const SIZE: usize = 64;
-    const SS: usize = 4;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let is_light =
-        badge[0] as u32 * 299 + badge[1] as u32 * 587 + badge[2] as u32 * 114 > 186_000;
-    let logo = if is_light { [31u8, 91, 216] } else { [248u8, 250, 252] };
-    let tris = REVIN_LOGO_TRIS
-        .chunks_exact(3)
-        .map(|tri| {
-            [
-                pos2(REVIN_LOGO_VERTS[tri[0] as usize][0], REVIN_LOGO_VERTS[tri[0] as usize][1]),
-                pos2(REVIN_LOGO_VERTS[tri[1] as usize][0], REVIN_LOGO_VERTS[tri[1] as usize][1]),
-                pos2(REVIN_LOGO_VERTS[tri[2] as usize][0], REVIN_LOGO_VERTS[tri[2] as usize][1]),
-            ]
-        })
-        .collect::<Vec<_>>();
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let mut badge_cov = 0usize;
-            let mut logo_cov = 0usize;
-            for sy in 0..SS {
-                for sx in 0..SS {
-                    let px = x as f32 + (sx as f32 + 0.5) / SS as f32;
-                    let py = y as f32 + (sy as f32 + 0.5) / SS as f32;
-                    if inside_rounded_square(px, py, SIZE as f32, 14.) {
-                        badge_cov += 1;
-                    }
-                    let lp = pos2((px - 32.) / 40., (py - 32.) / 40.);
-                    if tris.iter().any(|tri| point_in_triangle(lp, tri[0], tri[1], tri[2])) {
-                        logo_cov += 1;
-                    }
-                }
-            }
-            let badge_a = badge_cov as f32 / (SS * SS) as f32;
-            let logo_a = logo_cov as f32 / (SS * SS) as f32;
-            let mut rgb = [0f32; 3];
-            for ch in 0..3 {
-                rgb[ch] = logo[ch] as f32 * logo_a + badge[ch] as f32 * (1. - logo_a);
-            }
-            let alpha = logo_a + badge_a * (1. - logo_a);
-            let i = (y * SIZE + x) * 4;
-            rgba[i] = rgb[0].round() as u8;
-            rgba[i + 1] = rgb[1].round() as u8;
-            rgba[i + 2] = rgb[2].round() as u8;
-            rgba[i + 3] = (alpha * 255.).round() as u8;
+pub fn app_icon(size: usize) -> IconData {
+    icon_on(size, ICON_TILE)
+}
+
+/// The icon on a tile of the user's color.
+pub fn application_icon(tile: [u8; 3]) -> IconData {
+    icon_on(64, tile)
+}
+
+/// The mark on a tile, with blocks on whole pixels at every size.
+fn icon_on(size: usize, tile: [u8; 3]) -> IconData {
+    const SAMPLES: usize = 4;
+    let bright = tile.iter().zip([299, 587, 114]).map(|(part, weight)| u32::from(*part) * weight).sum::<u32>();
+    let (letter, rust) = match bright > 150_000 {
+        true => ([23, 24, 28], [217, 86, 31]),
+        false => ([246, 242, 236], [255, 122, 61]),
+    };
+    let block = ((size as f32 * 0.1).round() as usize).max(1);
+    let (left, top) = ((size - block * 5) / 2, (size - block * 7) / 2);
+    let block_at = |x: usize, y: usize| {
+        let (x, y) = (x.checked_sub(left)? / block, y.checked_sub(top)? / block);
+        let place = [u8::try_from(x).ok()?, u8::try_from(y).ok()?];
+        let leg = LOGO_LEG.contains(&place);
+        LOGO_STROKE.contains(&place).then_some(if leg { rust } else { letter })
+    };
+    let mut rgba = Vec::with_capacity(size * size * 4);
+    for y in 0..size {
+        for x in 0..size {
+            let inside = (0..SAMPLES * SAMPLES).filter(|i| {
+                let at = |cell: usize, part: usize| cell as f32 + (part as f32 + 0.5) / SAMPLES as f32;
+                inside_rounded_square(at(x, i % SAMPLES), at(y, i / SAMPLES), size as f32, size as f32 * 0.22)
+            });
+            let cover = inside.count() * 255 / (SAMPLES * SAMPLES);
+            rgba.extend(block_at(x, y).unwrap_or(tile));
+            rgba.push(cover as u8);
         }
     }
-    IconData { rgba, width: SIZE as u32, height: SIZE as u32 }
+    IconData { rgba, width: size as u32, height: size as u32 }
 }
 
 #[cfg(test)]
@@ -820,26 +740,43 @@ mod tests {
     }
 
     #[test]
-    fn revin_logo_mesh_indices_are_valid() {
-        assert_eq!(REVIN_LOGO_TRIS.len() % 3, 0);
-        assert!(REVIN_LOGO_TRIS.iter().all(|&i| (i as usize) < REVIN_LOGO_VERTS.len()));
+    fn the_stroke_covers_the_whole_mark_once() {
+        let mut runs: Vec<[u8; 2]> = LOGO_LEG.to_vec();
+        for [x, y, w, h] in LOGO_BODY {
+            runs.extend((x..x + w).flat_map(|x| (y..y + h).map(move |y| [x, y])));
+        }
+        let mut stroke = LOGO_STROKE.to_vec();
+        runs.sort();
+        stroke.sort();
+        assert_eq!(runs, stroke);
+        stroke.dedup();
+        assert_eq!(stroke.len(), LOGO_STROKE.len());
     }
 
     #[test]
-    fn window_icon_contains_badge_and_logo_pixels() {
-        let icon = window_icon();
-        assert_eq!(icon.width, 64);
-        assert_eq!(icon.height, 64);
-        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
-        let has_white_badge = icon.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] > 240 && px[1] > 240 && px[2] > 240);
-        let has_blue_logo = icon.rgba.chunks_exact(4).any(|px| {
-            px[3] > 240 && px[0] < 50 && px[1] > 70 && px[1] < 115 && px[2] > 200
-        });
-        assert!(has_white_badge);
-        assert!(has_blue_logo);
+    fn the_icon_has_a_tile_the_letter_and_its_leg_at_every_size() {
+        for size in [16, 24, 32, 64, 256] {
+            let icon = app_icon(size);
+            assert_eq!(icon.rgba.len(), size * size * 4);
+            let count = |ink: [u8; 4]| icon.rgba.chunks_exact(4).filter(|pixel| **pixel == ink).count();
+            assert_eq!(count([255, 122, 61, 255]) * 5, count([246, 242, 236, 255]), "{size}");
+            assert!(count([27, 30, 38, 255]) > size * size / 2, "{size}");
+            assert_eq!(icon.rgba[3], 0, "{size}");
+        }
+        // A light tile gets a dark letter.
+        let light = application_icon([255, 255, 255]);
+        assert!(light.rgba.chunks_exact(4).any(|pixel| pixel == [23, 24, 28, 255]));
+    }
 
-        let dark = application_icon([15, 23, 42]);
-        assert!(dark.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] < 30 && px[1] < 40 && px[2] < 60));
-        assert!(dark.rgba.chunks_exact(4).any(|px| px[3] > 240 && px[0] > 240 && px[1] > 240 && px[2] > 240));
+    /// `scripts/pack_icon.py` turns these into the files in `assets`.
+    #[test]
+    #[ignore = "writes the icon as pictures"]
+    fn write_icon() {
+        let folder = std::path::PathBuf::from(std::env::var_os("ICON_OUT").unwrap());
+        for size in [16, 20, 24, 32, 40, 48, 64, 128, 256, 1024] {
+            let icon = app_icon(size);
+            let picture = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone()).unwrap();
+            picture.save(folder.join(format!("{size}.png"))).unwrap();
+        }
     }
 }

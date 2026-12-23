@@ -484,9 +484,9 @@ impl App {
 /// The pictures for the Discord application, named the way the card asks for them.
 fn save_art(folder: &std::path::Path) -> Result<(), String> {
     let mut all: Vec<_> = ART.iter().enumerate().map(|(i, name)| (*name, mascot::portrait(i, 16))).collect();
-    let icon = art::window_icon();
+    let icon = art::app_icon(1024);
     let logo = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba.clone()).ok_or("no logo")?;
-    all.push((LOGO, image::imageops::resize(&logo, 1024, 1024, image::imageops::FilterType::CatmullRom)));
+    all.push((LOGO, logo));
     for (name, picture) in all {
         picture.save(folder.join(format!("{name}.png"))).map_err(|e| e.to_string())?;
     }

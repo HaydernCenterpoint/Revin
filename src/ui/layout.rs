@@ -8,6 +8,9 @@ pub struct Painter {
     pub(super) opacity: f32,
 }
 impl Painter {
+    pub fn pixels_per_point(&self) -> f32 {
+        self.ctx.pixels_per_point()
+    }
     pub fn extend(&self, shapes: impl IntoIterator<Item = Shape>) {
         for shape in shapes {
             self.add(shape);

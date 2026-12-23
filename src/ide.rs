@@ -24,8 +24,8 @@ use crate::ide_unix::Host as PlatformHost;
 
 const EXT_PACKAGE_JSON: &str = include_str!("../assets/rscode-devin-ai/package.json");
 const EXT_JS: &str = include_str!("../assets/rscode-devin-ai/extension.js");
-const DEVIN_WATERMARK_SVG: &str = include_str!("../assets/rscode-devin-ai/letterpress.svg");
-const OLD_WATERMARK: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"2 2 44 44\" width=\"44\" height=\"44\"><path fill=\"#000\" d=\"M18.585 20.129";
+const WATERMARK_SVG: &str = include_str!("../assets/rscode-devin-ai/letterpress.svg");
+const OLD_WATERMARK: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"2 2 44 44\" width=\"44\" height=\"44\"><path fill=\"#000\"";
 const RSCODE_WATERMARK_PREFIX: &[u8] =
     b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"172 172 680 680\"";
 const RSCODE_WATERMARK_MARKER: &[u8] = b"M442 172H582A120";
@@ -596,7 +596,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// Replaces RSCode's embedded empty-editor watermark SVG with the Revin mark inside Revin's
 /// managed RSCode binary (exact byte length, space-padded before closing svg tag, idempotent).
 pub fn patch_rscode_watermark_bytes(bytes: &mut [u8]) -> bool {
-    // A runtime patched by an earlier version carries the mark before it was turned.
+    // A runtime patched by an earlier version carries the mark of that time.
     let found = [
         (RSCODE_WATERMARK_PREFIX, RSCODE_WATERMARK_MARKER),
         (OLD_WATERMARK, OLD_WATERMARK),
@@ -614,7 +614,7 @@ pub fn patch_rscode_watermark_bytes(bytes: &mut [u8]) -> bool {
         return false;
     };
     let slot_len = close_rel + b"</svg>".len();
-    let clean = DEVIN_WATERMARK_SVG.trim();
+    let clean = WATERMARK_SVG.trim();
     let Some(base) = clean.strip_suffix("</svg>") else {
         return false;
     };
@@ -691,7 +691,7 @@ pub fn patch_managed_rscode_watermark(bin: &Path) {
         return;
     }
     patch_managed_product_json(bin);
-    let marker = bin.with_file_name(".revin-brand-v3");
+    let marker = bin.with_file_name(".revin-brand-v4");
     if marker.is_file() {
         return;
     }
@@ -2050,24 +2050,17 @@ mod tests {
         assert!(fake_bin.starts_with(b"HEADER"));
         assert!(fake_bin.ends_with(b"\nTRAILER"));
         let text = std::str::from_utf8(&fake_bin).unwrap();
-        assert!(text.contains("M18.585 20.129"));
+        assert!(text.contains(WATERMARK_SVG.trim().trim_end_matches("</svg>")));
         assert!(!text.contains("M442 172H582A120"));
         assert!(!patch_rscode_watermark_bytes(&mut fake_bin));
 
-        // The mark from earlier versions is turned too.
-        let turned = r#" transform="rotate(180 24 24)""#;
-        assert!(text_of(&fake_bin).contains(turned));
-        let mut old = text_of(&fake_bin).replacen(turned, "", 1).into_bytes();
-        let length = old.len();
-        old.splice(old.len() - 14..old.len() - 14, *b"                              ");
-        assert!(old.len() > length);
+        // The marks of earlier versions are replaced too.
+        let former = WATERMARK_SVG.trim().replace("-4 -4 72 72", "2 2 44 44");
+        let old = former.replace("</svg>", "   </svg>");
+        let mut old = format!("HEADER{old}TRAILER").into_bytes();
         assert!(patch_rscode_watermark_bytes(&mut old));
-        assert!(text_of(&old).contains(turned));
         assert!(!patch_rscode_watermark_bytes(&mut old));
-    }
-
-    fn text_of(bytes: &[u8]) -> String {
-        String::from_utf8(bytes.to_vec()).unwrap()
+        assert!(old.starts_with(b"HEADER<svg") && old.ends_with(b"</svg>TRAILER"));
     }
 
     #[test]
