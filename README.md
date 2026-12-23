@@ -19,7 +19,12 @@
 </div>
 
 <p align="center">
-  <img src="./assets/readme/home.webp" width="1000" alt="Revin's home screen in the Winter Night theme, with pixel otters walking on the prompt box">
+  <img src="./assets/readme/home.webp" width="1000" alt="Revin's home screen in the Winter Night theme, with a snowy village and pixel otters on the prompt box">
+</p>
+
+<p align="center">
+  <a href="https://github.com/HaydernCenterpoint/Revin/releases/latest/download/Revin-demo.mp4"><img src="./assets/readme/demo.webp" width="640" alt="Watch the demo video"></a><br>
+  <sub>Watch the demo (58 seconds)</sub>
 </p>
 
 > [!NOTE]
@@ -43,6 +48,18 @@ Long runs of tool calls fold into one line that you can open. Edits show their l
   <img src="./assets/readme/tools.webp" width="900" alt="A chat in which the agent has read, edited and tested code">
 </p>
 
+### Every subagent is an otter
+
+When the agent starts subagents, each one digs itself out of the ground, works, and goes back when it is done. Each also has its own line in the chat, so their answers do not mix.
+
+<p align="center">
+  <img src="./assets/readme/subagents.webp" width="760" alt="Four otters on the prompt box, one for the agent and one for each of its three subagents">
+</p>
+
+### Steer it while it works
+
+Turn on **Auto-steer** in the send menu, and your message reaches the agent in the middle of its task. Or let messages wait in the queue.
+
 ### Work side by side
 
 Drag a tab into the window to watch up to four sessions at once. Click one to type in it.
@@ -56,7 +73,7 @@ Drag a tab into the window to watch up to four sessions at once. Click one to ty
 One agent plans, several work in parallel in their own Git worktrees, and the first one reviews and tests the result. Your project changes only when you press **Apply**.
 
 <p align="center">
-  <img src="./assets/readme/swarm.webp" width="760" alt="A swarm with four of eight tasks done">
+  <img src="./assets/readme/swarm.webp" width="760" alt="A swarm at work: progress, times and the model of each task">
 </p>
 
 ### Edit without leaving
@@ -69,7 +86,7 @@ An editor, a terminal, search, Git changes and a browser open beside the chat.
 
 ### Make it yours
 
-19 themes, your own fonts, colors and wallpaper, and otters that work, sleep and throw snowballs on the prompt box.
+19 themes, your own fonts, colors and wallpaper, and otters with 38 games and hobbies. Click one to see a trick.
 
 <p align="center">
   <img src="./assets/readme/themes.webp" width="900" alt="Four themes: Desktop Light, Tokyo Night, Bloom and Snow Day">
@@ -79,6 +96,9 @@ An editor, a terminal, search, Git changes and a browser open beside the chat.
 
 | | |
 | --- | --- |
+| **Projects** | Start a session in any project with one click, or chat with no project at all. |
+| **Pictures and videos** | Open them next to the chat (in your system's viewer on Linux). |
+| **Use it from your phone** | Experimental. The Devin app on your phone can pass messages to Revin. See [below](#from-your-phone). |
 | **Duplicate a session** | Copy a conversation from an older message, even while the agent works. |
 | **Bots and automations** | Chat with your Devin bots and schedule recurring tasks. |
 | **Plugins and MCP** | Browse the marketplace, and add, sign in to or switch off MCP servers. |
@@ -159,7 +179,7 @@ projects and review requests in the conversation.
 
 ### With your own model
 
-Choose **Use your own model instead (aicore)** on the welcome screen.
+Choose **Use your own model** on the welcome screen.
 The built-in [aicore agent](./core/README.md) works without a Devin account.
 
 1. Open **Settings → Harness → aicore · your own model**. Select Anthropic
@@ -173,10 +193,21 @@ The built-in [aicore agent](./core/README.md) works without a Devin account.
 You can also load MCP servers from Claude Desktop or a JSON file containing
 an `mcpServers` object.
 
+### From your phone
+
+This is experimental. It uses Devin's [Local Hands](https://docs.devin.ai/work-with-devin/local-hands), so it needs a Devin account, and Revin has to stay open.
+
+1. In Revin, turn on **Settings → App Settings → Phone**.
+2. In the Devin app on your phone, start a Cloud session and write
+   `Connect to my computer and run revin-remote`.
+3. Ask for what you want, such as "start a session in my-app and fix the login".
+
+While it is connected, that Cloud session can run commands on your computer, with the permissions you choose there. Keep **Smart permissions** on.
+
 ### Continuing a task
 
 Open **Sessions** to resume a conversation. You can queue follow-ups while
-the agent works. A stop, error or disconnect pauses the queue for that tab.
+the agent works, or send them to it right away. A stop, error or disconnect pauses the queue for that tab.
 Choose **Send next** to resume it.
 
 <details>
