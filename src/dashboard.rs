@@ -2197,7 +2197,8 @@ impl App {
                     font.clone(),
                     theme::fg(),
                 );
-                centered_label(ui, pos2(left + 16., y), name, font, theme::fg2(), width - 116.);
+                model_picker::paint_brand(ui, pos2(left + 23., y), 14., name);
+                centered_label(ui, pos2(left + 37., y), name, font, theme::fg2(), width - 137.);
             }
         }
 
@@ -2269,7 +2270,8 @@ impl App {
                 return;
             }
             let wide = ui.available_width() >= 520.;
-            let line = |ui: &mut Ui, name: &str, cells: [String; 5], head: bool| {
+            // Only models have a logo, not the line above them or the sum.
+            let line = |ui: &mut Ui, name: &str, cells: [String; 5], head: bool, logo: bool| {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
                 let step = 76.;
                 let columns: &[usize] = if wide { &[0, 1, 2, 3, 4] } else { &[4] };
@@ -2286,7 +2288,12 @@ impl App {
                 }
                 let room = row.width() - columns.len() as f32 * step;
                 let ink = if head { theme::sub() } else { theme::fg() };
-                centered_label(ui, row.left_center(), name, FontId::proportional(13.), ink, room);
+                let mut at = row.left_center();
+                if logo {
+                    model_picker::paint_brand(ui, at + vec2(8., 0.), 16., name);
+                }
+                at.x += 25.;
+                centered_label(ui, at, name, FontId::proportional(13.), ink, room - 25.);
             };
             let cells = |count: &tokens::Count| {
                 [
@@ -2298,12 +2305,12 @@ impl App {
                 ]
             };
             let heads = ["Replies", "New input", "Output", "Cached", "Total"].map(str::to_owned);
-            line(ui, "Model", heads, true);
+            line(ui, "Model", heads, true, false);
             for (name, count) in &rows {
-                line(ui, name, cells(count), false);
+                line(ui, name, cells(count), false, true);
             }
             ui.separator();
-            line(ui, "All models", cells(&tokens::sum(&models)), false);
+            line(ui, "All models", cells(&tokens::sum(&models)), false, false);
         });
         ui.add_space(16.);
     }
