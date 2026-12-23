@@ -44,6 +44,11 @@ impl App {
         title: String,
     ) -> Result<(Chat, Transport), String> {
         let mut chat = Chat::new(backend, id, title);
+        if matches!(chat.backend, Backend::Local)
+            && let Some(import) = chat.id.as_deref().and_then(crate::import::recall)
+        {
+            chat.show_import(import, true);
+        }
         let ctx = self.ctx.clone();
         let transport = match &chat.backend {
             Backend::Local | Backend::Cloud => {
@@ -58,6 +63,7 @@ impl App {
                     }
                     Transport::connect_cloud(ctx, org_id)
                 } else {
+                    chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
                     let model = chat.id.is_none().then_some(chat.desired_model.as_str());
                     Transport::start(ctx, &self.folder, model)
                         .map_err(|e| format!("Could not start Devin: {e}"))?
@@ -70,6 +76,7 @@ impl App {
                 chat.desired_mode = config.mode.id().into();
                 chat.desired_model = config.model.clone();
                 chat.servers = self.prefs.desktop.mcp_servers();
+                chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
                 Transport::aicore(ctx, config)
             }
             Backend::Remote(remote) => {
@@ -82,6 +89,7 @@ impl App {
             }
             Backend::Acp { name, cmd, args, env } => {
                 chat.servers = self.prefs.desktop.computer_server().into_iter().collect();
+                chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
                 chat.desired_mode = self.prefs.mode.clone();
                 chat.desired_model = self.prefs.model.clone();
                 Transport::acp(ctx, &self.folder, cmd, args, env)
@@ -274,7 +282,9 @@ impl App {
             Backend::Remote(remote) => remote.display(),
             _ => self.chat.title.clone(),
         };
-        match self.prepare_session(self.chat.backend.clone(), self.chat.id.clone(), title) {
+        // Nothing was written into a new import, so its session was never saved.
+        let id = self.chat.id.clone().filter(|_| self.chat.import.is_none() || self.chat.import_given);
+        match self.prepare_session(self.chat.backend.clone(), id, title) {
             Ok((mut chat, transport)) => {
                 chat.restore_tab(&mut self.chat);
                 if matches!(chat.backend, Backend::Remote(_)) {
@@ -329,6 +339,9 @@ impl Chat {
             .take()
             .filter(|edit| edit.response_start.is_none());
         self.parent = old.parent;
+        if let Some(import) = old.import.take() {
+            self.show_import(import, old.import_given);
+        }
         self.queue = std::mem::take(&mut old.queue);
         self.queue_manager = old.queue_manager.take();
         if !old.pending.is_empty() || !old.pending_attachments.is_empty() {

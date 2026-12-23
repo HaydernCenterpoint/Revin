@@ -97,6 +97,7 @@ pub enum Icon {
     Zap,
     GitBranch,
     GitPr,
+    Languages,
     PanelLeft,
     Inbox,
     Gauge,
@@ -668,6 +669,20 @@ const GITPR: IconDef = IconDef {
     motion: Motion::Pulse,
 };
 
+const LANGUAGES: IconDef = IconDef {
+    paths: &[
+    StrokePath { pts: &[[5.00, 8.00], [11.00, 14.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[4.00, 14.00], [10.00, 8.00], [12.00, 5.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[2.00, 5.00], [14.00, 5.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[7.00, 2.00], [8.00, 2.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[22.00, 22.00], [17.00, 12.00], [12.00, 22.00]], closed: false, part: 0 },
+    StrokePath { pts: &[[14.00, 18.00], [20.00, 18.00]], closed: false, part: 0 },
+    ],
+    dots: &[
+    ],
+    motion: Motion::Pulse,
+};
+
 const PANELLEFT: IconDef = IconDef {
     paths: &[
     StrokePath { pts: &[[5.00, 3.00], [19.00, 3.00], [19.52, 3.07], [20.00, 3.27], [20.41, 3.59], [20.73, 4.00], [20.93, 4.48], [21.00, 5.00], [21.00, 19.00], [20.93, 19.52], [20.73, 20.00], [20.41, 20.41], [20.00, 20.73], [19.52, 20.93], [19.00, 21.00], [5.00, 21.00], [4.48, 20.93], [4.00, 20.73], [3.59, 20.41], [3.27, 20.00], [3.07, 19.52], [3.00, 19.00], [3.00, 5.00], [3.07, 4.48], [3.27, 4.00], [3.59, 3.59], [4.00, 3.27], [4.48, 3.07]], closed: true, part: 0 },
@@ -828,6 +843,7 @@ pub fn icon_def(icon: Icon) -> &'static IconDef {
         Icon::Zap => &ZAP,
         Icon::GitBranch => &GITBRANCH,
         Icon::GitPr => &GITPR,
+        Icon::Languages => &LANGUAGES,
         Icon::PanelLeft => &PANELLEFT,
         Icon::Inbox => &INBOX,
         Icon::Gauge => &GAUGE,

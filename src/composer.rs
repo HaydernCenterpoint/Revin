@@ -187,6 +187,7 @@ impl App {
                 "Describe a task. Devin works on it in the cloud."
             }
             (true, true) => "Describe a task for this computer.",
+            _ if !self.chat.waiting && self.chat.supports_shell => "Ask a question or give direction, or run a !command",
             _ if !self.chat.waiting => "Ask a question or give direction",
             _ if !steers && !self.chat.stopped => "Send to the queue",
             _ => "Guide Devin while it works",

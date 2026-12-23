@@ -2033,8 +2033,11 @@ pub fn show(
     ctx.data_mut(|d| d.insert_temp(key, Some(stage)));
     if !still {
         // Sleeping otters let the app rest too.
-        let wait = if sleepy { 0.6 } else { 1. / FPS };
+        // Behind another window, half as many steps are enough.
+        let behind = !ctx.input(|input| input.focused);
+        let wait = if sleepy { 0.6 } else if behind { 2. / FPS } else { 1. / FPS };
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        crate::horizon::carry(!sleepy);
     }
 }
 

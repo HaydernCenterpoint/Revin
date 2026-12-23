@@ -36,6 +36,7 @@ mod git;
 mod github;
 mod harness;
 mod horizon;
+mod import;
 mod ide;
 #[cfg(not(windows))]
 mod ide_unix;
@@ -43,6 +44,7 @@ mod ide_unix;
 mod ide_win;
 mod mascot;
 mod media;
+mod memory;
 mod model_picker;
 mod motion;
 mod native;
@@ -71,6 +73,7 @@ mod thinking;
 mod update;
 mod tokens;
 mod toolicon;
+mod translate;
 mod toolicon_data;
 mod toolrun;
 mod tray;
@@ -2108,6 +2111,7 @@ impl App {
         pictures::viewer(&ctx);
         self.undo_dialog(&ctx);
         self.plugin_dialog(&ctx);
+        self.import_dialog(&ctx);
         if let Some(path) = ctx.data_mut(|d| {
             std::mem::take(d.get_temp_mut_or_insert_with(Id::unique("local_link"), || None::<PathBuf>))
         }) {
@@ -2175,6 +2179,10 @@ fn main() {
     #[cfg(windows)]
     if computer::requested() {
         computer::run();
+        return;
+    }
+    if memory::requested() {
+        memory::run();
         return;
     }
     if sessions::remote::requested() {

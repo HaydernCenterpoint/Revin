@@ -267,6 +267,14 @@ pub struct Chat {
     pub title: String,
     pub web_url: String,
     pub reconnecting: Option<String>,
+    /// The conversation from another agent that this session goes on with.
+    pub import: Option<std::sync::Arc<crate::import::Import>>,
+    /// The agent has got it.
+    pub import_given: bool,
+    /// The session still needs the name of the conversation.
+    pub import_unnamed: bool,
+    /// Messages in the language of the user, by their place.
+    pub translations: HashMap<usize, crate::translate::Translation>,
     /// Its agent was stopped to save memory. It starts again when the session is opened.
     pub asleep: bool,
     pub items: Vec<ChatItem>,
@@ -297,6 +305,8 @@ pub struct Chat {
     pub supports_images: bool,
     /// Takes a message while it works, and acts on it at its next step.
     pub supports_steering: bool,
+    /// It runs a command of the user without asking a model.
+    pub supports_shell: bool,
     pub pending: String,
     pub pending_attachments: Vec<crate::attachments::Attachment>,
     pub desired_mode: String,
@@ -555,8 +565,9 @@ impl Chat {
     ) -> Value {
         let query = match self.backend {
             Backend::Analysis(profile) if self.items.is_empty() => profile.prompt(&prompt),
-            _ => prompt.clone(),
+            _ => self.with_import(prompt.clone()),
         };
+        let echo = query.clone();
         let blocks = {
             // Other computers cannot open files by their path here.
             let local = !matches!(self.backend, Backend::Cloud | Backend::Remote(_));
@@ -582,7 +593,7 @@ impl Chat {
         for block in &blocks {
             self.push_image(block, true);
         }
-        self.pending_user_echo = (!prompt.is_empty()).then_some(prompt);
+        self.pending_user_echo = (!echo.is_empty()).then_some(echo);
         self.waiting = true;
         self.stopped = false;
         let id = self.next_request();
@@ -595,6 +606,25 @@ impl Chat {
                 "prompt": blocks
             }
         })
+    }
+
+    /// What the user typed into this session. `!git status` runs the command itself, without a model.
+    /// Text from anywhere else must not come here, because the command is not asked about.
+    pub fn typed(&mut self, text: String, files: &[crate::attachments::Attachment]) -> Value {
+        let command = text.trim().strip_prefix('!').map(|command| command.trim().to_owned());
+        let Some(command) = command.filter(|command| self.supports_shell && files.is_empty() && !command.is_empty())
+        else {
+            return self.prompt(text, files);
+        };
+        self.dedupe_trailing_assistant();
+        self.items.push(ChatItem::User(format!("!{command}")));
+        self.pending_user_echo = Some(command.clone());
+        self.waiting = true;
+        self.stopped = false;
+        let id = self.next_request();
+        self.active_prompt_id = Some(id);
+        let block = json!({ "type": "text", "text": command, "_meta": { "cognition.ai/userShellCommand": true } });
+        json!({ "id": id, "method": "session/prompt", "params": { "sessionId": self.id, "prompt": [block] } })
     }
 
     pub fn set_config(&mut self, config_id: &str, value: &str) -> Option<Value> {
@@ -650,6 +680,9 @@ impl Chat {
             self.message = None;
             self.pending_user_echo = None;
             self.transcript_layout = Default::default();
+            if let Some(import) = self.import.clone() {
+                self.show_import(import, self.import_given);
+            }
         }
         let cwd_val = match &self.backend {
             Backend::Cloud => json!("/"),
@@ -675,6 +708,13 @@ impl Chat {
     fn session_ready(&mut self, res: &Value) -> io::Result<Vec<Value>> {
         // An old session replays the subagents it once had.
         self.stop_subagents();
+        for item in &mut self.items {
+            if let ChatItem::User(body) = item
+                && let Some(message) = crate::import::readable(body)
+            {
+                *body = message.to_owned();
+            }
+        }
         if self.id.is_none() {
             let sid = res["sessionId"]
                 .as_str()
@@ -920,6 +960,8 @@ impl Chat {
                     msg["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
                 self.supports_undo =
                     msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/revert"] == true;
+                self.supports_shell = matches!(self.backend, Backend::Local)
+                    && msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/userShellCommand"] == true;
                 self.supports_steering = self.is_cloud()
                     || msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/midTurnPrompts"] == true;
                 self.auth_methods = msg["result"]["authMethods"]
@@ -1040,7 +1082,10 @@ impl Chat {
             }
             "tool_call" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
-                let title = u["title"].as_str().unwrap_or("Running tool").to_string();
+                let title = u["title"].as_str().unwrap_or("Running tool");
+                // A command of the user has no better name than itself.
+                let own = u["rawInput"]["command"].as_str().filter(|_| title == "Execute");
+                let title = own.map_or(title.to_string(), |command| format!("Run {command}"));
                 let tkind = u["kind"]
                     .as_str()
                     .or_else(|| u["_meta"]["cognition.ai/inferenceToolName"].as_str())
@@ -1075,7 +1120,7 @@ impl Chat {
                         output: String::new(),
                         live: String::new(),
                         file: None,
-                        expanded: false,
+                        expanded: own.is_some(),
                     };
                     tool.update_output(u);
                     self.items.push(ChatItem::Tool(tool));

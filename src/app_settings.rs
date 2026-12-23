@@ -203,6 +203,18 @@ impl App {
             "Leave out the thought process of the agent",
             &mut p.hide_thoughts,
         );
+        let slot = desktop::settings_row(ui, "Translate messages to", "Used by the translate button beside a message", 150.);
+        let label = if p.translate_to.is_empty() { "Ask first" } else { p.translate_to.as_str() };
+        let button = ui.place(slot, Button::new(RichText::new(label).size(13.)));
+        Popup::menu(&button).show(|ui| {
+            for name in translate::LANGUAGES {
+                if ui.button(name).clicked() {
+                    p.translate_to = name.to_owned();
+                    changed = true;
+                    ui.close();
+                }
+            }
+        });
         if changed {
             chat_markdown::set_links_in_app(p.links_in_app);
             self.save_prefs();

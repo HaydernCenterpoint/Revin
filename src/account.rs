@@ -13,6 +13,7 @@ pub enum SettingsTab {
     Shortcuts,
     Analytics,
     Desktop,
+    Memory,
     Discord,
     Phone,
     Connections,
@@ -44,6 +45,7 @@ impl SettingsTab {
                     p.circle_filled(center + vec2(x, -0.5), 0.75, color);
                 }
             }
+            Self::Memory => art::icon_resp(ui, center, snapicon::Icon::History, 14., theme::fg2(), response),
             Self::Discord => art::icon_resp(ui, center, snapicon::Icon::MessageCircle, 14., theme::fg2(), response),
             Self::Phone => art::icon_resp(ui, center, snapicon::Icon::Phone, 13.5, theme::fg2(), response),
             Self::Connections => {
@@ -78,7 +80,7 @@ impl SettingsTab {
     }
 }
 
-fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 15] {
+fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static str); 16] {
     [
         (
             SettingsTab::Account,
@@ -121,6 +123,12 @@ fn settings_tabs(desktop: bool) -> [(SettingsTab, char, &'static str, &'static s
             '\u{e713}',
             if desktop { "App Settings" } else { "Desktop" },
             "Desktop, themes, background, interface scale, zoom, editor, wrapping, icon, extensions, agents, notifications, sound, enter key, queue, reasoning, links, pull requests, text size, permissions, allow, deny, subagents, computer use, gitignore and instructions",
+        ),
+        (
+            SettingsTab::Memory,
+            '\u{e81c}',
+            "Memory",
+            "Remember, recall, search sessions, decisions, all agents, Claude Code, Codex, Grok",
         ),
         (
             SettingsTab::Discord,
@@ -1085,6 +1093,7 @@ impl App {
                         self.settings_analytics(ui, !desktop || subtitle_width < 460.)
                     }
                     SettingsTab::Desktop => self.desktop_settings(ui),
+                    SettingsTab::Memory => self.memory_settings(ui),
                     SettingsTab::Discord => section(ui, "On your profile", |ui| self.presence_settings(ui)),
                     SettingsTab::Phone => section(ui, "Devin on your phone", |ui| self.remote_settings(ui)),
                     SettingsTab::Appearance => self.appearance_settings(ui),

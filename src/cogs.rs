@@ -209,7 +209,7 @@ pub fn paint(ui: &Ui, center: Pos2, size: f32, cog: usize, color: usize, mood: M
             look = (d.x / 70.).clamp(-1., 1.);
             look_y = (d.y / 70.).clamp(-1., 1.);
         }
-        let next = if wait <= 0. { 0.016 } else { wait };
+        let next = if wait <= 0. { 0.033 } else { wait };
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(next));
     }
     if mood == Mood::NeedsYou {

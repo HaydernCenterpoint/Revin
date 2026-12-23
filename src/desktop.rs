@@ -84,6 +84,8 @@ pub struct Preferences {
     pub celebration_effects: bool,
     pub wide_chat: bool,
     pub hide_thoughts: bool,
+    /// The language of translated messages. Empty until the user picks one.
+    pub translate_to: String,
     pub show_finished: bool,
     pub show_permissions: bool,
     pub show_errors: bool,
@@ -110,6 +112,8 @@ pub struct Preferences {
     pub queue: bool,
     /// Sessions that are done and not looked at give their memory back.
     pub sleep_sessions: bool,
+    /// Agents can look up earlier sessions and decisions of all agents.
+    pub memory: bool,
     pub tray_icon: bool,
     /// Closing the window leaves Revin running behind its tray icon.
     pub close_to_tray: bool,
@@ -140,6 +144,7 @@ impl Default for Preferences {
             celebration_effects: true,
             wide_chat: false,
             hide_thoughts: false,
+            translate_to: String::new(),
             show_finished: true,
             show_permissions: true,
             show_errors: true,
@@ -162,6 +167,7 @@ impl Default for Preferences {
             word_wrap: false,
             queue: true,
             sleep_sessions: true,
+            memory: false,
             tray_icon: true,
             close_to_tray: false,
             github_off: false,
@@ -180,6 +186,10 @@ impl Default for Preferences {
 impl Preferences {
     pub fn horizon(&self) -> Option<bool> {
         self.horizon.or(self.horizon_bg.then_some(true))
+    }
+
+    pub fn memory_server(&self, folder: &std::path::Path) -> Option<serde_json::Value> {
+        if self.memory { memory::server(folder) } else { None }
     }
 
     pub fn mcp_servers(&self) -> Vec<serde_json::Value> {
@@ -228,6 +238,8 @@ pub struct Desktop {
     pub(super) plugins: plugins::Plugins,
     pub(super) tokens: tokens::Tokens,
     pub(super) presence: presence::Presence,
+    pub(super) memory: memory::Page,
+    pub(super) importer: import::Importer,
     pub(super) tray: tray::Tray,
     pub(super) sleep: sessions::sleep::Sleep,
     pub(super) dictation: sessions::dictation::Dictation,
@@ -288,6 +300,7 @@ impl Category {
 #[derive(Clone, Copy)]
 enum Action {
     New,
+    Import,
     View(View),
     Settings(SettingsTab),
     Tools(ToolsTab),
@@ -315,7 +328,8 @@ impl Action {
             | Self::SessionLayout { .. }
             | Self::Tab(_)
             | Self::View(View::Board)
-            | Self::New => Category::Sessions,
+            | Self::New
+            | Self::Import => Category::Sessions,
             Self::CloudBot(_)
             | Self::LocalBot(_)
             | Self::View(View::Bots)
@@ -339,6 +353,7 @@ impl Action {
 fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>) {
     match action {
         Action::New => (snapicon::Icon::Plus, "", None),
+        Action::Import => (import::ICON, "Session", None),
         Action::CloudBot(_) | Action::LocalBot(_) => (snapicon::Icon::Bot, "", None),
         Action::View(View::Board) => (snapicon::Icon::Search, "", None),
         Action::SessionLayout { .. } => (snapicon::Icon::PanelLeft, "View", None),
@@ -1369,9 +1384,11 @@ impl App {
             ),
             ("Review pull requests", Action::View(View::Review)),
             ("Inbox", Action::Inbox),
+            ("Import a session from Claude Code, Codex or Grok", Action::Import),
             ("App Settings", Action::Settings(SettingsTab::Desktop)),
             ("Discord", Action::Settings(SettingsTab::Discord)),
             ("Phone", Action::Settings(SettingsTab::Phone)),
+            ("Memory", Action::Settings(SettingsTab::Memory)),
             (
                 "Notifications",
                 Action::Settings(SettingsTab::Notifications),
@@ -1753,6 +1770,7 @@ impl App {
             Some(Action::Sidebar) => self.toggle_sidebar(),
             Some(Action::Terminal) => self.toggle_terminal(),
             Some(Action::Inbox) => self.desktop.inbox = true,
+            Some(Action::Import) => self.open_importer(),
             Some(Action::Session(i)) => self.open_entry(entries[i].clone()),
             Some(Action::SessionLayout { list }) => self.open_session_layout(list),
             Some(Action::Tab(i)) => self.select_window_tab(i),
