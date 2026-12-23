@@ -197,7 +197,7 @@ impl App {
             ("Needs your answer", theme::amber())
         } else if !draft.is_empty() {
             (draft, theme::fg2())
-        } else if tab.transport.is_none() {
+        } else if tab.transport.is_none() && !tab.chat.asleep {
             ("Disconnected", theme::sub())
         } else {
             ("Click to reply", theme::sub())

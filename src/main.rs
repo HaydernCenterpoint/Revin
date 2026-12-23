@@ -48,6 +48,7 @@ mod motion;
 mod native;
 mod ui;
 mod pages;
+mod permission_card;
 mod pictures;
 mod plugins;
 mod presence;

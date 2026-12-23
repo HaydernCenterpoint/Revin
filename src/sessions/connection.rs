@@ -170,7 +170,7 @@ impl App {
             self.focus_prompt = true;
             return;
         }
-        let waiting = |tab: &super::Tab| tab.chatting && tab.folder == folder && tab.chat.untouched() && tab.transport.is_some();
+        let waiting = |tab: &super::Tab| tab.chatting && tab.folder == folder && tab.chat.untouched() && (tab.transport.is_some() || tab.chat.asleep);
         if let Some(index) = self.background.iter().position(waiting) {
             self.activate_tab(index);
             return;
@@ -322,7 +322,7 @@ impl App {
 }
 
 impl Chat {
-    fn restore_tab(&mut self, old: &mut Chat) {
+    pub(super) fn restore_tab(&mut self, old: &mut Chat) {
         self.tab_id = old.tab_id;
         self.inline_edit = old
             .inline_edit

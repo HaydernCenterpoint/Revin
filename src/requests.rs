@@ -501,7 +501,7 @@ impl Chat {
     }
 }
 
-const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+pub(super) const MOD: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 
 pub fn hint(keys: &str) -> String {
     format!("[{MOD}+{keys}]")

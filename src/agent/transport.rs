@@ -40,6 +40,11 @@ impl Transport {
         )
     }
 
+    /// The process of the agent, if it has its own.
+    pub fn process(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     pub fn start(ctx: Context, folder: &Path, model: Option<&str>) -> io::Result<Self> {
         let mut cmd = devin_cmd();
         cmd.arg("acp").current_dir(folder);

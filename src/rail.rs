@@ -254,7 +254,7 @@ impl App {
     }
 }
 
-fn popup_row(ui: &mut Ui, icon: Icon, label: &str, hint: &str) -> bool {
+pub(super) fn popup_row(ui: &mut Ui, icon: Icon, label: &str, hint: &str) -> bool {
     let (r, resp) = hover_row(ui, 30.);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     art::icon_resp(ui, pos2(r.left() + 15., r.center().y), icon, 13.5, theme::fg2(), &resp);

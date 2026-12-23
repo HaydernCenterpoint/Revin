@@ -512,6 +512,17 @@ impl App {
                     let id = Some(name.to_owned());
                     return Ok(Reply::After(self.remote_open(backend, id, entry.cwd, entry.title, message.to_owned())?));
                 };
+                if let Some(at) = self.background.iter().position(|other| other.chat.tab_id == tab && other.chat.asleep) {
+                    let mut sleeper = self.background.remove(at);
+                    sleeper.transport = self.wake(&mut sleeper.chat, &sleeper.folder);
+                    let awake = sleeper.transport.is_some();
+                    if awake {
+                        sleeper.chat.pending = message.to_owned();
+                        sleeper.chat.waiting = true;
+                    }
+                    self.background.insert(at, sleeper);
+                    return if awake { Ok(Reply::After(tab)) } else { Err(std::mem::take(&mut self.notice)) };
+                }
                 let (chat, transport) = self.remote_parts(tab).ok_or("The session was closed.")?;
                 let transport = transport.as_ref().ok_or("This session lost its connection. Reconnect it in Revin.")?;
                 if !chat.permissions.is_empty() {

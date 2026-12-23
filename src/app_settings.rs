@@ -189,6 +189,14 @@ impl App {
                 &mut p.links_in_app,
             );
         }
+        if cfg!(windows) {
+            changed |= switch(
+                ui,
+                "Let idle sessions sleep",
+                "A session that is done gives its memory back after 10 minutes in the background. Opening it takes a few seconds",
+                &mut p.sleep_sessions,
+            );
+        }
         changed |= switch(
             ui,
             "Hide reasoning in chat",

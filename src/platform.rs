@@ -105,6 +105,63 @@ pub fn app_dir() -> PathBuf {
     if old.is_dir() && !new.is_dir() { old } else { new }
 }
 
+/// Whether an agent runs more than its MCP servers, such as a build or a web server that it started.
+/// The servers start with the agent, and what it runs for the user comes later or is a shell.
+#[cfg(windows)]
+pub fn runs_work(agent: u32) -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+            },
+            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+    const STARTUP: u64 = 90 * 10_000_000;
+    let started = |id: u32| unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if process.is_null() {
+            return None;
+        }
+        let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        let [created, exited, kernel, user] = &mut times;
+        let known = GetProcessTimes(process, created, exited, kernel, user) != 0;
+        CloseHandle(process);
+        known.then(|| u64::from(times[0].dwHighDateTime) << 32 | u64::from(times[0].dwLowDateTime))
+    };
+    let Some(agent_started) = started(agent) else { return true };
+    unsafe {
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if list == INVALID_HANDLE_VALUE {
+            return true;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(list, &mut entry) != 0;
+        let mut works = false;
+        while more && !works {
+            if entry.th32ParentProcessID == agent {
+                let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+                let name = String::from_utf16_lossy(&entry.szExeFile[..length]).to_lowercase();
+                // A number can belong to a process that was there before the agent.
+                works = started(entry.th32ProcessID).is_some_and(|at| {
+                    let shell = ["bash.exe", "sh.exe", "zsh.exe", "pwsh.exe", "powershell.exe"].contains(&name.as_str());
+                    at >= agent_started && (shell || at - agent_started > STARTUP)
+                });
+            }
+            more = Process32NextW(list, &mut entry) != 0;
+        }
+        CloseHandle(list);
+        works
+    }
+}
+
+#[cfg(not(windows))]
+pub fn runs_work(_agent: u32) -> bool {
+    true
+}
+
 /// Where sessions run that belong to no project. Agents need some folder, and this one is empty.
 pub fn no_project() -> PathBuf {
     app_dir().join("no-project")
@@ -438,4 +495,21 @@ fn system_and_own_folders_are_no_projects() {
     if cfg!(windows) {
         assert!(!is_project("C:/WINDOWS/system32".as_ref()) && !is_project(r"c:\windows".as_ref()));
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_shell_of_the_agent_counts_as_work() {
+    let run = |program: &str, args: &[&str]| background(Command::new(program).args(args)).spawn().unwrap();
+    let mut quiet = run("ping", &["-n", "20", "127.0.0.1"]);
+    assert!(!runs_work(quiet.id()));
+    let mut busy = run("cmd", &["/c", "powershell -NoProfile -Command Start-Sleep 20"]);
+    let found = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        runs_work(busy.id())
+    });
+    for child in [&mut quiet, &mut busy] {
+        let _ = child.kill();
+    }
+    assert!(found && runs_work(0));
 }

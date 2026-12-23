@@ -4,6 +4,7 @@ pub(super) mod dictation;
 pub(super) mod panes;
 pub(crate) mod swarm;
 mod queue;
+pub(super) mod sleep;
 pub(crate) mod remote;
 pub use queue::QueueManager;
 
@@ -716,6 +717,12 @@ impl App {
         self.attachments = tab.attachments;
         self.chatting = tab.chatting;
         self.focus_prompt = true;
+        if self.chat.asleep {
+            let mut chat = std::mem::take(&mut self.chat);
+            let folder = self.folder.clone();
+            self.transport = self.wake(&mut chat, &folder);
+            self.chat = chat;
+        }
         self.mark_read();
     }
 
@@ -911,6 +918,8 @@ impl App {
                 "Needs permission"
             } else if chat.waiting {
                 "Working"
+            } else if chat.asleep {
+                "Asleep"
             } else if tab.transport.is_none() {
                 "Disconnected"
             } else if chat.parent.is_some() {

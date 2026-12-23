@@ -108,6 +108,8 @@ pub struct Preferences {
     pub editor_size: f32,
     pub word_wrap: bool,
     pub queue: bool,
+    /// Sessions that are done and not looked at give their memory back.
+    pub sleep_sessions: bool,
     pub animated_bg: bool,
     #[serde(default)]
     /// Older setting that could only turn the horizon on. `horizon` replaces it.
@@ -154,6 +156,7 @@ impl Default for Preferences {
             editor_size: 13.,
             word_wrap: false,
             queue: true,
+            sleep_sessions: true,
             animated_bg: true,
             horizon_bg: false,
             horizon: None,
@@ -217,6 +220,7 @@ pub struct Desktop {
     pub(super) plugins: plugins::Plugins,
     pub(super) tokens: tokens::Tokens,
     pub(super) presence: presence::Presence,
+    pub(super) sleep: sessions::sleep::Sleep,
     pub(super) dictation: sessions::dictation::Dictation,
     pub(super) remote: sessions::remote::Remote,
     pub(crate) swarm: Option<sessions::swarm::Swarm>,

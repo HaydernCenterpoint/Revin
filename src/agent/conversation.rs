@@ -267,6 +267,8 @@ pub struct Chat {
     pub title: String,
     pub web_url: String,
     pub reconnecting: Option<String>,
+    /// Its agent was stopped to save memory. It starts again when the session is opened.
+    pub asleep: bool,
     pub items: Vec<ChatItem>,
     /// When a message came, in milliseconds, by its place in `items`.
     pub times: HashMap<usize, i64>,
