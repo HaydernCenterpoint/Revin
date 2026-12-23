@@ -1476,7 +1476,6 @@ impl App {
 
     fn queue_space(&self) -> f32 {
         if self.chat.waiting
-            && self.prefs.desktop.queue
             && !self.chat.stopped
             && (!self.draft.is_empty() || !self.attachments.is_empty())
         {
@@ -1631,7 +1630,8 @@ impl App {
                 self.chat.waiting,
                 self.chat.stopped,
                 has_draft,
-                self.prefs.desktop.queue,
+                self.chat.supports_steering.then_some(!self.prefs.desktop.queue),
+                self.prefs.desktop.enter_sends,
                 self.chat.id.is_some(),
             );
             (main, action)
@@ -1639,12 +1639,18 @@ impl App {
         let send_clicked = send_resp.clicked();
         let mut do_send = false;
         let mut do_queue = false;
+        let mut do_steer = false;
         let mut do_side_chat = false;
         let mut do_stop = false;
         match menu_action {
             Some(model_picker::ChatSendAction::SendNow) => do_send = true,
             Some(model_picker::ChatSendAction::Queue) => do_queue = true,
             Some(model_picker::ChatSendAction::SideChat) => do_side_chat = true,
+            Some(model_picker::ChatSendAction::Steer) => do_steer = true,
+            Some(model_picker::ChatSendAction::AutoSteer) => {
+                self.prefs.desktop.queue ^= true;
+                self.save_prefs();
+            }
             Some(model_picker::ChatSendAction::Stop) => do_stop = true,
             Some(model_picker::ChatSendAction::NewSession) => {
                 self.open_new();
@@ -1682,15 +1688,29 @@ impl App {
                 self.draft.clear();
                 let atts = std::mem::take(&mut self.attachments);
                 self.start_child_with(rest, atts);
-            } else if self.prefs.desktop.queue && has_draft && !self.chat.stopped {
-                let queue = rect(pos2(c.right() - 88., c.top() + 5.), 72., 23.);
-                if ui.place(queue, Button::new("Queue")).clicked() || shortcut || do_queue {
+            } else if has_draft && !self.chat.stopped {
+                let steerable = self.chat.supports_steering;
+                let auto = steerable && !self.prefs.desktop.queue;
+                let slot = rect(pos2(c.right() - 88., c.top() + 5.), 72., 23.);
+                let button = ui.place(slot, Button::new(if auto { "Send now" } else { "Queue" })).clicked();
+                // The other choice is on Ctrl+Enter, unless that is the only way to send.
+                let other = shortcut && self.prefs.desktop.enter_sends && steerable;
+                let main = button || enter_send || shortcut && !other;
+                do_steer |= if auto { main } else { other };
+                do_queue |= if auto { other } else { main };
+                if do_steer || do_queue {
                     let raw = std::mem::take(&mut self.draft);
                     let text = match slash_menu::parse_client_slash(&raw) {
-                        Some(slash_menu::ClientSlash::Queue(rest)) => rest.to_owned(),
+                        Some(slash_menu::ClientSlash::Queue(rest)) => {
+                            do_steer = false;
+                            rest.to_owned()
+                        }
                         _ => raw,
                     };
-                    if !text.trim().is_empty() || !self.attachments.is_empty() {
+                    if do_steer {
+                        let files = std::mem::take(&mut self.attachments);
+                        self.steer(text, files);
+                    } else if !text.trim().is_empty() || !self.attachments.is_empty() {
                         self.chat.queue.push_back(sessions::FollowUp {
                             text,
                             files: std::mem::take(&mut self.attachments),

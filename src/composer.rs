@@ -169,7 +169,7 @@ impl App {
         };
         // Plain Enter sends on Home and in idle chat; Shift+Enter inserts a newline.
         let plain_enter_sends = self.prefs.desktop.enter_sends
-            && (home || (!self.chat.waiting && !self.chat.stopped));
+            && (home || !self.chat.stopped);
         let focused = self.native.focused(self.chat.tab_id);
         let allow_send = focused
             && !self.editor.picker_open()
@@ -178,7 +178,8 @@ impl App {
             && !self.desktop.workspaces.open
             && !Popup::is_any_open(ui.ctx());
         let (enter_send, _) = prompt_return_and_send(ui, plain_enter_sends, allow_send);
-        let queue_hint = running_cloud && self.prefs.desktop.queue && !self.chat.stopped;
+        let steers = self.chat.supports_steering && !self.prefs.desktop.queue;
+        let queue_hint = running_cloud && !steers && !self.chat.stopped;
         let hint = match (desktop, home) {
             (false, true) => "What should Devin work on?",
             (false, false) => "Ask Devin a follow-up",
@@ -187,7 +188,7 @@ impl App {
             }
             (true, true) => "Describe a task for this computer.",
             _ if !self.chat.waiting => "Ask a question or give direction",
-            _ if self.prefs.desktop.queue && !self.chat.stopped => "Send to the queue",
+            _ if !steers && !self.chat.stopped => "Send to the queue",
             _ => "Guide Devin while it works",
         };
         let enter_send = {

@@ -128,6 +128,11 @@ impl Chat {
                     .is_none_or(|item| !crate::attachments::has_image(&item.files)))
     }
 
+    /// Whether a message can reach the agent in the middle of its work.
+    pub(super) fn can_steer(&self) -> bool {
+        self.supports_steering && self.connected && self.waiting && !self.stopped && self.permissions.is_empty()
+    }
+
     fn send_next(&mut self, transport: &Transport) -> bool {
         if !self.can_send_next() {
             return false;

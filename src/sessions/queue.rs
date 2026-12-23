@@ -134,6 +134,21 @@ impl Chat {
 }
 
 impl App {
+    /// Gives a message to the agent while it works. What cannot be given now waits in the queue.
+    pub fn steer(&mut self, text: String, mut files: Vec<crate::attachments::Attachment>) {
+        if text.trim().is_empty() && files.is_empty() {
+            return;
+        }
+        let ready = crate::attachments::settle(&mut files)
+            && (self.chat.supports_images || !crate::attachments::has_image(&files));
+        match &self.transport {
+            Some(transport) if ready && self.chat.can_steer() => {
+                transport.send(self.chat.prompt(text, &files));
+            }
+            _ => self.chat.queue.push_front(FollowUp { text, files }),
+        }
+    }
+
     pub fn queue_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let Some(front) = self.chat.queue.front() else {
@@ -151,6 +166,8 @@ impl App {
                 self.chat.queue_manager = Some(QueueManager::default());
             }
             let send = self.chat.can_send_next() && ui.small_button("Send next").clicked();
+            let steer = self.chat.can_steer()
+                && ui.small_button("Send now").on_hover_text("The agent gets it while it works").clicked();
             let preview = if front.text.trim().is_empty() {
                 front.files.first().map_or("", |(name, _)| name.as_str())
             } else {
@@ -161,6 +178,9 @@ impl App {
             if send && let Some(t) = &self.transport {
                 self.chat.send_next(t);
             }
+            if steer && let Some(next) = self.chat.queue.pop_front() {
+                self.steer(next.text, next.files);
+            }
         });
         self.chat.manage_queue(ui.ctx());
     }
@@ -170,6 +190,25 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_message_in_the_middle_does_not_end_the_turn() {
+        let (transport, incoming, outgoing) = Transport::simulated();
+        let mut transport = Some(transport);
+        let mut chat = Chat::draft("Test".into());
+        (chat.connected, chat.supports_steering) = (true, true);
+        assert!(!chat.can_steer());
+        let first = chat.prompt("first".into(), &[]);
+        assert!(chat.can_steer());
+        let second = chat.prompt("second".into(), &[]);
+        let end = |id: &serde_json::Value| Ok(json!({"id":id,"result":{"stopReason":"end_turn"}}));
+        incoming.send(end(&first["id"])).unwrap();
+        chat.receive(&mut transport, Path::new("."));
+        assert!(chat.waiting, "the second message is still being worked on");
+        incoming.send(end(&second["id"])).unwrap();
+        chat.receive(&mut transport, Path::new("."));
+        assert!(!chat.waiting && outgoing.try_recv().is_err());
+    }
 
     #[test]
     fn finishing_while_editing_cannot_send_or_shift_the_queued_message() {

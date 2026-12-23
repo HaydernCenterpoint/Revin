@@ -830,6 +830,9 @@ pub fn short_path(path: &std::path::Path) -> String {
 }
 
 pub fn folder_name(path: &std::path::Path) -> String {
+    if path == crate::platform::no_project() {
+        return "No project".into();
+    }
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
@@ -915,13 +918,14 @@ fn folder_menu_row(
     snapicon::paint_resp(
         ui,
         pos2(r.left() + 17., r.center().y),
-        snapicon::Icon::Folder,
+        if path == crate::platform::no_project() { snapicon::Icon::MessageCircle } else { snapicon::Icon::Folder },
         13.5,
         icon_col,
         &resp,
     );
     let name = folder_name(path);
-    let short = short_path(path);
+    let no_project = path == crate::platform::no_project();
+    let short = if no_project { "Chat without a folder".to_owned() } else { short_path(path) };
     let right_pad = if active { 30. } else { 10. };
     let name_left = r.left() + 34.;
     let max_name = ((r.width() - right_pad - 34.) * 0.55).max(80.);
@@ -991,6 +995,11 @@ pub fn show_folder_menu(
     motion::menu(anchor, 360., |ui| {
         section_header(ui, "Working directory");
         let _ = folder_menu_row(ui, current, true);
+        let no_project = crate::platform::no_project();
+        if current != no_project && folder_menu_row(ui, &no_project, false).clicked() {
+            action = Some(FolderAction::Select(no_project));
+            ui.close();
+        }
 
         let others: Vec<&PathBuf> = recent.iter().filter(|f| f.as_path() != current).collect();
         if !others.is_empty() {
@@ -1045,6 +1054,9 @@ pub enum HomeSendAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatSendAction {
     SendNow,
+    /// Reach the agent while it works.
+    Steer,
+    AutoSteer,
     Queue,
     SideChat,
     Stop,
@@ -1292,19 +1304,40 @@ pub fn show_chat_send_menu(
     waiting: bool,
     stopped: bool,
     has_draft: bool,
-    can_queue: bool,
+    // `None` when the agent takes no messages while it works, else whether they go there by default.
+    auto_steer: Option<bool>,
+    enter_sends: bool,
     can_side_chat: bool,
 ) -> Option<ChatSendAction> {
     let mut action = None;
+    let first: &[&str] = if enter_sends { &["Enter"] } else { send_keys(SendShortcutKind::Send) };
+    let second: &[&str] = if enter_sends { send_keys(SendShortcutKind::Send) } else { &[] };
+    let steers = auto_steer == Some(true);
     let empty_tip = (!has_draft).then_some("Type a message first");
     motion::menu_end(anchor, 294., |ui| {
         if waiting {
-            if can_queue && !stopped
+            if auto_steer.is_some()
+                && !stopped
+                && send_menu_row(
+                    ui,
+                    snapicon::Icon::Zap,
+                    "Send now",
+                    if steers { first } else { second },
+                    false,
+                    has_draft,
+                    false,
+                    Some(empty_tip.unwrap_or("The agent reads it at its next step and goes on")),
+                )
+            {
+                action = Some(ChatSendAction::Steer);
+                ui.close();
+            }
+            if !stopped
                 && send_menu_row(
                     ui,
                     snapicon::Icon::Plus,
                     "Add to queue",
-                    send_keys(SendShortcutKind::Send),
+                    if steers { second } else { first },
                     false,
                     has_draft,
                     false,
@@ -1328,6 +1361,20 @@ pub fn show_chat_send_menu(
             {
                 action = Some(ChatSendAction::SideChat);
                 ui.close();
+            }
+            if let Some(on) = auto_steer
+                && send_menu_row(
+                    ui,
+                    snapicon::Icon::Signpost,
+                    "Auto-steer",
+                    &[],
+                    on,
+                    true,
+                    false,
+                    Some("Messages reach the agent while it works, instead of waiting in the queue"),
+                )
+            {
+                action = Some(ChatSendAction::AutoSteer);
             }
             ui.add_space(3.);
             ui.separator();

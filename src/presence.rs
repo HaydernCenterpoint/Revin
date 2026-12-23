@@ -377,7 +377,7 @@ impl App {
             tokens: number(&tokens.models(None)),
             month: number(&tokens.models(Some(self.this_month()))),
             sessions: working.to_string(),
-            project: model_picker::folder_name(&self.folder),
+            project: if self.folder == platform::no_project() { String::new() } else { model_picker::folder_name(&self.folder) },
         }
     }
 

@@ -293,6 +293,8 @@ pub struct Chat {
     pub waiting: bool,
     pub connected: bool,
     pub supports_images: bool,
+    /// Takes a message while it works, and acts on it at its next step.
+    pub supports_steering: bool,
     pub pending: String,
     pub pending_attachments: Vec<crate::attachments::Attachment>,
     pub desired_mode: String,
@@ -916,6 +918,8 @@ impl Chat {
                     msg["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
                 self.supports_undo =
                     msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/revert"] == true;
+                self.supports_steering = self.is_cloud()
+                    || msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/midTurnPrompts"] == true;
                 self.auth_methods = msg["result"]["authMethods"]
                     .as_array()
                     .into_iter()

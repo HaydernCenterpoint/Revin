@@ -414,7 +414,7 @@ impl App {
         for (name, path) in projects.iter().take(25) {
             text.push_str(&format!("  {name}  ({})\n", path.display()));
         }
-        text.push_str("\nSESSIONS, newest first\n");
+        text.push_str("  No project  (for questions that need no folder)\n\nSESSIONS, newest first\n");
         for entry in entries.iter().take(20) {
             let (Selection::Remote(id) | Selection::Aicore(id)) = &entry.sel else { continue };
             let open = self.open_chats().find(|(chat, _)| chat.selection().as_ref() == Some(&entry.sel));
@@ -430,6 +430,10 @@ impl App {
     }
 
     fn remote_folder(&self, name: &str) -> Result<PathBuf, String> {
+        if name.trim().eq_ignore_ascii_case("no project") {
+            let folder = platform::no_project();
+            return fs::create_dir_all(&folder).map(|()| folder).map_err(|error| error.to_string());
+        }
         let path = PathBuf::from(name);
         if path.is_absolute() && path.is_dir() {
             return Ok(path);

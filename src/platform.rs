@@ -105,6 +105,23 @@ pub fn app_dir() -> PathBuf {
     if old.is_dir() && !new.is_dir() { old } else { new }
 }
 
+/// Where sessions run that belong to no project. Agents need some folder, and this one is empty.
+pub fn no_project() -> PathBuf {
+    app_dir().join("no-project")
+}
+
+/// Whether a folder is something to work on, and not where the system or Revin keeps its files.
+pub fn is_project(path: &std::path::Path) -> bool {
+    let system = env_dir("SystemRoot").is_some_and(|root| {
+        let lower = |path: &std::path::Path| path.to_string_lossy().replace('/', "\\").to_lowercase();
+        std::path::Path::new(&lower(path)).starts_with(lower(&root))
+    });
+    let program = env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir == path));
+    let swarm = path.components().any(|part| part.as_os_str().to_string_lossy().starts_with("swarm-"));
+    let own = path == no_project() || path == home() || path.parent().is_none();
+    !system && !swarm && !own && program != Some(true)
+}
+
 /// Folder of the Devin desktop app install, whose resources include the `devin` agent.
 fn devin_app_resources() -> Vec<PathBuf> {
     if cfg!(windows) {
@@ -409,4 +426,16 @@ fn a_link_reaches_the_browser_whole() {
     let _ = page.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 38\r\nConnection: close\r\n\r\nRevin link test. You can close this tab");
     let asked = String::from_utf8_lossy(&asked[..size]).into_owned();
     assert!(asked.starts_with("GET /page?a=1&ver&b=%26c HTTP"), "{asked}");
+}
+
+#[test]
+fn system_and_own_folders_are_no_projects() {
+    let folder = tempfile::tempdir().unwrap();
+    assert!(is_project(folder.path()));
+    assert!(!is_project(&no_project()));
+    assert!(!is_project(&home()));
+    assert!(!is_project(&folder.path().join("swarm-6942/task-1")));
+    if cfg!(windows) {
+        assert!(!is_project("C:/WINDOWS/system32".as_ref()) && !is_project(r"c:\windows".as_ref()));
+    }
 }

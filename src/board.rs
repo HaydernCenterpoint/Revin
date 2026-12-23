@@ -46,6 +46,9 @@ impl Entry {
         if !self.space.is_empty() {
             return &self.space;
         }
+        if self.cwd == platform::no_project() {
+            return "";
+        }
         // The lead and workers of a swarm each have a folder. They belong together.
         let swarm = self.cwd.parent().and_then(|dir| dir.file_name());
         if swarm.is_some_and(|name| name.to_string_lossy().starts_with("swarm-")) {

@@ -297,7 +297,7 @@ impl App {
                         action: SlashAction::Insert,
                     });
                 }
-                if self.chat.waiting && self.prefs.desktop.queue && !self.chat.stopped {
+                if self.chat.waiting && !self.chat.stopped {
                     commands.push(SlashEntry {
                         name: "queue".into(),
                         title: "queue".into(),

@@ -44,6 +44,9 @@ pub struct Prefs {
     pub recent_models: Vec<String>,
     #[serde(default)]
     pub recent_folders: Vec<PathBuf>,
+    /// The last choice was to work without a project.
+    #[serde(default)]
+    pub no_project: bool,
     /// Devin organization picked in Settings; empty means the primary one.
     #[serde(default)]
     pub org_id: String,

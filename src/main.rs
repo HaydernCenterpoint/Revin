@@ -918,6 +918,10 @@ impl App {
     }
 
     pub fn set_folder(&mut self, dir: PathBuf) {
+        let no_project = dir == platform::no_project();
+        if no_project {
+            let _ = fs::create_dir_all(&dir);
+        }
         if self.folder != dir {
             if self.terminal.active() || !self.terminal.input.is_empty() {
                 self.park_chat();
@@ -926,9 +930,12 @@ impl App {
         }
         self.folder = dir.clone();
         self.ide.open_folder(&dir);
-        self.prefs.recent_folders.retain(|f| f != &dir);
-        self.prefs.recent_folders.insert(0, dir.clone());
-        self.prefs.recent_folders.truncate(8);
+        self.prefs.no_project = no_project;
+        if platform::is_project(&dir) {
+            self.prefs.recent_folders.retain(|f| f != &dir);
+            self.prefs.recent_folders.insert(0, dir.clone());
+            self.prefs.recent_folders.truncate(8);
+        }
         self.save_prefs();
         self.editor.refresh();
         self.git.refresh(self.ctx.clone(), &self.folder);
@@ -2255,7 +2262,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     let prefs_path = dir.join("prefs.json");
     let history = store::load_for_startup(&path);
     let store::StartupPrefs {
-        prefs,
+        mut prefs,
         read_only: prefs_read_only,
         notice: prefs_notice,
     } = store::load_prefs(&prefs_path);
@@ -2282,7 +2289,14 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     }
     ctx.set_zoom_factor(prefs.desktop.zoom);
     let prefs_writer = store::PrefsWriter::new(prefs_path.clone());
-    let folder = env::current_dir().unwrap_or_else(|_| dir.clone());
+    // Opened from the Start menu there is no folder to work in, so the last choice counts.
+    prefs.recent_folders.retain(|folder| platform::is_project(folder) && folder.is_dir());
+    let started_in = env::current_dir().ok().filter(|folder| platform::is_project(folder));
+    let last = prefs.recent_folders.first().filter(|_| !prefs.no_project).cloned();
+    let folder = started_in.or(last).unwrap_or_else(platform::no_project);
+    if folder == platform::no_project() {
+        let _ = fs::create_dir_all(&folder);
+    }
 
     let mut cloud = cloud::CloudState::default();
     cloud.org_pref = prefs.org_id.clone();
