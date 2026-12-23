@@ -11,6 +11,14 @@ pub struct Browser {
 }
 
 impl App {
+    /// There is no embedded browser here, so the system's own viewer shows the file.
+    pub fn show_media(&mut self, path: &std::path::Path) {
+        let mut cmd = std::process::Command::new("xdg-open");
+        if let Err(error) = cmd.arg(path).spawn() {
+            self.notice = format!("Could not show the file: {error}");
+        }
+    }
+
     pub fn browse(&mut self, url: &str) {
         if url.is_empty() {
             self.desktop.browser.split = self.chatting;

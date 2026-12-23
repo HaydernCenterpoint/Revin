@@ -122,16 +122,6 @@ fn remove_command() {
     let _ = fs::remove_file(address_file());
 }
 
-fn secret() -> String {
-    use std::hash::{BuildHasher, Hasher, RandomState};
-    // Every `RandomState` is keyed by the system's random numbers.
-    (0..4).map(|i| {
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_u32(i);
-        format!("{:016x}", hasher.finish())
-    }).collect()
-}
-
 /// Takes requests from `revin-remote`. Only programs of this user can read the secret.
 struct Door {
     requests: Receiver<Request>,
@@ -142,7 +132,7 @@ impl Door {
     fn open(ctx: Context) -> io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
-        let secret = secret();
+        let secret = crate::media::secret();
         let body = json!({ "port": listener.local_addr()?.port(), "secret": secret }).to_string();
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);

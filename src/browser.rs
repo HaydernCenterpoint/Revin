@@ -3,7 +3,7 @@ use super::*;
 #[path = "browser_start.rs"]
 mod start;
 use snapicon::Icon;
-use std::sync::mpsc;
+use std::{path::Path, sync::mpsc};
 use wry::{
     WebView, WebViewBuilder,
     dpi::{PhysicalPosition, PhysicalSize},
@@ -22,6 +22,7 @@ pub struct Browser {
     location: Option<mpsc::Receiver<String>>,
     selection: Option<mpsc::Receiver<String>>,
     pub split: bool,
+    player: Option<media::Player>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -102,6 +103,28 @@ const PICK: &str = r#"
 "#;
 
 impl App {
+    /// Shows a picture, video or sound next to what is open now.
+    pub fn show_media(&mut self, path: &Path) {
+        let browser = &mut self.desktop.browser;
+        if browser.player.is_none() {
+            match media::Player::start() {
+                Ok(player) => browser.player = Some(player),
+                Err(error) => {
+                    self.notice = format!("Could not show the file: {error}");
+                    return;
+                }
+            }
+        }
+        browser.address = path.display().to_string();
+        browser.navigate = true;
+        browser.split = self.chatting;
+        if self.view == View::Split {
+            self.right_tab = RightTab::Browser;
+        } else {
+            self.goto_view(View::Browser);
+        }
+    }
+
     pub fn browse(&mut self, url: &str) {
         let browser = &mut self.desktop.browser;
         if !url.is_empty() {
@@ -148,17 +171,25 @@ impl Browser {
         ctx: &Context,
         bounds: wry::Rect,
     ) -> Result<(), String> {
-        self.address = complete(&self.address)
-            .ok_or("That is not a web address. Try one like github.com or localhost:3000.")?;
+        let path = Path::new(self.address.trim());
+        let media = self.player.as_ref().filter(|_| path.is_absolute() && media::is_media(path) && path.is_file());
+        let url = match media {
+            Some(player) => player.address(path),
+            None => {
+                self.address = complete(&self.address)
+                    .ok_or("That is not a web address. Try one like github.com or localhost:3000.")?;
+                self.address.clone()
+            }
+        };
         if let Some(view) = &self.view {
-            return view.load_url(&self.address).map_err(|e| e.to_string());
+            return view.load_url(&url).map_err(|e| e.to_string());
         }
         let (tx, rx) = mpsc::channel();
         let repaint = ctx.clone();
         let mut profile =
             wry::WebContext::new(Some(platform::app_dir().join("Browser")));
         let view = WebViewBuilder::new_with_web_context(&mut profile)
-            .with_url(&self.address)
+            .with_url(&url)
             .with_bounds(bounds)
             .with_navigation_handler(|url| web_url(&url))
             .with_on_page_load_handler(move |_, url| {
@@ -190,7 +221,8 @@ impl Browser {
         if let Some(rx) = &self.location
             && let Some(address) = rx.try_iter().last()
         {
-            self.address = address;
+            let file = self.player.as_ref().and_then(|player| player.file(&address));
+            self.address = file.map_or(address, |file| file.display().to_string());
         }
         let mut selected = None;
         if let Some(rx) = &self.selection
@@ -281,6 +313,7 @@ impl Browser {
             if self.view.is_some() && toolbar_button(ui, Icon::Close, "Close page", false).clicked() {
                 *self = Self {
                     split: self.split,
+                    player: self.player.take(),
                     ..Self::default()
                 };
             }

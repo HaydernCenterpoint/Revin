@@ -273,7 +273,10 @@ fn inline(ui: &mut Ui, nodes: &[Node], style: &TextFormat) {
     {
         if response.clicked() {
             let web = url.starts_with("https://") || url.starts_with("http://");
-            if web && LINKS_IN_APP.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(path) = crate::pictures::local_path(url) {
+                ui.ctx().data_mut(|d| d.insert_temp(Id::unique("local_link"), Some(path)));
+                ui.ctx().request_repaint();
+            } else if web && LINKS_IN_APP.load(std::sync::atomic::Ordering::Relaxed) {
                 ui.ctx().memory_mut(|m| m.link = Some(url.to_string()));
                 ui.ctx().request_repaint();
             } else {

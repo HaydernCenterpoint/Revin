@@ -86,6 +86,8 @@ pub struct Editor {
     root_collapsed: bool,
     search_query: String,
     search: FolderSearch,
+    /// A picture or video that was opened. It goes to the Browser tab.
+    pub(crate) media: Option<PathBuf>,
     pub diff_view: Option<(String, String)>,
     diff_rx: Option<std::sync::mpsc::Receiver<String>>,
 }
@@ -258,6 +260,10 @@ impl Editor {
     }
 
     pub fn open(&mut self, path: PathBuf) -> io::Result<()> {
+        if media::is_media(&path) {
+            self.media = Some(path);
+            return Ok(());
+        }
         if let Some(i) = self.tabs.iter().position(|tab| tab.path == path) {
             self.active = i
         } else {
@@ -270,7 +276,9 @@ impl Editor {
 
     pub fn open_location(&mut self, path: PathBuf, line: usize) -> io::Result<()> {
         self.open(path)?;
-        self.tabs[self.active].jump_line = Some(line);
+        if self.media.is_none() && let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.jump_line = Some(line);
+        }
         Ok(())
     }
 
@@ -404,7 +412,28 @@ fn discard() -> bool {
 }
 
 impl App {
+    /// Shows a picture or video that was opened like any other file.
+    pub(crate) fn poll_media(&mut self) {
+        if let Some(path) = self.editor.media.take() {
+            self.show_media(&path);
+        }
+    }
+
+    /// A file that a link in an answer leads to. It is shown, never run.
+    pub(crate) fn open_local(&mut self, path: PathBuf) {
+        if path.is_dir() || !path.exists() {
+            self.notice = format!("There is no file {}.", path.display());
+        } else if media::is_media(&path) {
+            self.show_media(&path);
+        } else {
+            self.open_file_in_editor(path);
+        }
+    }
+
     pub fn open_file_in_editor(&mut self, path: PathBuf) {
+        if media::is_media(&path) {
+            return self.show_media(&path);
+        }
         self.ide.open_file(&path, None);
         match self.editor.open(path) {
             Ok(()) => self.goto_view(View::Editor),

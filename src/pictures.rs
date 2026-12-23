@@ -63,7 +63,7 @@ pub fn decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
 }
 
 /// Local images only. Remote and network paths would let a reply reach out to a server on its own.
-fn local_path(url: &str) -> Option<PathBuf> {
+pub(crate) fn local_path(url: &str) -> Option<PathBuf> {
     let raw = url.strip_prefix("file://").unwrap_or(url);
     let raw = raw.replace("%20", " ");
     let bytes = raw.trim_start_matches('/').as_bytes();

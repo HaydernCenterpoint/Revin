@@ -42,6 +42,7 @@ mod ide_unix;
 #[cfg(windows)]
 mod ide_win;
 mod mascot;
+mod media;
 mod model_picker;
 mod motion;
 mod native;
@@ -2092,6 +2093,11 @@ impl App {
         pictures::viewer(&ctx);
         self.undo_dialog(&ctx);
         self.plugin_dialog(&ctx);
+        if let Some(path) = ctx.data_mut(|d| {
+            std::mem::take(d.get_temp_mut_or_insert_with(Id::unique("local_link"), || None::<PathBuf>))
+        }) {
+            self.open_local(path);
+        }
         if let Some(url) = ctx.memory_mut(|m| m.link.take()) {
             self.browse(&url);
         }
