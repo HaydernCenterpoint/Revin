@@ -288,7 +288,8 @@ impl App {
                     Selection::Draft(_) => String::new(),
                 };
                 let body = format!(
-                    "Earlier Devin session\nTitle: {}\nSession ID: {id}\nFolder: {}\nLast activity: {}\n{}",
+                    "{}\nTitle: {}\nSession ID: {id}\nFolder: {}\nLast activity: {}\n{}",
+                    guest::word("Earlier Devin session", "Earlier session"),
                     entry.title,
                     entry.cwd.display(),
                     entry.when,

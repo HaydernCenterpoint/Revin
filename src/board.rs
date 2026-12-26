@@ -1,4 +1,4 @@
-//! Sessions board and list. Both views open the same saved entries as the sidebar.
+//! The Sessions page: cards or rows by day or by project. What needs the user always comes first.
 use super::*;
 use snapicon::Icon;
 use std::collections::BTreeSet;
@@ -13,14 +13,6 @@ pub enum Status {
 }
 
 impl Status {
-    pub(super) const ALL: [Self; 5] = [
-        Self::Running,
-        Self::Review,
-        Self::Done,
-        Self::Draft,
-        Self::Recent,
-    ];
-
     pub fn from_cloud(status: &str) -> Self {
         match status.to_ascii_lowercase().as_str() {
             "running" | "working" => Self::Running,
@@ -33,7 +25,7 @@ impl Status {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Running => "Running",
-            Self::Review => "Waiting for review",
+            Self::Review => "Needs you",
             Self::Done => "Done",
             Self::Draft => "Drafts",
             Self::Recent => "Recent",
@@ -88,21 +80,37 @@ impl Entry {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Grouping {
+    #[default]
+    Day,
+    Project,
+}
+
+impl Grouping {
+    fn usual(&self) -> bool {
+        *self == Self::Day
+    }
+}
+
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Board {
     list: bool,
     oldest_first: bool,
     hide_space: bool,
+    #[serde(skip_serializing_if = "Grouping::usual")]
+    grouping: Grouping,
     filters: [Option<String>; 4],
 }
 
-impl Board {
-    pub(super) fn isolate(&mut self, status: Status) {
-        self.filters[0] = Some(status.label().to_owned());
-        self.list = true;
-    }
+const EDGE: f32 = 24.;
+const GAP: f32 = 12.;
+const CARD: f32 = 126.;
+/// The names of the filters behind the Filter button. The status has its own row.
+const FACETS: [&str; 4] = ["Status", "Project", "Pull request", "Agent"];
 
+impl Board {
     pub(super) fn clear_filters(&mut self) {
         self.filters = Default::default();
     }
@@ -112,179 +120,347 @@ impl Board {
     }
 
     fn includes(&self, e: &Entry) -> bool {
-        self.filters
-            .iter()
-            .zip(e.facets())
-            .all(|(filter, value)| filter.as_deref().is_none_or(|selected| selected == value))
+        self.fits(e, 0)
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, area: Rect, search: &mut String, focus: &mut bool) -> f32 {
-        let start = area.min + vec2(16., 10.);
-        let views = [(false, Icon::PanelLeft, "Board", "Group sessions by status"),
-            (true, Icon::FileText, "List", "Show sessions in a list")];
-        let layout = rect(start, 156., 30.);
-        if let Some(list) = icon_tabs(ui, layout, Align::Min, &views, self.list, "session_layout") {
+    /// Whether an entry passes the filters from `first` on.
+    fn fits(&self, e: &Entry, first: usize) -> bool {
+        let pairs = self.filters.iter().zip(e.facets()).skip(first);
+        pairs.into_iter().all(|(filter, value)| filter.as_deref().is_none_or(|selected| selected == value))
+    }
+
+    /// Title, search and the buttons at the right. Returns where the next row starts.
+    fn header(&mut self, ui: &mut Ui, area: Rect, all: &[Entry], search: &mut String, focus: &mut bool) -> f32 {
+        let y = area.top() + 34.;
+        let mut right = area.right() - EDGE;
+        let mut slot = |width: f32| {
+            let r = rect(pos2(right - width, y - 15.), width, 30.);
+            right -= width + 8.;
+            r
+        };
+        let more = slot(30.);
+        let button = hit(ui, more, "session_display").on_hover_text("Display");
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Display"));
+        art::icon_resp(ui, more.center(), Icon::Sliders, 15., theme::fg2(), &button);
+        motion::menu_stay_open(&button, 190., |ui| {
+            ui.selectable_value(&mut self.grouping, Grouping::Day, "Group by day");
+            ui.selectable_value(&mut self.grouping, Grouping::Project, "Group by project");
+            ui.separator();
+            ui.checkbox(&mut self.oldest_first, "Oldest first");
+            ui.checkbox(&mut self.hide_space, "Hide project names");
+        });
+        let views = [
+            (false, Icon::PanelLeft, "", "Cards"),
+            (true, Icon::FileText, "", "Rows"),
+        ];
+        if let Some(list) = icon_tabs(ui, slot(66.), Align::Max, &views, self.list, "session_layout") {
             self.list = list;
         }
-        let display = rect(pos2(area.right() - 104., start.y), 88., 28.);
-        let sort = dropdown(ui, display, "Display", false, false);
-        motion::menu_stay_open(&sort, 185., |ui| {
-            ui.checkbox(&mut self.oldest_first, "Oldest first");
-            ui.checkbox(&mut self.hide_space, "Hide space names");
-        });
-        let available = display.left() - layout.right() - 16.;
-        let search_box = if available < 146. {
-            rect(start + vec2(0., 38.), area.width() - 32., 28.)
+        self.filter_button(ui, slot(92.), all);
+
+        let title = centered_label(ui, pos2(area.left() + EDGE, y), "Sessions", semi(20.), theme::fg(), 140.);
+        let projects: BTreeSet<String> = all.iter().map(|e| e.space().to_lowercase()).filter(|name| !name.is_empty()).collect();
+        let about = format!("{} in {}", count_label(all.len() as u64, "session", "sessions"), count_label(projects.len() as u64, "project", "projects"));
+        let left = title.right() + 12.;
+        let room = right - left;
+        let about_w = text_width(ui, &about, FontId::proportional(12.5));
+        let beside = room >= 190.;
+        if room - about_w > 230. || (!beside && room > about_w) {
+            centered_label(ui, pos2(left, y + 2.), &about, FontId::proportional(12.5), theme::sub(), about_w + 4.);
+        }
+        let (field, bottom) = if beside {
+            let width = (room - about_w - 24.).clamp(180., 300.).min(room);
+            (rect(pos2(right - width, y - 15.), width, 30.), y + 28.)
         } else {
-            let width = available.min(250.);
-            rect(pos2(display.left() - 8. - width, start.y), width, 28.)
+            (rect(pos2(area.left() + EDGE, y + 26.), area.width() - 2. * EDGE, 30.), y + 68.)
         };
-        let input = search_with_trailing_space(ui, search_box, search, "Search sessions", 6.);
+        let input = search_with_trailing_space(ui, field, search, "Search sessions", 6.);
         if std::mem::take(focus) {
             input.request_focus();
         }
         if (input.has_focus() || input.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape)) {
             search.clear();
         }
-        search_box.top() - start.y
+        bottom
     }
 
-    fn filter_bar(&mut self, ui: &mut Ui, area: Rect, entries: &[Entry]) {
-        let y = area.top() + 58.;
-        let mut x = area.left() + 16.;
+    fn filter_button(&mut self, ui: &mut Ui, r: Rect, all: &[Entry]) {
+        let active = self.filters.iter().skip(1).flatten().count();
+        let label = if active == 0 { "Filter".to_owned() } else { format!("Filter · {active}") };
+        let on = active > 0;
+        let button = hit(ui, r, "session_filter");
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+        let line = if on { theme::primary() } else { theme::border() };
+        ui.painter().rect_stroke(r, 8, Stroke::new(1., line), StrokeKind::Inside);
+        let ink = if on { theme::fg() } else { theme::fg2() };
+        centered_label(ui, r.left_center() + vec2(11., 0.), &label, semi(12.5), ink, r.width() - 30.);
+        art::chevron(ui.painter(), r.right_center() - vec2(13., 0.), Vec2::Y, ink);
         let mut options: [BTreeSet<&str>; 4] = Default::default();
-        for entry in entries {
+        for entry in all {
             for (values, value) in options.iter_mut().zip(entry.facets()) {
                 values.insert(value);
             }
         }
-        let labels = [
-            ("Status", 76.),
-            ("Space", 77.),
-            ("Pull request", 107.),
-            ("Agent", 74.),
-        ];
-        let compact = area.width() < 540.;
-        if !compact {
-            let room = ((area.width() - 540.) / 4.).clamp(0., 80.);
-            for (index, (label, width)) in labels.iter().enumerate() {
-                let filter = &mut self.filters[index];
-                let caption = filter.as_deref().map(|value| {
-                    if index == 1 { value.rsplit(['/', '\\']).next().unwrap_or(value) } else { value }
-                }).unwrap_or(label);
-                let width = if filter.is_some() { *width + room } else { *width };
-                let r = rect(pos2(x, y), width, 28.);
-                let button = ui.push_id(("filter", index), |ui| dropdown(ui, r, caption, true, filter.is_some())).inner
-                    .on_hover_text(format!("{label} · {caption}"));
-                motion::menu(&button, 220., |ui| filter_menu(ui, filter, &options[index]));
-                x += width + 8.;
+        motion::menu(&button, 200., |ui| {
+            for index in 1..FACETS.len() {
+                let name = match &self.filters[index] {
+                    Some(value) => format!("{}: {}", FACETS[index], value.rsplit(['/', '\\']).next().unwrap_or(value)),
+                    None => FACETS[index].to_owned(),
+                };
+                ui.menu_button(name, |ui| filter_menu(ui, &mut self.filters[index], &options[index]));
             }
-        }
-        let extra = rect(pos2(x, y), 28., 28.);
-        ui.painter().rect_stroke(
-            extra,
-            14,
-            Stroke::new(1., theme::border()),
-            StrokeKind::Inside,
-        );
-        let add = hit(ui, extra, "board_add_filter").on_hover_text("Add filter");
-        art::icon_resp(ui, extra.center(), Icon::Plus, 18., theme::fg2(), &add);
-        motion::menu(&add, 180., |ui| {
-            for (index, (label, _)) in labels.iter().enumerate() {
-                ui.menu_button(*label, |ui| {
-                    filter_menu(ui, &mut self.filters[index], &options[index])
-                });
+            if on {
+                ui.separator();
+                if ui.button("Clear filters").clicked() {
+                    self.filters.iter_mut().skip(1).for_each(|filter| *filter = None);
+                    ui.close();
+                }
             }
         });
-        if self.has_filters() {
-            let clear = rect(pos2(area.right() - 108., y), 92., 28.);
-            let button = hit(ui, clear, "clear_filters");
-            button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Clear filters"));
-            if button.clicked() { self.clear_filters(); }
-            ui.painter().text(clear.center(), Align2::CENTER_CENTER, "Clear filters", semi(13.), theme::fg());
-        }
-        ui.painter().hline(
-            area.x_range(),
-            area.top() + 95.,
-            Stroke::new(1., theme::border()),
-        );
     }
 
-    fn column(
-        &mut self,
-        ui: &mut Ui,
-        area: Rect,
-        status: Status,
-        entries: &[Entry],
-    ) -> Option<Entry> {
-        let items = entries.iter().filter(|e| e.status == status);
-        let count = items.clone().count();
-        let y = area.top() + 14.;
-        status_header(
-            ui,
-            pos2(area.left() + 17., y),
-            area.width() - 17.,
-            status,
-            count,
-        );
-        let c = pos2(area.right() - 20., y);
-        let menu = hit(
-            ui,
-            Rect::from_center_size(c, vec2(24., 24.)),
-            status.label(),
-        )
-        .on_hover_text("Column options");
-        art::icon_resp(ui, c, Icon::More, 15., theme::fg2(), &menu);
-        motion::menu(&menu, 170., |ui| {
-            if ui.button("Show only this status").clicked() {
-                self.isolate(status);
+    /// One chip for each status that has sessions.
+    fn chips(&mut self, ui: &mut Ui, area: Rect, top: f32, all: &[Entry]) {
+        let rows: Vec<&Entry> = all.iter().filter(|e| self.fits(e, 1)).collect();
+        let mut x = area.left() + EDGE;
+        let kinds = [Status::Review, Status::Running, Status::Recent, Status::Draft, Status::Done];
+        for status in std::iter::once(None).chain(kinds.map(Some)) {
+            let count = rows.iter().filter(|e| status.is_none_or(|status| e.status == status)).count();
+            let on = self.filters[0].as_deref() == status.map(Status::label);
+            if count == 0 && status.is_some() && !on {
+                continue;
             }
-        });
-        let body = Rect::from_min_max(area.min + vec2(0., 36.), area.max);
-        let mut column = child(ui, body, status.label());
-        column.spacing_mut().item_spacing.y = 8.;
-        let mut open = None;
-        ScrollArea::vertical()
-            .id_salt(status.label())
-            .show(&mut column, |ui| {
-                for entry in items {
-                    if session_card(ui, entry, self.hide_space) {
-                        open = Some(entry.clone());
-                    }
-                }
-            });
-        open
+            let name = status.map_or("All", Status::label);
+            let font = if on { semi(12.5) } else { FontId::proportional(12.5) };
+            let number = count.to_string();
+            let name_w = text_width(ui, name, font.clone());
+            let dot = if status.is_some() { 13. } else { 0. };
+            let width = 24. + dot + name_w + 7. + text_width(ui, &number, FontId::proportional(12.));
+            if x + width > area.right() - EDGE {
+                break;
+            }
+            let r = rect(pos2(x, top), width, 28.);
+            let resp = ui.interact(r, ui.scope_id().with(("status_chip", name)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}, {number}")));
+            let p = ui.painter();
+            p.rect_filled(r, 14, if on { theme::primary().gamma_multiply(0.2) } else { theme::tint(8) });
+            p.rect_filled(r, 14, motion::hover_fill(ui.ctx(), &resp, 12));
+            focus_outline(p, r, 14, &resp);
+            if let Some(status) = status {
+                p.circle_filled(r.left_center() + vec2(15., 0.), 3.5, status.color());
+            }
+            let ink = if on { theme::fg() } else { theme::fg2() };
+            centered_label(ui, r.left_center() + vec2(12. + dot, 0.), name, font, ink, name_w + 4.);
+            centered_label(ui, r.left_center() + vec2(19. + dot + name_w, 0.), &number, FontId::proportional(12.), theme::sub(), 40.);
+            if resp.clicked() {
+                self.filters[0] = status.filter(|_| !on).map(|status| status.label().to_owned());
+            }
+            x += width + 6.;
+        }
     }
 }
 
-fn status_header(ui: &Ui, center: Pos2, width: f32, status: Status, count: usize) {
-    let icon = if matches!(status, Status::Done | Status::Review) {
-        Icon::Check
-    } else {
-        Icon::Sliders
+impl Status {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Running => theme::primary(),
+            Self::Review => theme::amber(),
+            Self::Done => theme::green(),
+            Self::Draft => Color32::from_rgb(157, 113, 241),
+            Self::Recent => theme::sub(),
+        }
+    }
+}
+
+/// What needs the user, what works and what is pinned.
+const NOW: &str = "Now";
+
+/// What a section is called, and its sessions.
+struct Section<'a> {
+    name: String,
+    rows: Vec<&'a Entry>,
+}
+
+fn day_name(stamp: i64, today: chrono::NaiveDate) -> &'static str {
+    let day = chrono::DateTime::from_timestamp(stamp, 0).map(|time| time.with_timezone(&Local).date_naive());
+    match day.map(|day| (today - day).num_days()) {
+        Some(..=0) => "Today",
+        Some(1) => "Yesterday",
+        Some(2..=6) => "This week",
+        Some(7..=30) => "This month",
+        _ => "Earlier",
+    }
+}
+
+fn sections(entries: &[Entry], grouping: Grouping, today: chrono::NaiveDate) -> Vec<Section<'_>> {
+    let mut out: Vec<Section> = Vec::new();
+    for entry in entries {
+        let name = match entry.status {
+            Status::Review | Status::Running => NOW,
+            _ if entry.pinned => NOW,
+            Status::Draft => Status::Draft.label(),
+            _ if grouping == Grouping::Day => day_name(entry.stamp, today),
+            _ if entry.space().is_empty() => "No project",
+            _ => entry.space(),
+        };
+        match out.iter_mut().find(|section| section.name.eq_ignore_ascii_case(name)) {
+            Some(section) => section.rows.push(entry),
+            None => out.push(Section { name: name.to_owned(), rows: vec![entry] }),
+        }
+    }
+    // The others keep the order in which their first session came.
+    out.sort_by_key(|section| section.name != NOW);
+    if let Some(now) = out.first_mut().filter(|section| section.name == NOW) {
+        now.rows.sort_by_key(|entry| match entry.status {
+            Status::Review => 0,
+            Status::Running => 1,
+            _ => 2,
+        });
+    }
+    out
+}
+
+fn section_head(ui: &mut Ui, section: &Section, top: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), top + 28.), Sense::hover());
+    let y = r.bottom() - 16.;
+    let ink = if section.name == NOW { theme::fg() } else { theme::fg2() };
+    let name = centered_label(ui, pos2(r.left(), y), &section.name, semi(12.5), ink, r.width() - 60.);
+    let count = section.rows.len().to_string();
+    let count = centered_label(ui, pos2(name.right() + 7., y), &count, FontId::proportional(12.), theme::sub(), 40.);
+    ui.painter().hline((count.right() + 12.)..=r.right(), y, Stroke::new(1., theme::border_subtle()));
+}
+
+/// Every project keeps its color.
+pub(super) fn project_color(name: &str) -> Color32 {
+    const INKS: [[u8; 3]; 8] = [
+        [94, 140, 246], [232, 120, 88], [82, 178, 124], [196, 118, 226], [226, 168, 62], [70, 176, 196], [232, 104, 146],
+        [138, 148, 168],
+    ];
+    if name.is_empty() {
+        return theme::sub();
+    }
+    let hash = name.to_lowercase().bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    let [r, g, b] = INKS[(hash >> 16) as usize % INKS.len()];
+    Color32::from_rgb(r, g, b)
+}
+
+/// The project as a tile with its first letter, or the kind of agent when there is no project.
+fn project_tile(ui: &Ui, r: Rect, entry: &Entry) {
+    let name = entry.space();
+    let ink = project_color(name);
+    ui.painter().rect_filled(r, 7, ink.gamma_multiply(if theme::is_light() { 0.16 } else { 0.22 }));
+    match name.chars().find(|c| c.is_alphanumeric()) {
+        Some(letter) => {
+            let letter = letter.to_uppercase().to_string();
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, letter, semi(r.height() * 0.5), ink);
+        }
+        None => snapicon::paint(ui.painter(), r.center(), entry.source_icon(), r.height() * 0.52, ink, 0.),
+    }
+}
+
+/// How a session stands, as one small mark.
+fn state_mark(ui: &Ui, at: Pos2, entry: &Entry) {
+    if entry.status == Status::Running {
+        Spinner::new().size(12.).color(theme::primary()).paint_at(ui, Rect::from_center_size(at, Vec2::splat(12.)));
+    } else if entry.status == Status::Review {
+        ui.painter().circle_filled(at, 4., Status::Review.color());
+    } else if entry.unread {
+        ui.painter().circle_filled(at, 3.5, theme::accent());
+    } else if entry.done || entry.status == Status::Done {
+        snapicon::paint(ui.painter(), at, Icon::CircleCheck, 13., theme::green(), 0.);
+    } else if entry.pinned {
+        snapicon::paint(ui.painter(), at, Icon::Pin, 12., theme::sub(), 0.);
+    }
+}
+
+/// Pin and Done, in place of the mark while the pointer is there.
+fn quick_actions(ui: &mut Ui, right: Pos2, entry: &Entry, id: Id) -> Option<SidebarAction> {
+    let mut picked = None;
+    let done = if entry.done { "Reopen" } else { "Mark done" };
+    let pin = if entry.pinned { "Unpin" } else { "Pin" };
+    let mut center = right;
+    for (icon, tip, on, action) in [
+        (Icon::CircleCheck, done, entry.done, SidebarAction::ToggleDone),
+        (Icon::Pin, pin, entry.pinned, SidebarAction::TogglePin),
+    ] {
+        if action == SidebarAction::TogglePin && matches!(entry.sel, Selection::Draft(_)) {
+            continue;
+        }
+        let r = Rect::from_center_size(center, Vec2::splat(24.));
+        let resp = ui.interact(r, id.with(tip), Sense::click()).on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 20));
+        snapicon::paint(ui.painter(), center, icon, 13., if on { theme::primary() } else { theme::fg2() }, 0.);
+        if resp.clicked() {
+            picked = Some(action);
+        }
+        center.x -= 25.;
+    }
+    picked
+}
+
+fn session_card(ui: &mut Ui, r: Rect, e: &Entry, active: bool, hide_space: bool) -> Option<SidebarAction> {
+    if !ui.is_rect_visible(r) {
+        return None;
+    }
+    let id = ui.scope_id().with(("session_card", &e.hint, &e.title, e.stamp, e.sel.clone()));
+    let response = ui.interact(r, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &e.title));
+    let over = ui.rect_contains_pointer(r);
+    let lift = ui.ctx().animate_bool_with_time(id.with("lift"), over, 0.14);
+    let faded = e.done && !over;
+    let p = ui.painter().clone();
+    let card = r.translate(vec2(0., -1.5 * lift));
+    p.rect_filled(card.translate(vec2(0., 1. + 3. * lift)), 12, Color32::from_black_alpha((10. + 26. * lift) as u8));
+    p.rect_filled(card, 12, theme::surface());
+    p.rect_filled(card, 12, theme::tint(10).gamma_multiply(lift));
+    let edge = match e.status {
+        _ if active => theme::primary(),
+        Status::Review => Status::Review.color().gamma_multiply(0.7),
+        Status::Running => theme::primary().gamma_multiply(0.55),
+        _ => theme::border(),
     };
-    let ink = if matches!(icon, Icon::Check) {
-        theme::green()
-    } else {
-        theme::fg2()
+    p.rect_stroke(card, 12, Stroke::new(1., edge), StrokeKind::Inside);
+    focus_outline(&p, card, 12, &response);
+
+    let tile = rect(card.min + vec2(14., 13.), 26., 26.);
+    project_tile(ui, tile, e);
+    let place = match e.space() {
+        name if hide_space || name.is_empty() => e.agent(),
+        name => name,
     };
-    let p = ui.painter();
-    snapicon::paint(p, center, icon, 13., ink, 0.);
-    let title = centered_label(
-        ui,
-        center + vec2(15., 0.),
-        status.label(),
-        semi(13.),
-        theme::fg(),
-        width - 62.,
-    );
-    p.text(
-        title.right_center() + vec2(4., 0.),
-        Align2::LEFT_CENTER,
-        count,
-        FontId::proportional(13.),
-        theme::fg2(),
-    );
+    centered_label(ui, pos2(tile.right() + 9., tile.center().y), place, FontId::proportional(12.), theme::fg2(), card.width() - 112.);
+    let corner = pos2(card.right() - 22., tile.center().y);
+    let mut action = None;
+    if over {
+        action = quick_actions(ui, corner, e, id);
+    } else {
+        state_mark(ui, corner, e);
+    }
+    let ink = if faded { theme::fg2() } else { theme::fg() };
+    let mut title = text::LayoutJob::simple(e.title.clone(), semi(13.5), ink, card.width() - 28.);
+    title.wrap.max_rows = 2;
+    title.sections[0].format.line_height = Some(19.);
+    p.galley(pos2(card.left() + 14., tile.bottom() + 9.), p.layout_job(title), ink);
+    let y = card.bottom() - 17.;
+    snapicon::paint(&p, pos2(card.left() + 20., y), e.source_icon(), 12., theme::sub(), 0.);
+    let when = centered_label(ui, pos2(card.left() + 32., y), &e.detail(), FontId::proportional(12.), theme::sub(), card.width() - 110.);
+    if let Some(status) = e.pr_badge() {
+        snapicon::paint(&p, pos2(when.right() + 15., y), Icon::GitPr, 11.5, pr_color(status), 0.);
+        centered_label(ui, pos2(when.right() + 25., y), status, FontId::proportional(12.), pr_color(status), 60.);
+    }
+    finish_row(response, e, action)
+}
+
+/// Opens on a click, and has the same menu as the sidebar.
+fn finish_row(response: Response, entry: &Entry, mut action: Option<SidebarAction>) -> Option<SidebarAction> {
+    let response = response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if entry.hint.is_empty() { entry.title.clone() } else { format!("{}\n{}", entry.title, entry.hint) });
+    entry_menu(&response, entry, &mut action);
+    if action.is_none() && response.clicked() {
+        action = Some(SidebarAction::Open);
+    }
+    action
 }
 
 fn filter_menu(ui: &mut Ui, selected: &mut Option<String>, options: &BTreeSet<&str>) {
@@ -300,69 +476,6 @@ fn filter_menu(ui: &mut Ui, selected: &mut Option<String>, options: &BTreeSet<&s
             }
         }
     });
-}
-
-fn dropdown(ui: &mut Ui, r: Rect, label: &str, round: bool, selected: bool) -> Response {
-    let p = ui.painter().clone();
-    let radius = 7;
-    if selected || !round {
-        p.rect_filled(r, radius, if selected { theme::primary().gamma_multiply(0.17) } else { theme::tint(12) });
-    }
-    p.rect_stroke(
-        r,
-        radius,
-        Stroke::new(1., theme::border()),
-        StrokeKind::Inside,
-    );
-    let button = hit(ui, r, label);
-    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    let ink = if round && !selected {
-        theme::fg2()
-    } else {
-        theme::fg()
-    };
-    centered_label(ui, r.left_center() + vec2(10., 0.), label,
-        semi(if round { 12. } else { 13. }), ink, r.width() - 32.);
-    art::chevron(&p, r.right_center() - vec2(13., 0.), Vec2::Y, ink);
-    button
-}
-
-fn session_card(ui: &mut Ui, e: &Entry, hide_space: bool) -> bool {
-    let space = if hide_space { "" } else { e.space() };
-    let height = if space.is_empty() { 64. } else { 82. };
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    if !ui.is_rect_visible(r) {
-        return false;
-    }
-    let p = ui.painter();
-    p.rect_filled(r.translate(vec2(0., 1.)), 8, Color32::from_black_alpha(9));
-    p.rect_filled(r, 8, theme::surface());
-    p.rect_filled(r, 8, motion::hover_fill(ui.ctx(), &response, 9));
-    p.rect_stroke(r, 8, Stroke::new(1., theme::border()), StrokeKind::Inside);
-    focus_outline(p, r, 8, &response);
-    let mut top = r.min + vec2(12., 9.);
-    if !space.is_empty() {
-        text_fit(ui, top, space, 12., theme::fg2(), r.width() - 40.);
-        top.y += 18.;
-    }
-    if e.unread {
-        p.circle_filled(r.right_top() + vec2(-20., 19.), 3.5, theme::accent());
-    }
-    let mut title = text::LayoutJob::simple(
-        e.title.clone(),
-        semi(13.),
-        theme::fg(),
-        r.width() - if e.unread { 46. } else { 26. },
-    );
-    title.wrap.max_rows = 1;
-    title.sections[0].format.line_height = Some(18.);
-    p.galley(top, p.layout_job(title), theme::fg());
-    let meta = r.left_bottom() + vec2(20., -19.);
-    metadata(ui, e, meta, r.width() - 33., false);
-    response
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("{}\n{}", e.title, e.hint))
-        .clicked()
 }
 
 impl App {
@@ -396,6 +509,21 @@ impl App {
         self.goto_view(View::Board);
     }
 
+    pub(super) fn session_action(&mut self, entry: Entry, action: SidebarAction) {
+        match action {
+            SidebarAction::Open => self.open_entry(entry),
+            SidebarAction::TogglePin => self.toggle_pin(entry.sel),
+            SidebarAction::ToggleDone => self.toggle_done(entry.sel),
+            SidebarAction::CopyLink => self.copy_entry_ref(&entry.sel),
+            SidebarAction::Properties => {
+                self.open_entry(entry);
+                self.desktop.properties = true;
+            }
+            SidebarAction::Delete => self.delete_session(entry.sel),
+            SidebarAction::NewHere => self.new_session_in(entry.cwd),
+        }
+    }
+
     pub(super) fn session_board(&mut self, ui: &mut Ui, area: Rect) {
         let previous = self.prefs.desktop.board.clone();
         self.draw_sessions(ui, area);
@@ -406,21 +534,17 @@ impl App {
 
     fn draw_sessions(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter().rect_filled(area, 0, theme::bg());
-        let mut entries = self.entries();
-        let extra = self
-            .prefs
-            .desktop
-            .board
-            .toolbar(ui, area, &mut self.search, &mut self.focus_search);
-        let area = Rect::from_min_max(area.min + vec2(0., extra), area.max);
-        self.prefs.desktop.board.filter_bar(ui, area, &entries);
+        let all = self.entries();
+        let board = &mut self.prefs.desktop.board;
+        let top = board.header(ui, area, &all, &mut self.search, &mut self.focus_search);
+        board.chips(ui, area, top, &all);
         let query = self.search.to_lowercase();
+        let mut entries = all;
         self.filter_sessions(&mut entries, &query);
-        let body = Rect::from_min_max(area.min + vec2(16., 112.), area.max - vec2(16., 8.));
+        let body = Rect::from_min_max(pos2(area.left() + EDGE, top + 42.), pos2(area.right() - EDGE + 10., area.bottom()));
         if !body.is_positive() {
             return;
         }
-        let mut open = None;
         if entries.is_empty() {
             let label = if self.cloud.loading || self.hub.loading {
                 "Loading sessions…"
@@ -429,168 +553,90 @@ impl App {
             } else {
                 "No saved sessions"
             };
-            ui.painter().text(
-                body.center(),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(13.),
-                theme::fg2(),
-            );
-        } else if self.prefs.desktop.board.list {
-            let rows = Rect::from_min_max(area.min + vec2(0., 96.), area.max);
-            let mut list = child(ui, rows, "board_list");
-            list.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical().show(&mut list, |ui| {
-                for status in Status::ALL {
-                    let items = entries.iter().filter(|e| e.status == status);
-                    let count = items.clone().count();
-                    if count == 0 {
-                        continue;
-                    }
-                    let (head, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
-                    let fill = if theme::current_id() == theme::ThemeId::DesktopLight {
-                        Color32::from_gray(244)
+            ui.painter().text(body.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.), theme::fg2());
+            return;
+        }
+        let picked = page(ui, body, &entries, &self.prefs.desktop.board, self.selected.as_ref());
+        if let Some((entry, action)) = picked {
+            self.session_action(entry, action);
+        }
+    }
+}
+
+fn page(ui: &mut Ui, body: Rect, entries: &[Entry], board: &Board, selected: Option<&Selection>) -> Option<(Entry, SidebarAction)> {
+    let Board { list, hide_space, grouping, .. } = *board;
+    let mut picked = None;
+    let mut inner = child(ui, body, if list { "session_rows" } else { "session_cards" });
+    inner.spacing_mut().item_spacing = Vec2::ZERO;
+    ScrollArea::vertical().id_salt("sessions_page").show(&mut inner, |ui| {
+        let width = body.width() - 10.;
+        ui.set_width(width);
+        for (index, section) in sections(entries, grouping, Local::now().date_naive()).iter().enumerate() {
+            section_head(ui, section, if index == 0 { 0. } else { 14. });
+            let columns = if list { 1 } else { grid_columns(width) };
+            let cell = (width - GAP * (columns - 1) as f32) / columns as f32;
+            let (height, gap) = if list { (40., 2.) } else { (CARD, GAP) };
+            for row in section.rows.chunks(columns) {
+                let (line, _) = ui.allocate_exact_size(vec2(width, height + gap), Sense::hover());
+                for (at, entry) in row.iter().enumerate() {
+                    let r = rect(line.min + vec2(at as f32 * (cell + GAP), 0.), cell, height);
+                    let active = selected == Some(&entry.sel);
+                    let action = if list {
+                        list_row(ui, r, entry, active, hide_space)
                     } else {
-                        theme::tint(8)
+                        session_card(ui, r, entry, active, hide_space)
                     };
-                    ui.painter().rect_filled(head, 0, fill);
-                    ui.painter().hline(
-                        head.x_range(),
-                        head.bottom(),
-                        Stroke::new(1., theme::border_subtle()),
-                    );
-                    status_header(
-                        ui,
-                        head.left_center() + vec2(24., 0.),
-                        head.width() - 24.,
-                        status,
-                        count,
-                    );
-                    for entry in items {
-                        let active = self.selected.as_ref() == Some(&entry.sel);
-                        if list_row(ui, entry, active, self.prefs.desktop.board.hide_space) {
-                            open = Some(entry.clone());
-                        }
+                    if let Some(action) = action {
+                        picked = Some(((*entry).clone(), action));
                     }
                 }
-            });
-        } else {
-            let statuses: Vec<_> = Status::ALL
-                .into_iter()
-                .filter(|&s| entries.iter().any(|e| e.status == s))
-                .collect();
-            let counts: Vec<_> = statuses.iter().map(|s| entries.iter().filter(|e| e.status == *s).count()).collect();
-            let widths = column_widths(body.width(), &counts);
-            let content_width = widths.iter().sum::<f32>() + 16. * (widths.len() - 1) as f32;
-            let mut board = child(ui, body, "columns");
-            ScrollArea::horizontal().show(&mut board, |ui| {
-                let (columns, _) = ui.allocate_exact_size(
-                    vec2(content_width, (body.height() - 8.).max(1.)),
-                    Sense::hover(),
-                );
-                let mut left = columns.left();
-                for (status, width) in statuses.into_iter().zip(widths) {
-                    let column = rect(
-                        pos2(left, columns.top()),
-                        width,
-                        columns.height(),
-                    );
-                    left += width + 16.;
-                    if let Some(entry) = self
-                        .prefs
-                        .desktop
-                        .board
-                        .column(ui, column, status, &entries)
-                    {
-                        open = Some(entry);
-                    }
-                }
-            });
+            }
         }
-        if let Some(entry) = open {
-            self.open_entry(entry);
-        }
-    }
+        ui.add_space(16.);
+    });
+    picked
 }
 
-/// Keep sparse groups readable and allocate surplus space by activity, with diminishing returns.
-pub(super) fn column_widths(available: f32, counts: &[usize]) -> Vec<f32> {
-    let weights: Vec<_> = counts.iter().map(|&n| (n as f32).sqrt().clamp(1., 4.)).collect();
-    let total: f32 = weights.iter().sum();
-    let spare = (available + 16. - counts.len() as f32 * 272.).max(0.);
-    weights.into_iter().map(|w| 256. + spare * w / total).collect()
+/// As many cards as fit without getting narrow, and never so many that they look lost.
+fn grid_columns(width: f32) -> usize {
+    (((width + GAP) / (260. + GAP)) as usize).clamp(1, 6)
 }
 
-#[test]
-fn board_uses_free_space_for_busy_groups() {
-    let widths = column_widths(1584., &[1, 61]);
-    assert!(widths[0] >= 256. && widths[1] > 2. * widths[0]);
-    assert!((widths.iter().sum::<f32>() + 16. - 1584.).abs() < 0.01);
-    assert_eq!(column_widths(360., &[1, 2]), vec![256., 256.]);
-}
-
-fn list_row(ui: &mut Ui, entry: &Entry, active: bool, hide_space: bool) -> bool {
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+fn list_row(ui: &mut Ui, r: Rect, entry: &Entry, active: bool, hide_space: bool) -> Option<SidebarAction> {
     if !ui.is_rect_visible(r) {
-        return false;
+        return None;
     }
+    let id = ui.scope_id().with(("session_row", &entry.hint, &entry.title, entry.stamp, entry.sel.clone()));
+    let response = ui.interact(r, id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &entry.title));
     selection_fill(ui, r, &response, active);
-    let p = ui.painter();
-    p.hline(
-        r.x_range(),
-        r.bottom() - 1.,
-        Stroke::new(1., theme::border_subtle()),
-    );
-    let start = r.left_center() + vec2(16., 0.);
-    let meta = r.right_center() - vec2(141., 0.);
-    let mut end = meta.x - 15.;
+    let over = ui.rect_contains_pointer(r);
+    let y = r.center().y;
+    project_tile(ui, Rect::from_center_size(pos2(r.left() + 22., y), Vec2::splat(22.)), entry);
+    let corner = pos2(r.right() - 20., y);
+    let mut action = None;
+    if over {
+        action = quick_actions(ui, corner, entry, id);
+    } else {
+        state_mark(ui, corner, entry);
+    }
+    let small = FontId::proportional(12.);
+    let mut right = r.right() - 60.;
+    paint_label(ui, pos2(right, y), &entry.detail(), small.clone(), theme::sub(), 90., Align2::RIGHT_CENTER);
+    right -= 104.;
+    snapicon::paint(ui.painter(), pos2(right, y), entry.source_icon(), 12., theme::sub(), 0.);
     if let Some(status) = entry.pr_badge() {
-        snapicon::paint(
-            p,
-            meta - vec2(20., 0.),
-            Icon::GitPr,
-            11.,
-            pr_color(status),
-            0.,
-        );
-        end -= 20.;
+        right -= 22.;
+        snapicon::paint(ui.painter(), pos2(right, y), Icon::GitPr, 11.5, pr_color(status), 0.);
     }
-    let title = centered_label(
-        ui,
-        start,
-        &entry.title,
-        semi(13.),
-        theme::fg(),
-        end - start.x,
-    );
-    if !hide_space && end - title.right() > 52. {
-        centered_label(
-            ui,
-            title.right_center() + vec2(6., 0.),
-            entry.space(),
-            FontId::proportional(12.),
-            theme::fg2(),
-            end - title.right() - 6.,
-        );
+    let start = r.left() + 44.;
+    let ink = if entry.done && !over { theme::fg2() } else { theme::fg() };
+    let title = centered_label(ui, pos2(start, y), &entry.title, semi(13.), ink, (right - start - 14.).max(10.));
+    let left = right - title.right() - 24.;
+    if !hide_space && left > 60. {
+        centered_label(ui, pos2(title.right() + 10., y), entry.space(), small, theme::sub(), left);
     }
-    snapicon::paint(p, meta, entry.source_icon(), 12., theme::fg2(), 0.);
-    paint_label(
-        ui,
-        r.right_center() - vec2(38., 0.),
-        &entry.detail(),
-        FontId::proportional(12.),
-        theme::fg2(),
-        90.,
-        Align2::RIGHT_CENTER,
-    );
-    if entry.unread {
-        p.circle_filled(r.right_center() - vec2(24., 0.), 3.5, theme::accent());
-    }
-    response
-        .on_hover_text(&entry.title)
-        .on_hover_cursor(CursorIcon::PointingHand)
-        .clicked()
+    finish_row(response, entry, action)
 }
 
 impl Entry {
@@ -619,38 +665,6 @@ impl Entry {
             _ if (3600..86400).contains(&elapsed) => format!("{}h ago", elapsed / 3600),
             _ => self.when.clone(),
         }
-    }
-}
-
-fn metadata(ui: &Ui, entry: &Entry, at: Pos2, width: f32, sidebar: bool) {
-    let ink = if sidebar && entry.status == Status::Review {
-        theme::green()
-    } else {
-        theme::fg2()
-    };
-    let pr = entry.pr_badge();
-    let width = width - if pr.is_some() { 26. } else { 0. };
-    snapicon::paint(ui.painter(), at, entry.source_icon(), 12., theme::fg2(), 0.);
-    let text = centered_label(
-        ui,
-        at + vec2(11., 0.),
-        &entry.detail(),
-        FontId::proportional(12.),
-        ink,
-        width - 12.,
-    );
-    if let Some(status) = pr {
-        let center = text.right_center();
-        ui.painter()
-            .circle_filled(center + vec2(7., 0.), 1.7, theme::fg2());
-        snapicon::paint(
-            ui.painter(),
-            center + vec2(19., 0.),
-            Icon::GitPr,
-            11.,
-            pr_color(status),
-            0.,
-        );
     }
 }
 
@@ -864,21 +878,30 @@ fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool) -> Option<SidebarAction
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tip);
+    entry_menu(&response, entry, &mut action);
+    if action.is_none() && response.clicked() {
+        action = Some(SidebarAction::Open);
+    }
+    action
+}
+
+fn entry_menu(response: &Response, entry: &Entry, action: &mut Option<SidebarAction>) {
+    let is_draft = matches!(entry.sel, Selection::Draft(_));
     response.context_menu(|ui| {
         if ui.button("Open").clicked() {
-            action = Some(SidebarAction::Open);
+            *action = Some(SidebarAction::Open);
             ui.close();
         }
         if !is_draft {
             let pin_label = if entry.pinned { "Unpin" } else { "Pin" };
             if ui.button(pin_label).clicked() {
-                action = Some(SidebarAction::TogglePin);
+                *action = Some(SidebarAction::TogglePin);
                 ui.close();
             }
         }
         let done_label = if entry.done { "Reopen" } else { "Mark done" };
         if ui.button(done_label).clicked() {
-            action = Some(SidebarAction::ToggleDone);
+            *action = Some(SidebarAction::ToggleDone);
             ui.close();
         }
         if !is_draft {
@@ -888,12 +911,12 @@ fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool) -> Option<SidebarAction
                 "Copy session ID"
             };
             if ui.button(copy_label).clicked() {
-                action = Some(SidebarAction::CopyLink);
+                *action = Some(SidebarAction::CopyLink);
                 ui.close();
             }
         }
         if ui.button("Properties").clicked() {
-            action = Some(SidebarAction::Properties);
+            *action = Some(SidebarAction::Properties);
             ui.close();
         }
         ui.separator();
@@ -903,14 +926,10 @@ fn sidebar_row(ui: &mut Ui, entry: &Entry, active: bool) -> Option<SidebarAction
             "Delete"
         };
         if ui.button(del_label).clicked() {
-            action = Some(SidebarAction::Delete);
+            *action = Some(SidebarAction::Delete);
             ui.close();
         }
     });
-    if action.is_none() && response.clicked() {
-        action = Some(SidebarAction::Open);
-    }
-    action
 }
 
 /// The plus of a project. It turns under the pointer, sinks in when pressed, and a click sends it
@@ -1170,6 +1189,79 @@ mod tests {
             space: space.into(),
             unread: false,
         }
+    }
+
+    #[test]
+    fn what_needs_the_user_comes_before_the_days() {
+        let now = Local::now();
+        let ago = |days: i64| (now - chrono::Duration::days(days)).timestamp();
+        let mut entries: Vec<Entry> = [0, 0, 1, 3, 90, 0, 40].iter().enumerate().map(|(i, days)| {
+            Entry { stamp: ago(*days), ..entry(&i.to_string(), if i % 2 == 0 { "/w/a" } else { "/w/B" }, "", i == 6, false) }
+        }).collect();
+        entries[5].status = Status::Review;
+        let names = |grouping| {
+            let all = sections(&entries, grouping, now.date_naive());
+            all.iter().map(|s| format!("{} {}", s.name, s.rows.len())).collect::<Vec<_>>()
+        };
+        assert_eq!(names(Grouping::Day), ["Now 2", "Today 2", "Yesterday 1", "This week 1", "Earlier 1"]);
+        assert_eq!(names(Grouping::Project), ["Now 2", "a 3", "B 2"]);
+    }
+
+    /// Draws the page as cards and as rows into SVG files.
+    #[test]
+    #[ignore = "writes preview images"]
+    fn board_preview() {
+        let folder = PathBuf::from(std::env::var_os("CHAT_OUT").unwrap());
+        let titles = ["Fix the checkout total when a coupon is removed twice in a row", "Add dark mode", "Review the parser", "Greeting",
+            "Draw a login page", "Update the logo", "Run the tests again", "Explore the project structure", "Write release notes", "Clean up the cart"];
+        let places = ["/w/Shop", "/w/Revin", "/w/Atlas", "", "/w/Shop", "/w/Revin", "/w/Notes", "/w/Atlas", "/w/Revin", "/w/Shop"];
+        let entries: Vec<Entry> = titles.iter().zip(places).enumerate().map(|(i, (title, place))| {
+            let mut e = entry(&i.to_string(), place, "", i == 4, i == 7);
+            e.title = (*title).into();
+            e.stamp = chrono::Utc::now().timestamp() - [600, 60, 1800, 7200, 9000, 20_000, 90_000, 100_000, 300_000, 9_000_000][i];
+            e.when = "3 days ago".into();
+            match i {
+                0 => (e.status, e.pull_request) = (Status::Review, Some("Open".into())),
+                1 => e.status = Status::Running,
+                5 => (e.sel, e.pull_request) = (Selection::Cloud("c".into()), Some("Merged".into())),
+                6 => e.unread = true,
+                _ => {}
+            }
+            e
+        }).collect();
+        for (name, id, width, board) in [
+            ("board_cards", theme::ThemeId::DesktopDark, 1160., Board::default()),
+            ("board_light", theme::ThemeId::DesktopLight, 1160., Board { grouping: Grouping::Project, ..Default::default() }),
+            ("board_rows", theme::ThemeId::DesktopDark, 1160., Board { list: true, filters: [None, Some("/w/Shop".into()), None, None], ..Default::default() }),
+            ("board_narrow", theme::ThemeId::DesktopDark, 520., Board::default()),
+        ] {
+            theme::set(id);
+            let ctx = Context::default();
+            ctx.set_fonts(crate::font_definitions());
+            let area = rect(Pos2::ZERO, width, 760.);
+            let input = || RawInput { screen_rect: Some(area), events: vec![Event::PointerMoved(pos2(360., 330.))], ..Default::default() };
+            let mut board = board;
+            let mut draw = |ui: &mut Ui| {
+                let top = board.header(ui, area, &entries, &mut String::new(), &mut false);
+                board.chips(ui, area, top, &entries);
+                let body = Rect::from_min_max(pos2(EDGE, top + 42.), pos2(width - EDGE + 10., 760.));
+                page(ui, body, &entries, &board, Some(&entries[3].sel));
+            };
+            ctx.run_ui(input(), &mut draw).textures_delta.clear();
+            let mut scene = ctx.run_ui(RawInput { time: Some(3.), ..input() }, &mut draw);
+            scene.textures_delta.clear();
+            let mut art = String::new();
+            scene.shapes.iter().for_each(|clipped| chat::turns::svg(&clipped.shape, &mut art));
+            let back = chat::turns::hex(theme::bg());
+            let art = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='760'><rect width='{width}' height='760' fill='{back}'/>{art}</svg>");
+            fs::write(folder.join(format!("{name}.svg")), art).unwrap();
+        }
+    }
+
+    #[test]
+    fn cards_use_the_width_there_is() {
+        assert_eq!([200., 531., 532., 1100., 9000.].map(grid_columns), [1, 1, 2, 4, 6]);
+        assert_eq!(project_color("Revin"), project_color("revin"));
     }
 
     #[test]

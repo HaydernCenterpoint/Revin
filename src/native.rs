@@ -73,6 +73,12 @@ pub(super) struct Host {
 }
 
 impl Host {
+    /// A host without a window.
+    #[cfg(test)]
+    pub(super) fn detached() -> Self {
+        Self::new(mpsc::channel().1)
+    }
+
     fn new(rx: mpsc::Receiver<Command>) -> Self {
         Self {
             rx,

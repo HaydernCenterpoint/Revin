@@ -83,6 +83,7 @@ pub struct Preferences {
     pub celebration_effects: bool,
     pub wide_chat: bool,
     pub hide_thoughts: bool,
+    pub no_greeting: bool,
     /// The language of translated messages. Empty until the user picks one.
     pub translate_to: String,
     pub show_finished: bool,
@@ -93,6 +94,8 @@ pub struct Preferences {
     pub system_alerts: bool,
     pub alert_sound: bool,
     pub enter_sends: bool,
+    /// Voice typing uses the small speech model instead of the exact one.
+    pub speech_fast: bool,
     /// Agents other than Devin can see and operate apps, each with approval.
     pub computer_use: bool,
     /// They can also take the real mouse and keyboard.
@@ -143,6 +146,7 @@ impl Default for Preferences {
             celebration_effects: true,
             wide_chat: false,
             hide_thoughts: false,
+            no_greeting: false,
             translate_to: String::new(),
             show_finished: true,
             show_permissions: true,
@@ -151,6 +155,7 @@ impl Default for Preferences {
             system_alerts: false,
             alert_sound: true,
             enter_sends: true,
+            speech_fast: true,
             computer_use: false,
             computer_input: false,
             pr_in_review: true,
@@ -187,8 +192,8 @@ impl Preferences {
         self.horizon.or(self.horizon_bg.then_some(true))
     }
 
-    pub fn memory_server(&self, folder: &std::path::Path) -> Option<serde_json::Value> {
-        if self.memory { memory::server(folder) } else { None }
+    pub fn memory_servers(&self, folder: &std::path::Path) -> Vec<serde_json::Value> {
+        if self.memory { memory::server(folder).into_iter().chain(parts::server()).collect() } else { Vec::new() }
     }
 
     pub fn mcp_servers(&self) -> Vec<serde_json::Value> {
@@ -238,7 +243,11 @@ pub struct Desktop {
     pub(super) tokens: tokens::Tokens,
     pub(super) presence: presence::Presence,
     pub(super) memory: memory::Page,
+    pub(super) parts: parts::Page,
+    pub(super) desks: sessions::leaders::Desks,
+    pub(super) greeting: greeting::Greeting,
     pub(super) importer: import::Importer,
+    pub(super) handoff: Option<handoff::Handoff>,
     pub(super) tray: tray::Tray,
     pub(super) sleep: sessions::sleep::Sleep,
     pub(super) remote: sessions::remote::Remote,
@@ -247,6 +256,8 @@ pub struct Desktop {
     editor_settings: bool,
     pub(super) modified_shortcuts: bool,
     pub cloud_platform: agent::CloudPlatform,
+    pub(super) dictation: sessions::dictation::Dictation,
+    pub(super) links: links::Links,
     /// Which local agent to return to after a visit to Cloud.
     pub local_target: Option<model_picker::SendTarget>,
     server: Server,
@@ -450,58 +461,20 @@ fn mcp_status(server: &agent::hub::McpServer) -> (String, Color32) {
     }
 }
 
-pub(super) fn settings_row(ui: &mut Ui, title: &str, description: &str, width: f32) -> Rect {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
-    let start = row.left_center();
-    let available = row.width() - width - 12.;
-    centered_label(
-        ui,
-        start - vec2(0., 10.),
-        title,
-        FontId::proportional(14.),
-        theme::fg(),
-        available,
-    );
-    centered_label(
-        ui,
-        start + vec2(0., 10.),
-        description,
-        FontId::proportional(13.),
-        theme::fg2(),
-        available,
-    );
-    rect(row.right_center() - vec2(width, 14.), width, 28.)
-}
-
-fn university_icon(p: &Painter, center: Pos2) {
-    let stroke = Stroke::new(1.4, theme::fg());
-    let left = center - vec2(11., 3.);
-    let right = center + vec2(11., -3.);
-    let top = vec![left, center - vec2(0., 8.), right, center + vec2(0., 2.)];
-    p.add(Shape::closed_line(top, stroke));
-    p.line_segment([right, right + vec2(0., 7.)], stroke);
-    let brim = vec![
-        center + vec2(-6., 0.),
-        center + vec2(-6., 5.),
-        center + vec2(0., 8.),
-        center + vec2(6., 5.),
-        center + vec2(6., 0.),
-    ];
-    p.add(Shape::line(brim, stroke));
-}
+pub(super) use settings_ui::row as settings_row;
 
 impl App {
     fn github_connection(&mut self, ui: &mut Ui) {
         section(ui, "GitHub", |ui| {
             let login = self.github.login.clone();
             let connected = !login.is_empty();
-            let title = if connected { format!("Connected as @{login}") } else { "GitHub account".to_owned() };
+            let title = if connected { format!("GitHub · @{login}") } else { "GitHub account".to_owned() };
             let about = if self.github.connecting() {
                 "Finish signing in in your browser"
             } else {
                 "Shows your contributions and pull requests on Home and in Review"
             };
-            let slot = settings_row(ui, &title, about, 92.);
+            let slot = settings_row(ui, &title, about, 110.);
             if self.github.connecting() {
                 ui.place(slot, Spinner::new().size(16.));
             } else if connected {
@@ -518,15 +491,12 @@ impl App {
     }
 
     fn app_controls(&mut self, ui: &mut Ui) {
-        let general = card_frame().inner_margin(Margin::symmetric(18, 11));
-        account::section_with_frame(ui, "General", general, |ui| {
-            ui.spacing_mut().item_spacing.y = 12.;
-            ui.spacing_mut().button_padding = vec2(6., 3.);
+        section(ui, "General", |ui| {
             let action = settings_row(
                 ui,
                 "Customize application icon",
                 "Choose a preset color for the application icon",
-                80.,
+                100.,
             );
             let anchor = ui.place(action, Button::new(RichText::new("Customize").size(13.)));
             motion::menu(&anchor, 164., |ui| {
@@ -557,7 +527,7 @@ impl App {
                 ui,
                 "Open editor settings",
                 "Change the editor font size and line wrapping",
-                50.,
+                100.,
             );
             if ui
                 .place(open, Button::new(RichText::new("Open").size(13.)))
@@ -591,7 +561,9 @@ impl App {
         section(ui, "Extensions", |ui| self.marketplace_settings(ui));
         section(ui, "Notifications", |ui| self.alert_settings(ui));
         section(ui, "Chat", |ui| self.chat_settings(ui));
-        section(ui, "Devin Local", |ui| self.devin_local_settings(ui));
+        if !guest::on() {
+            section(ui, "Devin Local", |ui| self.devin_local_settings(ui));
+        }
         section(ui, "Agents", |ui| self.agents_settings(ui));
     }
 
@@ -600,7 +572,8 @@ impl App {
         let p = &mut self.prefs.desktop;
         let mut changed = false;
         section(ui, "Layout", |ui| {
-            if ui.button("Reset session filters and layout").clicked() {
+            let slot = settings_row(ui, "Session filters and layout", "Go back to how Revin came", 100.);
+            if ui.place(slot, Button::new(RichText::new("Reset").size(13.))).clicked() {
                 p.board = Default::default();
                 p.split_fraction = None;
                 p.explorer_width = None;
@@ -626,7 +599,10 @@ impl App {
         let mut picked_theme = None;
         section(ui, "Theme", |ui| {
             ui.label(
-                RichText::new("Pick a color palette for Revin, its background and the embedded Devin IDE.")
+                RichText::new(guest::word(
+                    "Pick a color palette for Revin, its background and the embedded Devin IDE.",
+                    "Pick a color palette for Revin and its background.",
+                ))
                     .size(12.5)
                     .color(theme::sub()),
             );
@@ -713,7 +689,6 @@ impl App {
         let notifications = format!("{DEVIN_WEB}/settings/notifications");
         let inbox = |ui: &mut Ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 12.;
             for (label, detail, local) in [
                 (
                     "My sessions",
@@ -741,10 +716,15 @@ impl App {
                     None,
                 ),
             ] {
+                if guest::on() && local.is_none() {
+                    continue;
+                }
                 let id = ui.make_persistent_id(("notification_group", label));
                 let mut expanded = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
-                let (row, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
+                let start = ui.next_widget_position();
+                let width = ui.available_width();
+                let slot = settings_row(ui, label, detail, 70.);
+                let row = Rect::from_min_max(start, pos2(start.x + width, slot.center().y * 2. - start.y));
                 let mut header = row;
                 header.max.x -= 50.;
                 let response = hit(ui, header, label).on_hover_text(detail);
@@ -755,16 +735,10 @@ impl App {
                 let dir = chat::chevron_dir(ui, &response, expanded);
                 art::chevron(
                     ui.painter(),
-                    row.left_center() + vec2(12., 0.),
+                    slot.left_center() + vec2(10., 0.),
                     dir,
                     theme::sub(),
                 );
-                let mut text = child(
-                    ui,
-                    Rect::from_min_max(header.min + vec2(36., 0.), header.max),
-                    label,
-                );
-                settings_row(&mut text, label, detail, 0.);
                 let action =
                     Rect::from_center_size(row.right_center() - vec2(19., 0.), vec2(38., 21.));
                 if let Some(enabled) = local {
@@ -811,24 +785,21 @@ impl App {
                                 )
                                 .changed();
                         }
-                        ui.hyperlink_to(format!("Manage {label} in Devin"), &notifications);
+                        if !guest::on() {
+                            ui.hyperlink_to(format!("Manage {label} in Devin"), &notifications);
+                        }
                     });
                 }
             }
         };
-        if theme::desktop() {
-            card_frame()
-                .inner_margin(Margin::symmetric(18, 11))
-                .fill(theme::desktop_card())
-                .show(ui, inbox);
-        } else {
-            section(ui, "Session inbox on this device", inbox);
-        }
+        section(ui, "In your inbox", inbox);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Open inbox").clicked() {
                 self.desktop.inbox = true;
             }
-            ui.hyperlink_to("Cloud and mobile notifications", &notifications);
+            if !guest::on() {
+                ui.hyperlink_to("Cloud and mobile notifications", &notifications);
+            }
         });
         if changed {
             self.save_prefs();
@@ -836,85 +807,22 @@ impl App {
     }
 
     pub fn connections(&mut self, ui: &mut Ui) {
-        let frame = card_frame()
-            .fill(theme::desktop_card())
-            .inner_margin(Margin::symmetric(18, 11));
-        let banner = frame.inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().interact_size.y = 18.;
-                let (icon, _) = ui.allocate_exact_size(vec2(15., 16.), Sense::hover());
-                ui.painter().circle_filled(icon.center(), 7.5, theme::primary());
-                ui.painter().text(icon.center(), Align2::CENTER_CENTER, "i", semi(11.), theme::solid_bg());
-                ui.label(RichText::new("MCPs are now in Customize").font(semi(14.)));
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
-                ui.spacing_mut().interact_size.y = 18.;
-                ui.label(RichText::new("Connect your MCPs alongside skills, rules, and hooks across cloud and local using plugins.").size(13.).color(theme::fg2()));
-                ui.hyperlink_to("Learn more", "https://docs.devin.ai/cli/extensibility/plugins/overview");
-            });
-            ui.add_space(6.);
-            if ui.add(Button::new(RichText::new("Go to Customize").color(theme::solid_bg())).fill(theme::fg())).clicked() {
-                self.open_tools(ToolsTab::Mcp);
-            }
-        });
-        let bounds = banner.response.rect.shrink(3.);
-        ui.painter().vline(
-            bounds.left(),
-            bounds.y_range(),
-            Stroke::new(3., theme::primary()),
-        );
-        ui.add_space(28.);
         let connections = format!("{DEVIN_WEB}/account/connections");
         self.github_connection(ui);
-        const CHATGPT: &str = "ChatGPT subscription";
-        for (group, title, detail, action) in [
-            (
-                None,
-                "Devin University",
-                "Learn how to use Devin most effectively",
-                "Log in to Devin University",
-            ),
-            (
-                Some(CHATGPT),
-                "ChatGPT account",
-                "Link your account to use your ChatGPT plan in Devin.",
-                "Manage in browser",
-            ),
-        ] {
-            if let Some(group) = group {
-                ui.label(RichText::new(group).size(14.));
-                ui.add_space(6.);
-            }
-            frame.show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let open = if ui.available_width() >= 520. {
-                    ui.spacing_mut().button_padding.x = 6.;
-                    let width = text_width(ui, action, FontId::proportional(14.)) + 16.;
-                    let slot = if group.is_none() {
-                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
-                        university_icon(ui.painter(), row.left_center() + vec2(13., 0.));
-                        let bounds = Rect::from_min_max(row.min + vec2(36., 0.), row.max);
-                        settings_row(&mut child(ui, bounds, "university"), title, detail, width)
-                    } else {
-                        settings_row(ui, title, detail, width)
-                    };
-                    ui.place(slot, Button::new(action)).clicked()
-                } else {
-                    ui.strong(title);
-                    ui.label(detail);
-                    ui.button(action).clicked()
-                };
-                if open {
-                    match group {
-                        None => cloud::open_url(&format!("{connections}#personal-university")),
-                        _ => cloud::open_url(&format!("{connections}?viewer=web#personal-chatgpt-account")),
-                    }
+        let guest = self.guest();
+        let in_devin = |ui: &mut Ui| {
+            for (title, detail, action, page) in [
+                ("ChatGPT account", "Use your ChatGPT plan for GPT models in Devin", "Manage", "?viewer=web#personal-chatgpt-account"),
+                ("Devin University", "Learn how to use Devin", "Open", "#personal-university"),
+            ] {
+                let slot = settings_row(ui, title, detail, 100.);
+                if ui.place(slot, Button::new(RichText::new(action).size(13.))).clicked() {
+                    cloud::open_url(&format!("{connections}{page}"));
                 }
-            });
-            ui.add_space(28.);
+            }
+        };
+        if !guest {
+            section(ui, "In Devin", in_devin);
         }
         section(ui, "Integrations", |ui| {
             let mut tiles = vec![(
@@ -923,6 +831,9 @@ impl App {
                 if self.hub.ready { theme::green() } else { theme::amber() },
                 String::new(),
             )];
+            if guest {
+                tiles.clear();
+            }
             if !self.github.login.is_empty() {
                 let login = self.github.login.clone();
                 tiles.push(("GitHub".into(), login, theme::green(), String::new()));
@@ -932,27 +843,29 @@ impl App {
                 tiles.push((server.id.clone(), status, ink, server.error.clone()));
             }
             let mut manage = false;
-            tile_grid(ui, tiles.len(), 170., 44., |ui, i, r| {
+            ui.add_space(6.);
+            tile_grid(ui, tiles.len(), 210., 54., |ui, i, r| {
                 let (name, status, ink, error) = &tiles[i];
                 let resp = tile(ui, r, &format!("integration_{name}"));
-                ui.painter().circle_filled(r.left_center() + vec2(15., 0.), 3.5, *ink);
-                let left = r.left_center() + vec2(28., 0.);
-                let room = r.width() - 36.;
-                centered_label(ui, left - vec2(0., 8.), name, FontId::proportional(13.), theme::fg(), room);
-                centered_label(ui, left + vec2(0., 9.), status, FontId::proportional(11.5), theme::sub(), room);
+                settings_ui::paint_app(ui, r.left_center() + vec2(25., 0.), 24., name);
+                let left = r.left_center() + vec2(47., 0.);
+                let room = r.width() - 56.;
+                centered_label(ui, left - vec2(0., 9.), name, FontId::proportional(13.5), theme::fg(), room);
+                ui.painter().circle_filled(left + vec2(3., 9.), 3., *ink);
+                centered_label(ui, left + vec2(11., 9.), status, FontId::proportional(11.5), theme::sub(), room - 11.);
                 let resp = if error.is_empty() { resp } else { resp.on_hover_text(error) };
                 manage |= resp.clicked();
             });
             ui.add_space(10.);
             ui.horizontal_wrapped(|ui| {
-                manage |= ui.button("Manage Devin MCPs").clicked();
-                if ui.button("Plugins and rules").clicked() {
+                manage |= !guest && ui.button("Manage Devin MCPs").clicked();
+                if !guest && ui.button("Plugins and rules").clicked() {
                     self.open_tools(ToolsTab::Plugins);
                 }
                 if ui.button("Model providers").clicked() {
                     self.open_settings(SettingsTab::Harness);
                 }
-                if ui.button("Personal integrations").on_hover_text("Opens Devin").clicked() {
+                if !guest && ui.button("Personal integrations").on_hover_text("Opens Devin").clicked() {
                     cloud::open_url(&connections);
                 }
             });
@@ -996,7 +909,9 @@ impl App {
                 self.save_prefs();
             }
         });
-        self.cloud_directory(ui, true);
+        if !guest {
+            self.cloud_directory(ui, true);
+        }
     }
 
     pub fn cloud_directory(&mut self, ui: &mut Ui, connections: bool) {
@@ -1034,12 +949,17 @@ impl App {
                 ui.label(RichText::new(group[0].0).font(semi(12.)).color(theme::sub()));
                 ui.add_space(4.);
             }
-            tile_grid(ui, group.len(), 150., 32., |ui, i, r| {
+            tile_grid(ui, group.len(), 190., 44., |ui, i, r| {
                 let (_, name, path) = group[i];
                 let resp = tile(ui, r, path).on_hover_text(*path);
                 let ink = if resp.hovered() { theme::fg() } else { theme::fg2() };
-                let at = r.left_center() + vec2(12., 0.);
-                centered_label(ui, at, name, FontId::proportional(13.), ink, r.width() - 36.);
+                if connections || path.starts_with("/settings/connections/") {
+                    settings_ui::paint_app(ui, r.left_center() + vec2(22., 0.), 20., name);
+                } else {
+                    settings_ui::small_mark(ui, r.left_center() + vec2(22., 0.), name);
+                }
+                let at = r.left_center() + vec2(42., 0.);
+                centered_label(ui, at, name, FontId::proportional(13.), ink, r.width() - 66.);
                 if resp.hovered() {
                     let at = r.right_center() - vec2(15., 0.);
                     art::icon_resp(ui, at, snapicon::Icon::ExternalLink, 12., theme::sub(), &resp);
@@ -1123,7 +1043,7 @@ impl App {
             if self.chatting && let Some(sel) = self.selected.clone() {
                 self.toggle_done(sel);
             }
-        } else if pressed(Modifiers::COMMAND, Key::Quote) {
+        } else if !self.guest() && pressed(Modifiers::COMMAND, Key::Quote) {
             let next = if self.cloud_mode {
                 self.desktop.local_target.unwrap_or(model_picker::SendTarget::Local)
             } else {
@@ -1256,9 +1176,10 @@ impl App {
             ),
             ("Toggle sidebar", Action::Sidebar),
             ("Toggle terminal", Action::Terminal),
-            ("IDE view (Devin)", Action::View(View::Editor)),
+            (guest::word("IDE view (Devin)", "Editor"), Action::View(View::Editor)),
             ("Split editor", Action::View(View::Split)),
             ("Bots", Action::View(View::Bots)),
+            ("Leadership", Action::View(View::Leaders)),
             ("Security", Action::View(View::Security)),
             ("Review pull requests", Action::View(View::Review)),
             ("Wiki", Action::View(View::Wiki)),
@@ -1353,6 +1274,15 @@ impl App {
             if !bot.archived {
                 choices.push((&bot.name, Action::LocalBot(i)));
             }
+        }
+        if self.guest() {
+            choices.retain(|(_, action)| match action {
+                Action::View(view) => !guest::devin_view(*view),
+                Action::Settings(tab) => !guest::devin_page(*tab),
+                Action::Tools(_) | Action::Analysis(_) | Action::CloudBot(_) => false,
+                Action::Hosted(path) => path.is_empty(),
+                _ => true,
+            });
         }
         choices.sort_by_key(|(_, action)| match action.group() {
             "" => 0,

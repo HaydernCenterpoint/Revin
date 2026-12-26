@@ -1,0 +1,73 @@
+namespace memory
+
+pub struct Match { pub card: Card, pub score: f64, pub hits: Vec<str>, pub worked: u64, pub failed: u64 }
+
+priv struct Place { text: str, weight: f64 }
+
+/// Where a word sits says how much it tells about the part.
+priv fn places(c: Card) -> Vec<Place> {
+    let paths: Vec<str> = []
+    for f in c.files { paths.push(f.path.clone()) }
+    [
+        Place { text: c.title.clone(), weight: 3.0 },
+        Place { text: std.text.join(c.keywords, " "), weight: 3.0 },
+        Place { text: c.solves.clone(), weight: 2.0 },
+        Place { text: std.text.join(paths, " "), weight: 1.0 },
+        Place { text: "${c.needs} ${c.adapt}", weight: 1.0 },
+    ]
+}
+
+priv fn weight_in(found: Vec<Place>, asked: str) -> f64 {
+    let best: f64 = 0.0
+    for place in found {
+        for w in words(place.text) {
+            let s = fits(asked, w) * place.weight
+            if s > best { best = s }
+        }
+    }
+    best
+}
+
+/// The parts that fit a task, best first. Rare words count more than words many cards share, and
+/// parts that worked elsewhere rise while parts that failed sink.
+pub fn find(all: Vec<Card>, uses: Vec<Reuse>, task: str, limit: u64) -> Vec<Match> {
+    let asked = key_words(task)
+    let out: Vec<Match> = []
+    if asked.is_empty() || all.is_empty() { return out }
+    let table: Vec<Vec<f64>> = []
+    for c in all {
+        let found = places(c)
+        let row: Vec<f64> = []
+        for w in asked { row.push(weight_in(found, w)) }
+        table.push(move row)
+    }
+    let rare: Vec<f64> = []
+    for w in 0..asked.len() {
+        let n: u64 = 0
+        for row in table { if row[w] > 0.0 { n = n + 1 } }
+        rare.push(1.0 + (all.len() - n).to_f64() / all.len().to_f64())
+    }
+    for i in 0..all.len() {
+        let score: f64 = 0.0
+        let hits: Vec<str> = []
+        for w in 0..asked.len() {
+            if table[i][w] > 0.0 {
+                score = score + table[i][w] * rare[w]
+                hits.push(asked[w].clone())
+            }
+        }
+        let enough = if asked.len() == 1 { 1u64 } else { 2u64 }
+        if hits.len() >= enough && hits.len() * 4 >= asked.len() {
+            let worked: u64 = 0
+            let failed: u64 = 0
+            for u in uses {
+                if u.id == all[i].id { if u.worked { worked = worked + 1 } else { failed = failed + 1 } }
+            }
+            let lift = 1.0 + 0.1 * std.num.min(worked, 3).to_f64() - 0.15 * std.num.min(failed, 3).to_f64()
+            out.push(Match { card: all[i].clone(), score: score * lift, hits: move hits, worked, failed })
+        }
+    }
+    out.sort_by({ (a: Match, b: Match) -> Ordering => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } })
+    out.truncate(std.num.min(limit, out.len()))
+    out
+}

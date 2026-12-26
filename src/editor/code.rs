@@ -10,9 +10,9 @@ use syntect::{
     parsing::SyntaxSet,
 };
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+pub(crate) static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 
-fn palette(light: bool) -> Theme {
+pub(crate) fn palette(light: bool) -> Theme {
     let mut theme = Theme::default();
     theme.settings.foreground = Some(if light { Color::BLACK } else { Color::WHITE });
     for (scope, day, night) in [

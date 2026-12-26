@@ -146,7 +146,7 @@ impl Surface {
                                 let output = self.output.clone();
                                 move |item, _, _| paste(item, &output)
                             })
-                            .aria_label(if *bot { "Message bot" } else { "Message Devin" }),
+                            .aria_label(if *bot { "Message bot" } else { crate::guest::word("Message Devin", "Message the agent") }),
                     )
                     .into_any_element(),
             };

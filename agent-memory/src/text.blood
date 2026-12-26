@@ -1,0 +1,83 @@
+namespace memory
+
+/// Words too common to say what a card is about, in English and in Vietnamese without accents.
+priv const COMMON: str = " a an and are as at be by for from how in is it of on or that the this to with we you i my do can use make need add la va cua cho co de khong mot cac nhung nay kia thi ma voi trong khi duoc bang vao ra toi ban lam can "
+
+/// The plain letter for an accented Latin one, `0` for a combining mark, `.None` for the rest.
+priv fn plain(c: u32) -> Option<u32> {
+    if c >= 0x300 && c <= 0x36F { return .Some(0) }
+    let low = if c >= 0xC0 && c <= 0xDE && c != 0xD7 { c + 32 } else { c }
+    let letter = if (low >= 0xE0 && low <= 0xE5) || low == 0x102 || low == 0x103 || (low >= 0x1EA0 && low <= 0x1EB7) { "a" }
+        else if low == 0xE7 { "c" }
+        else if low == 0x110 || low == 0x111 { "d" }
+        else if (low >= 0xE8 && low <= 0xEB) || (low >= 0x1EB8 && low <= 0x1EC7) { "e" }
+        else if (low >= 0xEC && low <= 0xEF) || low == 0x128 || low == 0x129 || (low >= 0x1EC8 && low <= 0x1ECB) { "i" }
+        else if low == 0xF1 { "n" }
+        else if (low >= 0xF2 && low <= 0xF6) || low == 0x1A0 || low == 0x1A1 || (low >= 0x1ECC && low <= 0x1EE3) { "o" }
+        else if (low >= 0xF9 && low <= 0xFC) || low == 0x168 || low == 0x169 || low == 0x1AF || low == 0x1B0 || (low >= 0x1EE4 && low <= 0x1EF1) { "u" }
+        else if low == 0xFD || low == 0xFF || (low >= 0x1EF2 && low <= 0x1EF9) { "y" }
+        else { "" }
+    if letter == "" { .None } else { .Some(letter.byte(0).to_u32()) }
+}
+
+/// Lower-case words with accents removed, so "Trạng thái" and "trang thai" are the same.
+pub fn words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let next = at + d.len
+        let whole: u32 = d.c
+        let c = plain(whole) ?? whole
+        if c >= 65 && c <= 90 { word.push_byte((c + 32).to_u8()) }
+        else if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { word.push_byte(c.to_u8()) }
+        else if c >= 0x370 && !(c >= 0x2000 && c <= 0x303F) { word.push_str(text[at..next]) }
+        else if c != 0 { flush(mut word, mut out) }
+        at = next
+    }
+    flush(mut word, mut out)
+    out
+}
+
+priv fn flush(mut word: std.bytes.Bytes, mut out: Vec<str>) {
+    if word.is_empty() { return }
+    out.push(word.to_str() ?? "")
+    word.clear()
+}
+
+/// The distinct words of a question that carry meaning.
+pub fn key_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in move words(text) {
+        if !COMMON.contains(" $w ") && !out.contains(w) { out.push(w) }
+    }
+    out
+}
+
+/// A short name safe to use as a file name on every system.
+pub fn slug(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for w in words(text) {
+        let dash = if out.is_empty() { 0u64 } else { 1u64 }
+        if out.len() + dash + w.len() > 48 { break }
+        if w.len() == ascii_len(w) {
+            if dash == 1 { out.push_byte(45) }
+            out.push_str(w)
+        }
+    }
+    if out.is_empty() { "item" } else { out.to_str() ?? "item" }
+}
+
+priv fn ascii_len(w: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..w.len() { if w.byte(i) < 128 { n = n + 1 } }
+    n
+}
+
+/// How well one word of a question fits one word of a card: whole, or the start of a longer word.
+pub fn fits(asked: str, has: str) -> f64 {
+    if asked == has { 1.0 }
+    else if asked.len() >= 4 && has.len() >= 4 && (has.starts_with(asked) || asked.starts_with(has)) { 0.6 }
+    else { 0.0 }
+}

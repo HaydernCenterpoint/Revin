@@ -22,6 +22,8 @@ const MAX_FRAME: usize = 256 * 1024;
 const REVIN: &str = "1414504150275719218";
 /// The pictures come from the repository, so nobody has to upload them.
 const PICTURES: &str = "https://raw.githubusercontent.com/HaydernCenterpoint/Revin/main/assets/discord";
+/// Discord keeps a picture for as long as its link stays the same. Raise this when a picture changes.
+const PICTURES_VERSION: u32 = 2;
 const HELP: &str = "https://discord.com/developers/applications";
 const WORDS: &str = "{status} {model} {agent} {tokens} {month} {sessions} {project}";
 
@@ -116,7 +118,7 @@ fn activity(settings: &Settings, now: &Now, started: i64, art: &HashSet<String>)
     // Pictures uploaded to the user's own application win over those of the repository.
     let otter = ART[now.mood];
     let picture = |name: &str| {
-        if art.contains(name) { name.to_owned() } else { format!("{PICTURES}/{name}.png") }
+        if art.contains(name) { name.to_owned() } else { format!("{PICTURES}/{name}.png?v={PICTURES_VERSION}") }
     };
     out["assets"] = json!({
         "large_image": picture(otter),
@@ -607,7 +609,7 @@ mod tests {
         let card = activity(&settings, &now(), 50, &HashSet::new());
         assert_eq!(card["details"], "In secret");
         assert!(card["state"].is_null() && card["timestamps"].is_null());
-        assert_eq!(card["assets"]["large_image"], format!("{PICTURES}/otter_working.png"));
+        assert_eq!(card["assets"]["large_image"], format!("{PICTURES}/otter_working.png?v={PICTURES_VERSION}"));
         assert_eq!(card["buttons"][0]["label"], "Get it");
         settings.link = "javascript:alert(1)".into();
         assert!(activity(&settings, &now(), 50, &art)["buttons"].is_null());

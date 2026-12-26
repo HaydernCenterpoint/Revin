@@ -148,6 +148,48 @@ struct PrLine {
     diff: Option<String>,
 }
 
+/// What was used today, this week and so on, above one bar for each of the last 30 days.
+fn token_overview(ui: &mut Ui, tokens: &tokens::Tokens, agent: Option<&str>) {
+    if tokens.is_empty() {
+        return;
+    }
+    let today = Local::now().date_naive();
+    let end = today + Days::new(1);
+    let daily = tokens.daily(agent, today - Days::new(29)..end);
+    let last = |days: usize| daily.iter().rev().take(days).map(|(_, count)| count.total()).sum::<u64>();
+    let all = tokens::sum(&tokens.models_of(agent, None)).total();
+    card_frame().inner_margin(16).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+        let step = row.width() / 4.;
+        let periods = [("Today", last(1)), ("Last 7 days", last(7)), ("Last 30 days", last(30)), ("All time", all)];
+        for (i, (label, total)) in periods.into_iter().enumerate() {
+            let at = row.left_top() + vec2(i as f32 * step, 0.);
+            text_fit(ui, at, label, 12., theme::sub(), step - 8.);
+            ui.painter().text(at + vec2(0., 18.), Align2::LEFT_TOP, tokens::short_number(total), semi(19.), theme::fg());
+        }
+        ui.add_space(10.);
+        let (chart, response) = ui.allocate_exact_size(vec2(ui.available_width(), 72.), Sense::hover());
+        let most = daily.iter().map(|(_, count)| count.total()).max().unwrap_or(0).max(1);
+        let step = chart.width() / daily.len() as f32;
+        let mut tip = None;
+        for (i, (day, count)) in daily.iter().enumerate() {
+            let left = chart.left() + i as f32 * step;
+            let height = (chart.height() * (count.total() as f64 / most as f64) as f32).max(2.);
+            let bar = rect(pos2(left, chart.bottom() - height), (step - 3.).max(1.), height);
+            let fill = if count.total() == 0 { theme::border() } else { theme::primary() };
+            ui.painter().rect_filled(bar, 2, fill);
+            if response.hover_pos().is_some_and(|at| (left..left + step).contains(&at.x)) {
+                let total = tokens::short_number(count.total());
+                tip = Some(format!("{}: {total} tokens, {} replies", day.format("%b %-d"), count.replies));
+            }
+        }
+        if let Some(tip) = tip {
+            response.on_hover_text(tip);
+        }
+    });
+}
+
 impl App {
     pub fn home(&mut self, ui: &mut Ui, area: Rect) {
         self.art.background(ui, area);
@@ -528,6 +570,9 @@ impl App {
         match folder_action {
             Some(model_picker::FolderAction::Select(dir)) => self.set_folder(dir),
             Some(model_picker::FolderAction::Pick) => self.pick_folder(),
+            Some(model_picker::FolderAction::Add(dir)) => self.add_folders(vec![dir]),
+            Some(model_picker::FolderAction::Drop(dir)) => self.drop_folder(&dir),
+            Some(model_picker::FolderAction::PickMore) => self.pick_more_folders(),
             Some(model_picker::FolderAction::Workspaces) => self.desktop.workspaces.open = true,
             Some(model_picker::FolderAction::OpenEditor) => self.goto_view(View::Editor),
             None => {}
@@ -819,11 +864,11 @@ impl App {
         let segments = [
             (
                 ActivitySource::Devin,
-                "Devin",
+                guest::word("Devin", "Local"),
                 "act_src_devin",
                 2.,
                 52.,
-                "Show Devin sessions, PRs, and local activity",
+                guest::word("Show Devin sessions, PRs, and local activity", "Show your sessions and local activity"),
             ),
             (
                 ActivitySource::Github,
@@ -1923,7 +1968,7 @@ impl App {
                                 RichText::new(if source == ActivitySource::Github {
                                     "No GitHub activity recorded on this day."
                                 } else {
-                                    "No Devin activity recorded on this day."
+                                    guest::word("No Devin activity recorded on this day.", "No activity recorded on this day.")
                                 })
                                 .size(11.5)
                                 .color(theme::sub()),
@@ -2103,11 +2148,12 @@ impl App {
             .map(|day| format!(" since {}", day.format("%b %-d, %Y")))
             .unwrap_or_default();
         resp.on_hover_text(format!(
-            "{} new input, {} output, {} read from cache, in {} replies.\nCounts Devin sessions on this computer{since}.",
+            "{} new input, {} output, {} read from cache, in {} replies.\nCounts sessions of {agents} on this computer{since}.",
             tokens::short_number(sum.input),
             tokens::short_number(sum.output),
             tokens::short_number(sum.cached),
             sum.replies,
+            agents = tokens.agents().collect::<Vec<_>>().join(", "),
         ));
         let shown = tokens::short_number((total as f64 * t as f64) as u64);
         let at = pos2(left, r.top() + 60.);
@@ -2182,19 +2228,36 @@ impl App {
     /// Every model with its tokens, on the analytics page.
     pub(super) fn token_table(&mut self, ui: &mut Ui) {
         self.desktop.tokens.refresh(ui.ctx());
-        ui.label(RichText::new("Tokens by model").font(semi(15.)));
+        ui.label(RichText::new("Tokens").font(semi(15.)));
         let tokens = &self.desktop.tokens;
         let since = tokens.since().map(|day| format!(" since {}", day.format("%b %-d, %Y")));
         ui.label(
             RichText::new(format!(
-                "Devin sessions on this computer{}. Cloud sessions and other agents are not included.",
-                since.unwrap_or_default()
+                "{} on this computer{}. {}",
+                guest::word("Devin, Claude Code, Codex and aicore", "Claude Code, Codex and aicore"),
+                since.unwrap_or_default(),
+                guest::word("Cloud sessions are not included, and Grok keeps no count.", "Grok keeps no count."),
             ))
             .color(theme::fg2()),
         );
         ui.add_space(6.);
         let id = ui.scope_id().with("token_table_all");
         let mut overall = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+        let agent_id = id.with("agent");
+        let mut agent = ui.data(|data| data.get_temp::<Option<String>>(agent_id)).flatten();
+        ui.horizontal_wrapped(|ui| {
+            if tokens.agents().count() > 1 {
+                for name in std::iter::once(None).chain(tokens.agents().map(Some)) {
+                    if ui.selectable_label(agent.as_deref() == name, name.unwrap_or("All agents")).clicked() {
+                        agent = name.map(str::to_owned);
+                        ui.data_mut(|data| data.insert_temp(agent_id, agent.clone()));
+                    }
+                }
+            }
+        });
+        ui.add_space(6.);
+        token_overview(ui, tokens, agent.as_deref());
+        ui.add_space(10.);
         ui.horizontal(|ui| {
             for (value, label) in [(false, "This month"), (true, "Overall")] {
                 if ui.selectable_label(overall == value, label).clicked() {
@@ -2204,7 +2267,7 @@ impl App {
             }
         });
         ui.add_space(6.);
-        let models = tokens.models((!overall).then(|| self.this_month()));
+        let models = tokens.models_of(agent.as_deref(), (!overall).then(|| self.this_month()));
         let rows = tokens::ranked(&models, |id| self.model_name(id));
         card_frame().inner_margin(16).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2212,7 +2275,7 @@ impl App {
                 let note = if tokens.loading() {
                     "Counting tokens…"
                 } else if tokens.failed {
-                    "Devin's session history could not be read"
+                    "No session history could be read"
                 } else {
                     "No tokens yet"
                 };

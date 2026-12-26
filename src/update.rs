@@ -62,6 +62,10 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
 }
 
 fn newer(candidate: &str, current: &str) -> bool {
+    // A finished version replaces the betas before it.
+    if let Some((base, _)) = current.split_once('-') {
+        return matches!((numbers(candidate), numbers(base)), (Some(a), Some(b)) if a >= b);
+    }
     matches!((numbers(candidate), numbers(current)), (Some(a), Some(b)) if a > b)
 }
 
@@ -321,6 +325,7 @@ mod tests {
 
     #[test]
     fn versions_compare_by_number() {
+        assert!(newer("0.2.10", "0.2.10-beta.1") && newer("0.2.11", "0.2.10-beta.1") && !newer("0.2.9", "0.2.10-beta.1"));
         assert!(newer("0.10.0", "0.9.9") && newer("v1.0.0", "0.9.9"));
         for (a, b) in [("0.2.0", "0.2.0"), ("0.1.9", "0.2.0"), ("1.0", "0.2.0"), ("1.0.0-rc", "0.2.0")] {
             assert!(!newer(a, b), "{a}");

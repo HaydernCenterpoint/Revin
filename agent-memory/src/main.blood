@@ -1,0 +1,29 @@
+namespace memory
+
+priv const USAGE: str = "agent-memory $VERSION\n\n  serve          answer agents over MCP on standard input\n  lead FOLDER    answer a leader over MCP, with its desk in FOLDER\n  list           show every saved part\n  find WORDS     search the saved parts\n  show ID        print a part with its files\n  work FOLDER    show the goals and handoffs of a project\n  forget ID      delete a part with its copies, a goal or a handoff\n\nParts are kept in AGENT_MEMORY_DIR, or .agent-memory in your home folder."
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { Refused, std.sys.IoError } {
+    let verb = if args.is_empty() { "" } else { args[0].clone() }
+    let rest = if args.len() > 1 { std.text.join(args.slice(1, args.len()), " ") } else { "" }
+    let dir = home()?
+    if verb == "serve" { serve(.Memory, dir)? }
+    else if verb == "lead" { serve(.Lead, rest)? }
+    else if verb == "answer" { serve(.Answer, rest)? }
+    else if verb == "list" {
+        for c in cards(dir) { std.sys.Stdio.write_out("${c.id}\n  ${c.title}: ${c.solves}\n  ${c.project}\n")? }
+    }
+    else if verb == "find" { std.sys.Stdio.write_out(show_matches(find(cards(dir), reuses(dir), rest, 5)))? }
+    else if verb == "show" { std.sys.Stdio.write_out(show_part(dir, rest, [])?)? }
+    else if verb == "work" { std.sys.Stdio.write_out("${resume(dir, rest, std.sys.Clock.wall().ns)?}\n")? }
+    else if verb == "forget" { forget(dir, rest)?; std.sys.Stdio.write_out("Deleted $rest\n")? }
+    else { std.sys.Stdio.write_out("$USAGE\n")? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())?; 0 } catch {
+            Refused { why } => { std.sys.Stdio.eprintln("agent-memory: $why"); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("agent-memory: $path: $kind"); 1 }
+        }
+    }
+}

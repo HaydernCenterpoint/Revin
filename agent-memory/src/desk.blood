@@ -1,0 +1,196 @@
+namespace memory
+
+// What a leader keeps between conversations: rules, a plan, goals and questions for the user.
+
+pub const MAX_PAGE: u64 = 12_000
+
+/// The leader's own rules, the rules for its team, and its plan.
+priv fn page_file(page: str) -> str fails { Refused } {
+    if page == "rules" { "RULES.md" }
+    else if page == "crew" { "CREW.md" }
+    else if page == "notes" { "NOTES.md" }
+    else { fail Refused { why: "`page` is rules, crew or notes." } }
+}
+
+pub fn read_page(dir: str, page: str) -> str needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.read_text(std.path.join(dir, page_file(page)?)) ?? ""
+}
+
+pub fn write_page(dir: str, page: str, text: str) needs { std.sys.Fs } fails { Refused } {
+    let file = page_file(page)?
+    if text.len() > MAX_PAGE { fail Refused { why: "Keep it under 12000 characters. Remove what is no longer true." } }
+    if find_secret(text) is .Some(kind) { fail Refused { why: "The text contains $kind. Say where it is stored instead." } }
+    folder(dir)?
+    put(std.path.join(dir, file), text)?
+}
+
+/// Something only the user can decide. The app shows it until it is answered.
+@derive(std.Json, Eq, Show)
+pub struct Question { pub id: str, pub text: str, pub choices: Vec<str> = [], pub at_ns: i64 = 0 }
+
+pub fn ask_user(dir: str, text: str, choices: Vec<str>, now_ns: i64) -> Question needs { std.sys.Fs } fails { Refused } {
+    let said = text.trim()
+    if said.is_empty() || said.len() > 600 { fail Refused { why: "Ask one question of at most 600 characters." } }
+    if choices.len() > 4 { fail Refused { why: "Offer at most 4 choices." } }
+    for c in choices { if c.trim().is_empty() || c.len() > 60 { fail Refused { why: "Every choice needs a short label of at most 60 characters." } } }
+    let q = Question { id: "question-${(now_ns / 1000).to_u64()}", text: said.clone(), choices: choices.clone(), at_ns: now_ns }
+    folder(std.path.join(dir, "questions"))?
+    put(at(dir, "questions", "${q.id}.json"), std.json.encode(q))?
+    q
+}
+
+@derive(std.Json, Show)
+pub struct Point { pub value: f64, pub at_ns: i64 = 0 }
+
+/// Something to reach. With a number it is measured, otherwise `proof` says what shows that it is done.
+@derive(std.Json, Show)
+pub struct Aim {
+    pub id: str
+    pub title: str
+    pub proof: str
+    pub measured: bool = false
+    pub unit: str = ""
+    pub baseline: f64 = 0.0
+    pub target: f64 = 0.0
+    /// The oldest first.
+    pub points: Vec<Point> = []
+    pub note: str = ""
+    /// `active`, `reached` or `dropped`.
+    pub state: str = "active"
+    pub at_ns: i64 = 0
+}
+
+@derive(std.Json)
+pub struct NewAim {
+    pub title: str
+    pub proof: str
+    pub measured: bool = false
+    pub unit: str = ""
+    pub baseline: f64 = 0.0
+    pub target: f64 = 0.0
+}
+
+pub fn aims(dir: str) -> Vec<Aim> needs { std.sys.Fs } {
+    let out: Vec<Aim> = []
+    for text in read_all(std.path.join(dir, "goals")) {
+        match try std.json.decode<Aim>(text) { .Ok(a) => out.push(a), .Err(_) => () }
+    }
+    out.sort_by({ (a: Aim, b: Aim) -> Ordering => a.at_ns.cmp(b.at_ns) })
+    out
+}
+
+pub fn set_aim(dir: str, a: NewAim, now_ns: i64) -> Aim needs { std.sys.Fs } fails { Refused } {
+    if a.title.trim().is_empty() || a.proof.trim().is_empty() { fail Refused { why: "Give the goal a title and say what proves that it is reached." } }
+    if a.title.len() > 120 || a.proof.len() > 600 { fail Refused { why: "Keep the title under 120 and the proof under 600 characters." } }
+    if a.measured && a.baseline == a.target { fail Refused { why: "A measured goal needs a `baseline` that differs from its `target`. Measure first." } }
+    let made = Aim {
+        id: "goal-${slug(a.title)}-${(now_ns / 1000).to_u64()}", title: a.title.trim(), proof: a.proof.trim(), measured: a.measured, unit: a.unit.trim(),
+        baseline: a.baseline, target: a.target, points: if a.measured { [Point { value: a.baseline, at_ns: now_ns }] } else { [] }, at_ns: now_ns,
+    }
+    folder(std.path.join(dir, "goals"))?
+    put(at(dir, "goals", "${made.id}.json"), std.json.encode(made))?
+    made
+}
+
+@derive(std.Json)
+pub struct Progress {
+    pub goal: str
+    pub note: str
+    pub value: Option<f64> = .None
+    pub state: str = "active"
+}
+
+pub fn report_aim(dir: str, p: Progress, now_ns: i64) needs { std.sys.Fs } fails { Refused } {
+    if p.state != "active" && p.state != "reached" && p.state != "dropped" { fail Refused { why: "`state` is active, reached or dropped." } }
+    if p.note.trim().is_empty() || p.note.len() > 600 { fail Refused { why: "Say in at most 600 characters what changed." } }
+    for a in aims(dir) {
+        if a.id == p.goal {
+            let points = a.points.clone()
+            match p.value {
+                .Some(v) => { if a.measured { points.push(Point { value: v, at_ns: now_ns }) } }
+                .None => ()
+            }
+            if points.len() > 60 { points = points.slice(points.len() - 60, points.len()) }
+            let next = Aim {
+                id: a.id.clone(), title: a.title.clone(), proof: a.proof.clone(), measured: a.measured, unit: a.unit.clone(), baseline: a.baseline,
+                target: a.target, points: points, note: p.note.trim(), state: p.state.clone(), at_ns: a.at_ns,
+            }
+            put(at(dir, "goals", "${a.id}.json"), std.json.encode(next))?
+            return
+        }
+    }
+    fail Refused { why: "No goal has the id ${p.goal}. See check_work." }
+}
+
+pub fn aims_text(dir: str) -> str needs { std.sys.Fs } {
+    let out = ""
+    for a in aims(dir) {
+        if a.state == "active" {
+            let now = if a.points.is_empty() { a.baseline } else { a.points[a.points.len() - 1].value }
+            let number = if a.measured { " · now $now, target ${a.target} ${a.unit}" } else { "" }
+            out.push("- ${a.title}$number · proof: ${a.proof} (id: ${a.id})\n")
+        }
+    }
+    out
+}
+
+/// The pages and goals, for the start of a conversation.
+pub fn desk_text(dir: str) -> str needs { std.sys.Fs } {
+    let rules = read_page(dir, "rules") ?? ""
+    let notes = read_page(dir, "notes") ?? ""
+    let goals = aims_text(dir)
+    let out = ""
+    if rules.trim() != "" { out.push("\n\nYour rules, agreed with the user:\n$rules") }
+    if notes.trim() != "" { out.push("\n\nYour plan and notes from before. Check what may have changed:\n$notes") }
+    if goals != "" { out.push("\n\nActive goals:\n$goals") }
+    out
+}
+
+pub const DESK_TOOLS: str = r#"{"name":"write_page","description":"Keep a page of your desk, which stays between conversations. `rules`: how you work, such as what needs the user's approval. `crew`: rules that every member gets with every piece of work. `notes`: your plan, what is done and what comes next. Replaces the whole page, so read it first when you only add something.","inputSchema":{"type":"object","properties":{"page":{"type":"string","enum":["rules","crew","notes"]},"text":{"type":"string","description":"The whole page, in Markdown."}},"required":["page","text"]}},
+{"name":"read_page","description":"Read a page of your desk.","inputSchema":{"type":"object","properties":{"page":{"type":"string","enum":["rules","crew","notes"]}},"required":["page"]},"annotations":{"readOnlyHint":true}},
+{"name":"ask_user","description":"Ask the user for a decision that is theirs: spending, publishing, merging, or something that cannot be undone. It waits on a card and the answer comes to you later, so go on with other work.","inputSchema":{"type":"object","properties":{"question":{"type":"string","description":"One question with what the user needs to decide."},"choices":{"type":"array","items":{"type":"string"},"description":"Up to 4 short answers."}},"required":["question"]}},
+{"name":"set_goal","description":"Set a goal that you work toward and report on. Use `measured` with `baseline` and `target` for a number you can measure.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"proof":{"type":"string","description":"What proves that it is reached, such as a command and its result."},"measured":{"type":"boolean"},"unit":{"type":"string"},"baseline":{"type":"number","description":"Measured now."},"target":{"type":"number"}},"required":["title","proof"]}},
+{"name":"report_goal","description":"Report progress on a goal. Only give a `value` that was measured, and only `reached` when the proof was seen.","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Its id."},"note":{"type":"string"},"value":{"type":"number"},"state":{"type":"string","enum":["active","reached","dropped"]}},"required":["goal","note"]}},
+"#
+
+@derive(std.Json)
+priv struct PageArgs { page: str, text: str = "" }
+
+@derive(std.Json)
+priv struct QuestionArgs { question: str, choices: Vec<str> = [] }
+
+/// Answers the tools of this file. `.None` when the tool is not one of them.
+pub fn desk_call(dir: str, name: str, args: std.json.Cursor, now_ns: i64) -> Option<str> needs { std.sys.Fs } fails { Refused, std.json.Bad } {
+    if name == "write_page" {
+        let a = args.decode<PageArgs>()?
+        write_page(dir, a.page, a.text)?
+        return .Some("Kept.")
+    }
+    if name == "read_page" {
+        let text = read_page(dir, args.decode<PageArgs>()?.page)?
+        return .Some(if text == "" { "This page is empty." } else { text })
+    }
+    if name == "ask_user" {
+        let a = args.decode<QuestionArgs>()?
+        let q = ask_user(dir, a.question, a.choices, now_ns)?
+        return .Some("Asked. id: ${q.id}. The answer comes to you later.")
+    }
+    if name == "set_goal" {
+        let a = set_aim(dir, args.decode<NewAim>()?, now_ns)?
+        return .Some("Set. id: ${a.id}")
+    }
+    if name == "report_goal" {
+        report_aim(dir, args.decode<Progress>()?, now_ns)?
+        return .Some("Kept.")
+    }
+    .None
+}
+
+pub fn desk_usage(name: str) -> str {
+    if name == "write_page" { "write_page takes `page`, which is rules, crew or notes, and `text`." }
+    else if name == "read_page" { "read_page takes `page`, which is rules, crew or notes." }
+    else if name == "ask_user" { "ask_user takes `question` and optionally `choices`, a list of texts." }
+    else if name == "set_goal" { "set_goal takes `title` and `proof`, and optionally `measured`, `unit`, `baseline` and `target`." }
+    else if name == "report_goal" { "report_goal takes `goal`, an id, and `note`, and optionally `value`, a number, and `state`." }
+    else { "" }
+}

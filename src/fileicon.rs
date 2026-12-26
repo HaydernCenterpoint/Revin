@@ -148,7 +148,7 @@ fn program(command: &str) -> Option<&'static str> {
     })
 }
 
-fn raster(svg: &str, side: u32) -> Option<ColorImage> {
+pub(crate) fn raster(svg: &str, side: u32) -> Option<ColorImage> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(side, side)?;

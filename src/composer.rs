@@ -181,8 +181,8 @@ impl App {
         let steers = self.chat.supports_steering && !self.prefs.desktop.queue;
         let queue_hint = running_cloud && !steers && !self.chat.stopped;
         let hint = match (desktop, home) {
-            (false, true) => "What should Devin work on?",
-            (false, false) => "Ask Devin a follow-up",
+            (false, true) => guest::word("What should Devin work on?", "What should the agent work on?"),
+            (false, false) => guest::word("Ask Devin a follow-up", "Ask a follow-up"),
             (true, true) if self.send_target() == SendTarget::Cloud => {
                 "Describe a task. Devin works on it in the cloud."
             }
@@ -190,7 +190,7 @@ impl App {
             _ if !self.chat.waiting && self.chat.supports_shell => "Ask a question or give direction, or run a !command",
             _ if !self.chat.waiting => "Ask a question or give direction",
             _ if !steers && !self.chat.stopped => "Send to the queue",
-            _ => "Guide Devin while it works",
+            _ => guest::word("Guide Devin while it works", "Guide the agent while it works"),
         };
         let enter_send = {
             let prompt_hint = if queue_hint { "Send to the queue (Ctrl+Enter)" } else { hint };

@@ -22,6 +22,9 @@ pub struct ToolFile {
     pub counts: Option<(usize, usize)>,
 }
 
+/// Starts the list of folders for an agent that cannot take them with the session.
+const FOLDERS: &str = "\n\nThis session also works in these folders. Use whole paths for them:\n";
+
 const LIVE_LIMIT: usize = 64 * 1024;
 
 /// What a terminal would show: no escape sequences, and progress lines overwrite themselves.
@@ -263,6 +266,11 @@ pub struct Chat {
     pub queue_paused: bool,
     pub queue_manager: Option<crate::sessions::QueueManager>,
     pub servers: Vec<Value>,
+    /// Folders the session works in besides its working directory.
+    pub folders: Vec<std::path::PathBuf>,
+    /// The agent takes them with the session. Others are told in the first message.
+    takes_folders: bool,
+    told_folders: bool,
     pub id: Option<String>,
     pub title: String,
     pub web_url: String,
@@ -566,6 +574,16 @@ impl Chat {
         self.items.is_empty() && self.pending.is_empty() && self.title == super::NEW_SESSION
     }
 
+    /// What a message says, without the names of its files. They stay when there is nothing else.
+    pub fn prompt_text(body: &str) -> &str {
+        match body.rsplit_once("\n[Attached: ") {
+            Some((text, names)) if names.ends_with(']') => {
+                if text.trim().is_empty() { &names[..names.len() - 1] } else { text }
+            }
+            _ => body,
+        }
+    }
+
     pub fn prompt(
         &mut self,
         prompt: String,
@@ -581,6 +599,7 @@ impl Chat {
             let local = !matches!(self.backend, Backend::Cloud | Backend::Remote(_));
             crate::attachments::prompt_blocks(query, attachments, local)
         };
+        let blocks = self.with_folders(blocks);
         if let Some(edit) = &mut self.inline_edit {
             if edit.attached(attachments) {
                 edit.response_start = Some(self.items.len() + 1);
@@ -614,6 +633,16 @@ impl Chat {
                 "prompt": blocks
             }
         })
+    }
+
+    /// Tells an agent that knows only one folder about the others, once.
+    fn with_folders(&mut self, mut blocks: Vec<Value>) -> Vec<Value> {
+        if self.folders.is_empty() || self.takes_folders || std::mem::replace(&mut self.told_folders, true) {
+            return blocks;
+        }
+        let list: Vec<String> = self.folders.iter().map(|dir| dir.display().to_string()).collect();
+        blocks.push(json!({ "type": "text", "text": format!("{FOLDERS}{}", list.join("\n")) }));
+        blocks
     }
 
     /// What the user typed into this session. `!git status` runs the command itself, without a model.
@@ -710,7 +739,7 @@ impl Chat {
         };
         let mut params = json!({
             "cwd": cwd_val,
-            "additionalDirectories": [],
+            "additionalDirectories": if self.takes_folders { json!(self.folders) } else { json!([]) },
             "mcpServers": self.servers
         });
         let method = if let Some(id) = &self.id {
@@ -732,9 +761,13 @@ impl Chat {
         self.stop_subagents();
         for item in &mut self.items {
             if let ChatItem::User(body) = item
-                && let Some(message) = crate::import::readable(body)
             {
-                *body = message.to_owned();
+                if let Some(message) = crate::import::readable(body) {
+                    *body = message.to_owned();
+                }
+                if let Some(at) = body.find(FOLDERS) {
+                    body.truncate(at);
+                }
             }
         }
         if self.id.is_none() {
@@ -899,7 +932,7 @@ impl Chat {
                     .or_else(|| err["data"].as_str())
                     .or_else(|| err["message"].as_str())
                     .unwrap_or("Could not update session setting");
-                if !detail.starts_with("Unknown configId:") {
+                if !detail.starts_with("Unknown configId:") && !detail.starts_with("Unknown config_id:") {
                     self.items.push(ChatItem::Notice(detail.to_string()));
                 }
                 return Ok(vec![]);
@@ -1001,6 +1034,8 @@ impl Chat {
                     msg["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
                 self.supports_undo =
                     msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/revert"] == true;
+                self.takes_folders =
+                    msg["result"]["agentCapabilities"]["sessionCapabilities"]["additionalDirectories"].is_object();
                 self.supports_shell = matches!(self.backend, Backend::Local)
                     && msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/userShellCommand"] == true;
                 self.supports_steering =
@@ -1130,6 +1165,19 @@ impl Chat {
 
     /// Shows an image block once per turn. Agents repeat a tool's content with every update.
     fn push_image(&mut self, block: &Value, mine: bool) {
+        if block["type"] == "resource_link" {
+            // A file the agent made. Only ones on this computer are shown.
+            let url = block["uri"].as_str().unwrap_or_default();
+            let Some(path) = crate::pictures::local_path(url).filter(|path| crate::media::is_media(path)) else { return };
+            let name = block["name"].as_str().unwrap_or_default().replace(['[', ']', '\n'], " ");
+            let line = format!("![{name}](<{}>)", path.display().to_string().replace('\\', "/"));
+            let shown = self.items.iter().rev().take_while(|item| !matches!(item, ChatItem::User(_)))
+                .any(|item| matches!(item, ChatItem::Assistant(body) if body.contains(&line)));
+            if !shown && !mine {
+                self.items.push(ChatItem::Assistant(line));
+            }
+            return;
+        }
         let data = match block["type"].as_str() {
             Some("image") => &block["data"],
             Some("resource")
@@ -1421,6 +1469,37 @@ mod tests {
         assert_eq!(file.path, "src/lib.rs");
         assert_eq!(file.counts, Some((2, 1)));
         assert_eq!(tool.output, "diff src/lib.rs\n-b\n+è\n+x\n");
+    }
+
+    #[test]
+    fn other_folders_go_with_the_session_or_the_first_message() {
+        let start = |capabilities: Value| {
+            let mut chat = Chat { folders: vec!["/work/api".into()], ..Default::default() };
+            let answer = json!({"id": 1, "result": {"agentCapabilities": capabilities}});
+            let new = chat.handle(answer, Path::new("/work/shop")).unwrap();
+            (chat, new[0]["params"]["additionalDirectories"].clone())
+        };
+        let (mut chat, sent) = start(json!({"sessionCapabilities": {"additionalDirectories": {}}}));
+        assert_eq!(sent, json!(["/work/api"]));
+        assert_eq!(chat.prompt("hi".into(), &[])["params"]["prompt"].as_array().unwrap().len(), 1);
+
+        let (mut chat, sent) = start(json!({}));
+        assert_eq!(sent, json!([]));
+        let first = chat.prompt("hi".into(), &[])["params"]["prompt"].clone();
+        assert!(first[1]["text"].as_str().unwrap().ends_with("/work/api"));
+        assert!(matches!(&chat.items[0], ChatItem::User(text) if text == "hi"));
+        assert_eq!(chat.prompt("again".into(), &[])["params"]["prompt"].as_array().unwrap().len(), 1);
+        // The agent repeats it with the old messages, and it is not something the user wrote.
+        chat.items = vec![ChatItem::User(format!("hi{}", first[1]["text"].as_str().unwrap()))];
+        chat.session_ready(&json!({"sessionId": "s"})).unwrap();
+        assert!(matches!(&chat.items[0], ChatItem::User(text) if text == "hi"));
+    }
+
+    #[test]
+    fn file_names_stay_out_of_the_message() {
+        assert_eq!(Chat::prompt_text("look\nhere\n[Attached: Pasted image, a.pdf]"), "look\nhere");
+        assert_eq!(Chat::prompt_text("\n[Attached: a.pdf]"), "a.pdf");
+        assert_eq!(Chat::prompt_text("why\n[Attached: x] is shown"), "why\n[Attached: x] is shown");
     }
 
     #[test]

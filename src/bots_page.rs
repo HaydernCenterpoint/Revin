@@ -806,7 +806,7 @@ fn cog_caption(cog: usize, tab: u8) -> &'static str {
 }
 
 /// A picture cropped to a square of at most 512 pixels.
-fn square_png(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn square_png(path: &Path) -> Option<Vec<u8>> {
     let image = image::load_from_memory(&fs::read(path).ok()?).ok()?;
     let side = image.width().min(image.height());
     let (x, y) = ((image.width() - side) / 2, (image.height() - side) / 2);
@@ -2139,6 +2139,7 @@ impl App {
                             if enter_t < 1. {
                                 ui.add_space((1. - enter_t) * 8.);
                             }
+                            let body = agent::Chat::prompt_text(body);
                             let max_w = (col_w * 0.66).max(120.);
                             let content_w = bubble.width(ui, body, max_w);
                             let outer_w = content_w + 28.;
@@ -2404,7 +2405,7 @@ impl App {
                                     {
                                         ui.add_space(6.);
                                         ui.set_max_width((col_w - 86.).max(160.));
-                                        thinking::show(ui, thought, true);
+                                        thinking::show(ui, thought, true, None);
                                     }
                                 });
                             });

@@ -1,7 +1,8 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
 mod connection;
-mod dictation;
+pub(crate) mod dictation;
 pub(super) mod panes;
+pub(crate) mod leaders;
 pub(crate) mod swarm;
 mod queue;
 pub(super) mod sleep;
@@ -394,6 +395,7 @@ impl App {
             self.speaker.speak(&voice::speakable(body));
         }
         let visible = matches!(self.view, View::Sessions | View::Split);
+        let members = self.member_tabs();
         updates.push((&self.chat, &mut self.selected, changes, visible));
         for tab in &mut self.background {
             tab.terminal.poll();
@@ -450,7 +452,7 @@ impl App {
                 } else {
                     "Needs permission"
                 }
-            } else if changes.finished && !changes.failed && !chat.stopped && p.show_finished {
+            } else if changes.finished && !changes.failed && !chat.stopped && p.show_finished && !members.contains(&chat.tab_id) {
                 "Finished"
             } else {
                 continue;
@@ -902,8 +904,12 @@ impl App {
         let query = self.search.to_lowercase();
         let reply = self.chat.last_reply();
         let mut share = None;
+        let led = self.leader_tabs();
         for (i, tab) in self.background.iter().enumerate() {
             let chat = &tab.chat;
+            if tab.chatting && (led.contains(&chat.tab_id) && query.is_empty() || self.is_led(&tab.folder)) {
+                continue;
+            }
             if !query.is_empty()
                 && !tab.title().to_lowercase().contains(&query)
                 && !chat.matches_text(&query)

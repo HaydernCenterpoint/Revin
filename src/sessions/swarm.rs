@@ -65,7 +65,7 @@ impl Engine {
     }
 }
 
-fn paid(name: &str) -> bool {
+pub(super) fn paid(name: &str) -> bool {
     ["lightning", "priority", "ultrafast", "fast-mode"].iter().any(|word| name.contains(word))
 }
 
@@ -253,7 +253,7 @@ fn light_config(dir: &Path) -> PathBuf {
     dir.join(".devin").join("config.local.json")
 }
 
-fn make_light(dir: &Path) {
+pub(super) fn make_light(dir: &Path) {
     let file = light_config(dir);
     if !file.exists() && fs::create_dir_all(dir.join(".devin")).is_ok() {
         let _ = fs::write(file, LIGHT);
@@ -261,7 +261,7 @@ fn make_light(dir: &Path) {
 }
 
 /// The setting is only for the worker and must not end up in the user's project.
-fn drop_light(dir: &Path) {
+pub(super) fn drop_light(dir: &Path) {
     let file = light_config(dir);
     if fs::read_to_string(&file).is_ok_and(|text| text == LIGHT) {
         let _ = fs::remove_file(file);
@@ -373,7 +373,7 @@ fn parse_plan(reply: &str) -> Option<Vec<Task>> {
     (!tasks.is_empty()).then_some(tasks)
 }
 
-fn overlap(a: &[String], b: &[String]) -> bool {
+pub(super) fn overlap(a: &[String], b: &[String]) -> bool {
     let inside = |file: &str, dir: &str| {
         let dir = dir.trim_end_matches('/');
         file == dir || file.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
@@ -545,7 +545,7 @@ fn short_hash(hash: &str) -> &str {
     hash.get(..12).unwrap_or(hash)
 }
 
-fn last_reply(chat: &Chat) -> String {
+pub(super) fn last_reply(chat: &Chat) -> String {
     let replies = chat.items.iter().rev().take_while(|item| !matches!(item, ChatItem::User(_)));
     let mut parts: Vec<&str> = replies
         .filter_map(|item| match item {
@@ -558,7 +558,7 @@ fn last_reply(chat: &Chat) -> String {
 }
 
 /// How a turn ended: still going, fine, or why not.
-fn turn(chat: Option<&Chat>, connected: bool) -> Option<Result<String, String>> {
+pub(super) fn turn(chat: Option<&Chat>, connected: bool) -> Option<Result<String, String>> {
     let Some(chat) = chat else {
         return Some(Err("Its tab was closed".into()));
     };
@@ -577,10 +577,10 @@ fn turn(chat: Option<&Chat>, connected: bool) -> Option<Result<String, String>> 
     Some(Ok(last_reply(chat)))
 }
 
-const GO_ON: &str = "Your last turn was cut off. Go on where you stopped, and finish as you were asked.";
+pub(super) const GO_ON: &str = "Your last turn was cut off. Go on where you stopped, and finish as you were asked.";
 
 /// Failures of the model or the network that are usually gone a moment later.
-fn passing(error: &str) -> bool {
+pub(super) fn passing(error: &str) -> bool {
     let error = error.to_lowercase();
     let lasting = ["quota", "credit", "billing", "sign in", "log in", "unauthorized", "stopped by you"];
     let short = [
@@ -603,7 +603,7 @@ fn doing(chat: &Chat) -> String {
 }
 
 impl App {
-    fn swarm_tab(&self, id: u64) -> Option<(&Chat, bool)> {
+    pub(crate) fn swarm_tab(&self, id: u64) -> Option<(&Chat, bool)> {
         if id == 0 {
             return None;
         }
@@ -614,7 +614,7 @@ impl App {
         Some((&tab.chat, tab.transport.is_some()))
     }
 
-    fn swarm_send(&mut self, id: u64, prompt: String) {
+    pub(super) fn swarm_send(&mut self, id: u64, prompt: String) {
         let (chat, transport) = if self.chat.tab_id == id {
             (&mut self.chat, &self.transport)
         } else if let Some(tab) = self.background.iter_mut().find(|tab| tab.chat.tab_id == id) {
@@ -629,17 +629,19 @@ impl App {
     }
 
     /// Opens a session in the background. Its prompt is sent later, once its model is confirmed.
-    fn swarm_session(
+    pub(super) fn swarm_session(
         &mut self,
         folder: &Path,
         title: String,
         model: &str,
         mode: &str,
         parent: Option<u64>,
+        session: Option<String>,
     ) -> Result<u64, String> {
-        let transport = Transport::start(self.ctx.clone(), folder, Some(model))
+        let first = Some(model).filter(|model| session.is_none() && !model.is_empty());
+        let transport = Transport::start(self.ctx.clone(), folder, first)
             .map_err(|e| format!("Could not start Devin: {e}"))?;
-        let mut chat = Chat::new(Backend::Local, None, title);
+        let mut chat = Chat::new(Backend::Local, session, title);
         chat.desired_mode = mode.to_owned();
         chat.desired_model = model.to_owned();
         chat.parent = parent;
@@ -662,7 +664,7 @@ impl App {
     }
 
     /// Frees a finished session's process. The session itself stays in the list.
-    fn swarm_close(&mut self, id: u64) {
+    pub(super) fn swarm_close(&mut self, id: u64) {
         self.background.retain(|tab| tab.chat.tab_id != id || !tab.draft.is_empty());
     }
 
@@ -741,7 +743,7 @@ impl App {
                 (swarm.repo, swarm.base, swarm.dirty) = (repo, base, dirty);
                 let title = format!("Swarm: {}", short(&swarm.goal, 48));
                 let model = Engine::Full.model(false, &self.catalog.models).unwrap_or_default();
-                match self.swarm_session(&swarm.lead_dir(), title, &model, &swarm.mode, None) {
+                match self.swarm_session(&swarm.lead_dir(), title, &model, &swarm.mode, None, None) {
                     Ok(tab) => {
                         swarm.lead = tab;
                         swarm.stage = Stage::Planning;
@@ -802,7 +804,7 @@ impl App {
             return;
         };
         let title = task.title.clone();
-        match self.swarm_session(&dir, title, &model, &swarm.mode, Some(swarm.lead)) {
+        match self.swarm_session(&dir, title, &model, &swarm.mode, Some(swarm.lead), None) {
             Ok(tab) => {
                 task.tab = tab;
                 task.state = State::Starting;
@@ -1001,10 +1003,15 @@ impl App {
         }
         swarm.stage = Stage::Failed("Stopped by you".into());
         swarm.interrupted = None;
+        tabs.into_iter().for_each(|tab| self.cancel_tab(tab));
+    }
+
+    /// Ends the turn of a session.
+    pub(super) fn cancel_tab(&mut self, id: u64) {
         for (chat, transport) in std::iter::once((&mut self.chat, &self.transport))
             .chain(self.background.iter_mut().map(|tab| (&mut tab.chat, &tab.transport)))
         {
-            if tabs.contains(&chat.tab_id) && chat.waiting
+            if chat.tab_id == id && chat.waiting
                 && let Some(transport) = transport
             {
                 chat.stopped = true;

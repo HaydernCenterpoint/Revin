@@ -1195,7 +1195,7 @@ impl App {
                 self.attach_ide_context(&ic);
                 let label = ic.label();
                 if !label.is_empty() {
-                    self.notice = format!("Attached {label} to Devin context");
+                    self.notice = format!("Attached {label} to the prompt");
                 }
             }
             IdeAction::ToggleAi => {
@@ -1226,7 +1226,7 @@ impl App {
             (
                 "ide_ly_right",
                 2u8,
-                "Toggle Devin AI panel (Ctrl+Alt+D)",
+                guest::word("Toggle Devin AI panel (Ctrl+Alt+D)", "Toggle AI panel (Ctrl+Alt+D)"),
                 self.ide.ai_open,
                 2u8,
             ),
@@ -1446,7 +1446,7 @@ impl App {
                 .x
                 .clamp(min_l + sw * 0.5, max_r - sw * 0.5);
             let sr = Rect::from_center_size(pos2(scx, y), vec2(sw, 24.));
-            let sresp = hit(ui, sr, "ide_tb_search").on_hover_text("Go to file in Devin (Ctrl+P)");
+            let sresp = hit(ui, sr, "ide_tb_search").on_hover_text(guest::word("Go to file in Devin (Ctrl+P)", "Go to file (Ctrl+P)"));
             p.rect_filled(sr, 6, theme::surface());
             p.rect_stroke(sr, 6, Stroke::new(1., theme::border()), StrokeKind::Inside);
             art::glyph(&p, pos2(sr.left() + 14., y), '\u{e721}', 11., theme::sub());
@@ -1472,7 +1472,7 @@ impl App {
 
             // Devin mark button right beside the search bar (toggles / focuses Devin AI).
             let dr = Rect::from_center_size(pos2(sr.right() + 16., y), vec2(24., 24.));
-            let dresp = hit(ui, dr, "ide_tb_devin").on_hover_text("Toggle Devin AI panel");
+            let dresp = hit(ui, dr, "ide_tb_devin").on_hover_text(guest::word("Toggle Devin AI panel", "Toggle AI panel"));
             art::revin_logo_sized(&p, dr.center(), 16., if self.ide.ai_open || dresp.hovered() { theme::fg() } else { theme::sub() });
             if dresp.clicked() {
                 self.ide.ai_open = !self.ide.ai_open;
@@ -1643,19 +1643,19 @@ impl App {
         let tab_title = if self.chatting && !self.chat.title.is_empty() {
             self.chat.title.clone()
         } else {
-            format!("Devin {target_word} Session")
+            format!("{}{target_word} Session", guest::word("Devin ", ""))
         };
 
         // Right-hand tab strip icons: History (clock), More (...), Close (x).
         let close_r = Rect::from_center_size(pos2(hdr.right() - 16., cy), vec2(22., 22.));
-        let close_btn = hit(ui, close_r, "ide_ai_close").on_hover_text("Close Devin panel");
+        let close_btn = hit(ui, close_r, "ide_ai_close").on_hover_text(guest::word("Close Devin panel", "Close panel"));
         art::icon_resp(ui, close_r.center(), snapicon::Icon::Close, 11.5, theme::sub(), &close_btn);
         if close_btn.clicked() {
             self.ide.ai_open = false;
         }
 
         let more_r = Rect::from_center_size(pos2(close_r.left() - 14., cy), vec2(22., 22.));
-        let more_btn = hit(ui, more_r, "ide_ai_more").on_hover_text("More Devin & IDE actions");
+        let more_btn = hit(ui, more_r, "ide_ai_more").on_hover_text(guest::word("More Devin & IDE actions", "More actions"));
         art::icon_resp(ui, more_r.center(), snapicon::Icon::More, 12.5, theme::sub(), &more_btn);
         let mut more_pick: Option<u8> = None;
         motion::menu_end(&more_btn, 226., |ui| {
@@ -1685,6 +1685,9 @@ impl App {
                 (4u8, snapicon::Icon::Code, eng_label),
                 (5u8, snapicon::Icon::Refresh, "Restart Devin IDE"),
             ] {
+                if guest::on() && idx > 3 {
+                    continue;
+                }
                 let (rr, resp) = hover_row(ui, 30.);
                 snapicon::paint_resp(ui, pos2(rr.left() + 16., rr.center().y), icon, 12.5, theme::fg2(), &resp);
                 ui.painter().text(pos2(rr.left() + 34., rr.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.), theme::fg2());
@@ -1722,7 +1725,7 @@ impl App {
         }
 
         let hist_r = Rect::from_center_size(pos2(more_r.left() - 14., cy), vec2(22., 22.));
-        let hist_btn = hit(ui, hist_r, "ide_ai_history").on_hover_text("Recent Devin sessions");
+        let hist_btn = hit(ui, hist_r, "ide_ai_history").on_hover_text(guest::word("Recent Devin sessions", "Recent sessions"));
         art::icon_resp(ui, hist_r.center(), snapicon::Icon::Clock, 12., theme::sub(), &hist_btn);
         let mut open_hist: Option<Entry> = None;
         motion::menu_end(&hist_btn, 290., |ui| {
@@ -1758,7 +1761,7 @@ impl App {
         art::revin_logo_sized(&p, pos2(hdr.left() + 16., cy), 15., theme::fg());
         text_fit(ui, pos2(hdr.left() + 30., cy - 8.), &tab_title, 12.5, theme::fg(), tab_w - 30.);
         let new_r = Rect::from_center_size(pos2(hdr.left() + tab_w + 14., cy), vec2(22., 22.));
-        let new_btn = hit(ui, new_r, "ide_ai_new").on_hover_text("New Devin session");
+        let new_btn = hit(ui, new_r, "ide_ai_new").on_hover_text(guest::word("New Devin session", "New session"));
         art::icon_resp(ui, new_r.center(), snapicon::Icon::Plus, 12., theme::sub(), &new_btn);
         if new_btn.clicked() {
             self.park_chat();
@@ -1791,12 +1794,13 @@ impl App {
             // Centered clean empty state matching Devin IDE: [logo] Devin Local / Describe your task to Devin.
             let empty_r = Rect::from_min_max(body.min, pos2(body.right(), comp_r.top() - 8.));
             let ec = empty_r.center();
-            let w_devin = text_width(ui, "Devin", semi(20.));
+            let name = guest::word("Devin", "Revin");
+            let w_devin = text_width(ui, name, semi(20.));
             let w_mode = text_width(ui, target_word, FontId::proportional(20.));
             let total_w = 26. + w_devin + 6. + w_mode;
             let start_x = ec.x - total_w * 0.5;
             art::revin_logo_sized(&p, pos2(start_x + 10., ec.y - 10.), 20., theme::fg());
-            p.text(pos2(start_x + 26., ec.y - 10.), Align2::LEFT_CENTER, "Devin", semi(20.), theme::fg());
+            p.text(pos2(start_x + 26., ec.y - 10.), Align2::LEFT_CENTER, name, semi(20.), theme::fg());
             p.text(
                 pos2(start_x + 26. + w_devin + 6., ec.y - 10.),
                 Align2::LEFT_CENTER,
@@ -1807,7 +1811,7 @@ impl App {
             p.text(
                 pos2(ec.x, ec.y + 15.),
                 Align2::CENTER_CENTER,
-                "Describe your task to Devin",
+                guest::word("Describe your task to Devin", "Describe your task"),
                 FontId::proportional(13.),
                 theme::sub(),
             );
@@ -1823,7 +1827,7 @@ impl App {
                 let cw = (text_width(ui, &badge, FontId::proportional(11.5)) + 30.).min(comp_r.width());
                 let cr = rect(pos2(comp_r.left(), comp_r.top() - 26.), cw, 20.);
                 let cbtn = hit(ui, cr, "ide_ctx_attach")
-                    .on_hover_text("Attach active Devin IDE file/selection to prompt");
+                    .on_hover_text(guest::word("Attach active Devin IDE file/selection to prompt", "Attach the open file or selection to the prompt"));
                 p.rect_filled(cr, 5, theme::tint(8));
                 fileicon::paint_file(ui, pos2(cr.left() + 12., cr.center().y), 13., &self.ide.context.file);
                 text_fit(ui, pos2(cr.left() + 22., cr.top() + 3.), &badge, 11.5, theme::fg2(), cw - 26.);
@@ -1864,6 +1868,10 @@ impl App {
                     ((true, false), snapicon::Icon::Cloud, "Devin Cloud"),
                     ((false, true), snapicon::Icon::Bot, "aicore (your model)"),
                 ] {
+                    // Without an account "Local" is an installed agent.
+                    if self.guest() && (t.0 || !t.1 && self.desktop.acp_agents.iter().all(|agent| !agent.available)) {
+                        continue;
+                    }
                     let active = (self.cloud_mode, self.aicore_mode) == t;
                     let (rr, resp) = hover_row(ui, 30.);
                     if active {
@@ -1889,24 +1897,19 @@ impl App {
             }
             fx = tr.right() + 6.;
 
-            let fname = model_picker::folder_name(&self.folder);
+            let fname = folders::label(&self.folder, self.more_folders().len());
             let fw = (text_width(ui, &fname, FontId::proportional(12.)) + 24.).min((foot.right() - fx - 96.).max(44.));
             let fr = rect(pos2(fx, fy - 11.), fw, 22.);
             let fbtn = hit(ui, fr, "ide_foot_folder").on_hover_text(self.folder.display().to_string());
             snapicon::paint_resp(ui, pos2(fr.left() + 9., fy), snapicon::Icon::Folder, 12., theme::sub(), &fbtn);
             text_fit(ui, pos2(fr.left() + 20., fy - 7.5), &fname, 12., theme::fg2(), (fw - 22.).max(20.));
-            if let Some(act) = model_picker::show_folder_menu(&fbtn, &self.folder, &self.prefs.recent_folders) {
-                match act {
-                    model_picker::FolderAction::Select(dir) => self.set_folder(dir),
-                    model_picker::FolderAction::Pick => self.pick_folder(),
-                    model_picker::FolderAction::Workspaces => self.desktop.workspaces.open = true,
-                    model_picker::FolderAction::OpenEditor => self.goto_view(View::Editor),
-                }
-            }
+            let more = self.more_folders();
+            let action = model_picker::show_folder_menu(&fbtn, &self.folder, &more, &self.prefs.recent_folders);
+            self.apply_folder_action(action);
             fx = fr.right() + 8.;
 
             if foot.right() - fx >= 82. {
-                let badge = format!("Devin {target_word}");
+                let badge = format!("{}{target_word}", guest::word("Devin ", ""));
                 art::revin_logo_sized(&p, pos2(fx + 7., fy), 13., theme::sub());
                 text_fit(
                     ui,

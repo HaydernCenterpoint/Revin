@@ -3,6 +3,14 @@ use super::{App, Backend, Chat, FollowUp, Selection, Transport, View, short};
 use crate::{model_picker::SendTarget, workspaces::Remote};
 use std::path::PathBuf;
 
+/// What the built-in agent can put into its answers.
+const SHOWS: &str = "\
+Your answers are shown as Markdown in the Revin app. When it helps the user, you can show:
+- Diagrams: a ```mermaid block.
+- Charts: a ```chart block with one JSON object in the shape of Chart.js: type (bar, line, area, pie, doughnut, \
+scatter), title, unit, data.labels and data.datasets. Use numbers you have, never invented ones.
+- Pictures, GIFs, videos and sound from this computer: ![caption](path), alone on its line. The path can start at the workspace.";
+
 impl App {
     pub fn send_target(&self) -> SendTarget {
         if self.aicore_mode {
@@ -44,10 +52,13 @@ impl App {
         title: String,
     ) -> Result<(Chat, Transport), String> {
         let mut chat = Chat::new(backend, id, title);
-        if matches!(chat.backend, Backend::Local)
+        if matches!(chat.backend, Backend::Local | Backend::Cloud)
             && let Some(import) = chat.id.as_deref().and_then(crate::import::recall)
         {
             chat.show_import(import, true);
+        }
+        if matches!(chat.backend, Backend::Local | Backend::Aicore | Backend::Acp { .. }) {
+            chat.folders = self.session_folders(chat.id.as_deref());
         }
         let ctx = self.ctx.clone();
         let transport = match &chat.backend {
@@ -66,7 +77,8 @@ impl App {
                     }
                     Transport::connect_cloud(ctx, org_id)
                 } else {
-                    chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
+                    chat.servers.extend(self.prefs.desktop.memory_servers(&self.folder));
+                    self.dress_leader(&mut chat, &self.folder);
                     let model = chat.id.is_none().then_some(chat.desired_model.as_str());
                     Transport::start(ctx, &self.folder, model)
                         .map_err(|e| format!("Could not start Devin: {e}"))?
@@ -79,7 +91,7 @@ impl App {
                 chat.desired_mode = config.mode.id().into();
                 chat.desired_model = config.model.clone();
                 chat.servers = self.prefs.desktop.mcp_servers();
-                chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
+                chat.servers.extend(self.prefs.desktop.memory_servers(&self.folder));
                 Transport::aicore(ctx, config)
             }
             Backend::Remote(remote) => {
@@ -92,7 +104,7 @@ impl App {
             }
             Backend::Acp { name, cmd, args, env } => {
                 chat.servers = self.prefs.desktop.computer_server().into_iter().collect();
-                chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
+                chat.servers.extend(self.prefs.desktop.memory_servers(&self.folder));
                 chat.desired_mode = self.prefs.mode.clone();
                 chat.desired_model = self.prefs.model.clone();
                 Transport::acp(ctx, &self.folder, cmd, args, env)
@@ -105,6 +117,8 @@ impl App {
     fn aicore_config(&self, id: Option<&str>) -> aicore::acp::AgentConfig {
         let mut config = self.prefs.aicore.agent_config();
         let mut system = aicore::engine::default_system_prompt(&self.folder);
+        system.push('\n');
+        system.push_str(SHOWS);
         system.push('\n');
         system.push_str(&self.prefs.desktop.instructions);
         if let Some(bot) = self
@@ -120,7 +134,7 @@ impl App {
         config
     }
 
-    fn activate_session(&mut self, chat: Chat, transport: Transport) {
+    pub(super) fn activate_session(&mut self, chat: Chat, transport: Transport) {
         self.transport = Some(transport);
         self.chat = chat;
         self.chatting = true;

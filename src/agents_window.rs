@@ -155,6 +155,7 @@ impl App {
     fn window_tabs(&mut self, ui: &mut Ui, start: f32, end: f32, y: f32) {
         let (icon, heading) = match self.view {
             View::Bots => (Icon::Bot, self.active_bot_display().0),
+            View::Leaders => (Icon::Signpost, "Leadership".into()),
             View::Browser => (Icon::Globe, "Browser".into()),
             View::Settings => (Icon::Settings, self.settings_tab.title().into()),
             View::Tools => (Icon::Sliders, "Customize".into()),
@@ -476,6 +477,7 @@ impl App {
     }
 
     pub(super) fn open_editor_mode(&mut self, engine: ide::IdeEngine) {
+        let engine = if self.guest() { ide::IdeEngine::BuiltIn } else { engine };
         // The native editor shares tabs and unsaved buffers with Split.
         self.ide.engine = engine;
         self.ide.ai_open = engine == ide::IdeEngine::RsCode;

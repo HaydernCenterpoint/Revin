@@ -293,6 +293,7 @@ impl App {
         let overrides = &self.prefs.desktop.shortcuts;
         let list: Vec<&Shortcut> = ALL
             .iter()
+            .filter(|s| !(guest::on() && s.id == "target"))
             .filter(|s| {
                 let keys = s.combos(overrides).into_iter().map(Combo::show);
                 (!self.desktop.modified_shortcuts || overrides.contains_key(s.id))
@@ -358,7 +359,7 @@ impl App {
                 centered_label(
                     ui,
                     r.left_center() + vec2(12., 0.),
-                    shortcut.label,
+                    if shortcut.id == "stop" { guest::word("Stop Devin", "Stop the agent") } else { shortcut.label },
                     FontId::proportional(13.),
                     theme::fg(),
                     right - r.left() - 20.,

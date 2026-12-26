@@ -56,7 +56,7 @@ impl App {
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
         );
-        let min_height = 24. + STEP * 7. + FOOTER_H;
+        let min_height = 24. + STEP * 8. + FOOTER_H;
         if r.height() >= min_height {
             self.sidebar_content(ui, r, expand_t);
             return;
@@ -101,6 +101,7 @@ impl App {
         let items = [
             (Icon::Home, "Home", home),
             (Icon::Bot, "Bots", self.view == View::Bots),
+            (Icon::Signpost, "Leadership", self.view == View::Leaders),
             (Icon::MessageCircle, "Sessions", self.view == View::Board),
             (Icon::GitPr, "Review", self.view == View::Review),
             (Icon::Clock, "Automations", automations),
@@ -108,7 +109,11 @@ impl App {
         ];
         let mut y = r.top() + 24.;
         let mut pick = None;
+        let guest = self.guest();
         for (icon, label, active) in items {
+            if guest && matches!(label, "Automations" | "Leadership") {
+                continue;
+            }
             if self.sidebar_item(ui, r, y, icon, label, active, expand_t).clicked() {
                 pick = Some(label);
             }
@@ -135,6 +140,9 @@ impl App {
                 (Icon::Sliders, "Customize", ""),
                 (Icon::Sparkles, "Apps", ""),
             ] {
+                if guest && matches!(label, "Security" | "Wiki" | "Customize" | "Apps") {
+                    continue;
+                }
                 if popup_row(ui, icon, label, hint) {
                     pick = Some(label);
                     ui.close();
@@ -147,6 +155,7 @@ impl App {
                 self.goto_view(View::Sessions);
             }
             Some("Bots") => self.open_bots_page(),
+            Some("Leadership") => self.goto_view(View::Leaders),
             Some("Sessions") => self.goto_view(View::Board),
             Some("Review") => self.goto_view(View::Review),
             Some("Automations") => self.open_settings(SettingsTab::Automations),
@@ -181,6 +190,9 @@ impl App {
                 (Icon::Settings, "Keyboard shortcuts", "?"),
                 (Icon::Clock, "What's new in Revin", ""),
             ] {
+                if guest::on() && label.starts_with("Devin") {
+                    continue;
+                }
                 if popup_row(ui, icon, label, hint) {
                     help_pick = Some(label);
                     ui.close();
@@ -219,7 +231,7 @@ impl App {
         selection_fill(ui, row, &resp, false);
         let grow = motion::hover(ui.ctx(), &resp);
         account::avatar(ui.painter(), avatar_c, 13.5 + grow * 1.2, &name);
-        let online = self.cloud.snap.connected || self.hub.ready;
+        let online = self.cloud.snap.connected || self.hub.ready || self.guest();
         let dot = avatar_c + vec2(9.5, 9.5);
         ui.painter().circle_filled(dot, 4.5, theme::solid_bg());
         ui.painter()
@@ -229,8 +241,8 @@ impl App {
                 "Devin Cloud"
             } else if self.hub.ready {
                 "Devin Local"
-            } else if self.prefs.aicore_only {
-                "aicore"
+            } else if self.guest() {
+                "No account"
             } else {
                 "Offline"
             };

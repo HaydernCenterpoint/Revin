@@ -185,6 +185,7 @@ impl App {
         let width = area.width() - margin * 2.;
         let reply = rect(pos2(area.left() + margin, area.bottom() - 62.), width, 46.);
         let history = Rect::from_x_y_ranges(area.x_range(), bar.bottom() + 8.0..=reply.top() - 12.);
+        chat_markdown::set_folder(ui.ctx(), &tab.folder);
         tab.chat.watch(ui, history, width, hide_thoughts);
 
         let asks = !tab.chat.permissions.is_empty();

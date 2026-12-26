@@ -154,6 +154,7 @@ pub struct ModelVariant {
     pub value: String,
     pub name: String,
     pub default_effort: String,
+    pub fast: bool,
     pub priority: bool,
     pub thinking: bool,
     pub long_ctx: bool,
@@ -181,12 +182,31 @@ impl ModelGroup {
     pub fn default_variant(&self) -> &ModelVariant {
         self.variants
             .iter()
-            .find(|v| !v.priority && !v.thinking && !v.long_ctx)
+            .find(|v| !v.fast && !v.priority && !v.thinking && !v.long_ctx)
+            .or_else(|| self.variants.iter().find(|v| !v.fast && !v.priority && !v.long_ctx))
             .unwrap_or(&self.variants[0])
     }
 
     pub fn has_priority(&self) -> bool {
         self.variants.iter().any(|v| v.priority) && self.variants.iter().any(|v| !v.priority)
+    }
+
+    pub fn has_fast(&self) -> bool {
+        self.variants.iter().any(|v| v.fast) && self.variants.iter().any(|v| !v.fast)
+    }
+
+    /// The efforts that have a model of their own, from the lowest to the highest.
+    pub fn efforts(&self) -> Vec<ConfigChoice> {
+        const ORDER: [&str; 8] = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+        let mut all: Vec<ConfigChoice> = ORDER
+            .into_iter()
+            .filter(|effort| self.variants.iter().any(|v| v.default_effort == *effort))
+            .map(|effort| choice(effort, if effort.is_empty() { "Default" } else { title_case_effort(effort) }))
+            .collect();
+        if all.len() < 2 {
+            all.clear();
+        }
+        all
     }
 
     pub fn has_thinking_variant(&self) -> bool {
@@ -197,16 +217,18 @@ impl ModelGroup {
         self.variants.iter().any(|v| v.long_ctx) && self.variants.iter().any(|v| !v.long_ctx)
     }
 
-    /// The variant with these switches. Some models have one for every effort, so `effort` decides
-    /// between those that fit equally well.
-    pub fn resolve(&self, effort: &str, priority: bool, thinking: bool, long_ctx: bool) -> String {
+    /// The variant closest to `want`. Not every effort has every switch, so what was just picked
+    /// comes first: the effort with `keep_effort`, otherwise the switches.
+    pub fn resolve(&self, want: &ModelVariant, keep_effort: bool) -> String {
         self.variants
             .iter()
             .min_by_key(|v| {
-                let switches = usize::from(v.priority != priority)
-                    + usize::from(v.thinking != thinking)
-                    + usize::from(v.long_ctx != long_ctx);
-                (switches, !v.default_effort.eq_ignore_ascii_case(effort))
+                let switches = usize::from(v.fast != want.fast)
+                    + usize::from(v.priority != want.priority)
+                    + usize::from(v.thinking != want.thinking)
+                    + usize::from(v.long_ctx != want.long_ctx);
+                let effort = usize::from(!v.default_effort.eq_ignore_ascii_case(&want.default_effort));
+                if keep_effort { (effort, switches) } else { (switches, effort) }
             })
             .map(|v| v.value.clone())
             .unwrap_or_default()
@@ -220,7 +242,9 @@ pub fn clean_base_name(name: &str) -> String {
         let last = parts.last().copied().unwrap_or("");
         let is_suffix = matches!(
             last.to_ascii_lowercase().as_str(),
-            "low"
+            "no" | "none"
+                | "minimal"
+                | "low"
                 | "medium"
                 | "high"
                 | "xhigh"
@@ -254,6 +278,8 @@ fn infer_effort_from_id(id: &str, name: &str) -> String {
                 "high" => return "high".into(),
                 "medium" => return "medium".into(),
                 "low" => return "low".into(),
+                "minimal" => return "minimal".into(),
+                "none" => return "none".into(),
                 _ => {}
             }
         }
@@ -264,9 +290,14 @@ fn infer_effort_from_id(id: &str, name: &str) -> String {
 fn parse_variant(choice: &ConfigChoice) -> (String, ModelVariant) {
     let lower_id = choice.value.to_ascii_lowercase();
     let lower_name = choice.name.to_ascii_lowercase();
-    let priority = lower_id.ends_with("-priority")
-        || lower_id.contains("-priority-")
-        || lower_name.split_whitespace().any(|w| w == "priority");
+    // Some models call their fast variant "-priority" in the ID, so the name decides.
+    let fast = lower_id.ends_with("-fast")
+        || lower_id.ends_with("-lightning")
+        || lower_name.split_whitespace().any(|w| matches!(w, "fast" | "ultrafast"));
+    let priority = !fast
+        && (lower_id.ends_with("-priority")
+            || lower_id.contains("-priority-")
+            || lower_name.split_whitespace().any(|w| w == "priority"));
     let thinking = lower_id.contains("-thinking")
         || lower_name.split_whitespace().any(|w| w == "thinking");
     let long_ctx = lower_id.ends_with("-1m")
@@ -285,6 +316,7 @@ fn parse_variant(choice: &ConfigChoice) -> (String, ModelVariant) {
             value: choice.value.clone(),
             name: choice.name.clone(),
             default_effort,
+            fast,
             priority,
             thinking,
             long_ctx,
@@ -338,7 +370,8 @@ fn choice(value: &str, name: &str) -> ConfigChoice {
     }
 }
 
-/// Resolves the Thinking (thought_level) and Speed choices for a selected model.
+/// The effort and speed settings of an agent that has them apart from the model. Without such
+/// settings they are part of the model ID, and `ModelGroup` offers them.
 pub fn model_controls(
     model_id: &str,
     live_model: &str,
@@ -346,10 +379,10 @@ pub fn model_controls(
     live_speeds: &[ConfigChoice],
 ) -> (Vec<ConfigChoice>, Vec<ConfigChoice>) {
     let lower = model_id.to_ascii_lowercase();
-    if lower == "adaptive" || lower.is_empty() || lower.starts_with("fusion-") {
+    if live_thoughts.is_empty() || lower == "adaptive" || lower.is_empty() || lower.starts_with("fusion-") {
         return (Vec::new(), Vec::new());
     }
-    if !live_thoughts.is_empty() && model_id == live_model {
+    if model_id == live_model {
         return (live_thoughts.to_vec(), live_speeds.to_vec());
     }
     let is_swe2 =
@@ -361,8 +394,7 @@ pub fn model_controls(
             choice("high", "High"),
             choice("max", "Max"),
         ]
-    } else if !live_thoughts.is_empty()
-        && !is_swe21
+    } else if !is_swe21
         && !lower.contains("opus-5")
         && !lower.contains("gpt-6")
     {
@@ -389,6 +421,8 @@ pub fn model_controls(
 
 fn title_case_effort(v: &str) -> &str {
     match v {
+        "none" => "None",
+        "minimal" => "Minimal",
         "low" => "Low",
         "medium" => "Medium",
         "high" => "High",
@@ -535,6 +569,10 @@ pub(super) fn toggle_switch(ui: &mut Ui, id_salt: &str, on: bool) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+fn fast_label(variant: &ModelVariant) -> &'static str {
+    if variant.name.to_ascii_lowercase().contains("ultrafast") { "Ultrafast" } else { "Fast" }
+}
+
 /// Concise label for the composer model pill: base model name plus active thinking/speed.
 pub fn button_label(
     models: &[ConfigChoice],
@@ -563,13 +601,20 @@ pub fn button_label(
     }
     let base = clean_base_name(raw_name);
     let mut tags: Vec<&str> = Vec::new();
+    let (_, variant) = parse_variant(&choice(model_id, raw_name));
+    let named = raw_name != model_id;
     if !thought.is_empty() {
         tags.push(title_case_effort(thought));
+    } else if named && !variant.default_effort.is_empty() {
+        tags.push(title_case_effort(&variant.default_effort));
+    }
+    if speed.is_empty() && named && variant.fast {
+        tags.push(fast_label(&variant));
     }
     if !speed.is_empty() && speed != "standard" {
         tags.push(title_case_effort(speed));
     }
-    if model_id.ends_with("-priority") {
+    if variant.priority {
         tags.push("Priority");
     }
     if model_id.ends_with("-1m") {
@@ -839,6 +884,10 @@ pub fn cycle_mode(modes: &[ConfigChoice], current: &str) -> Option<String> {
 pub enum FolderAction {
     Pick,
     Select(PathBuf),
+    /// Work in this folder too.
+    Add(PathBuf),
+    Drop(PathBuf),
+    PickMore,
     Workspaces,
     OpenEditor,
 }
@@ -902,15 +951,17 @@ pub fn folder_button(
     r: Rect,
     salt: &str,
     folder: &std::path::Path,
+    more: &[PathBuf],
     branch: &str,
     icon_only: bool,
 ) -> Response {
-    let name = folder_name(folder);
+    let name = folders::label(folder, more.len());
     let tip = if branch.is_empty() {
         format!("{} (Working directory)", folder.display())
     } else {
         format!("{} (Working directory · {branch})", folder.display())
     };
+    let tip = more.iter().fold(tip, |tip, dir| format!("{tip}\n+ {}", dir.display()));
     let resp = hit(ui, r, salt).on_hover_text(tip);
     let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
     let icon_c = if icon_only {
@@ -1015,14 +1066,37 @@ fn folder_action_row(ui: &mut Ui, icon: snapicon::Icon, label: &str) -> Response
     resp
 }
 
-/// Folder dropdown matching the Devin app: Working directory, Recent folders, and styled actions.
+/// A folder with a small button at its end. Returns the row and whether the button was pressed.
+fn folder_row_with(ui: &mut Ui, path: &std::path::Path, icon: snapicon::Icon, tip: &str) -> (Response, bool) {
+    let full = ui.available_width();
+    let mut row = None;
+    let mut pressed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.;
+        ui.scope(|ui| {
+            ui.set_max_width(full - 34.);
+            row = Some(folder_menu_row(ui, path, false));
+        });
+        let (r, _) = ui.allocate_exact_size(vec2(32., 34.), Sense::hover());
+        let name = format!("{tip}: {}", folder_name(path));
+        let button = hit(ui, r, &name).on_hover_text(tip);
+        ui.painter().rect_filled(r, 7, motion::hover_fill(ui.ctx(), &button, 18));
+        art::icon_resp(ui, r.center(), icon, 13., theme::fg2(), &button);
+        pressed = button.clicked();
+    });
+    (row.unwrap(), pressed)
+}
+
+/// Folder dropdown: the working directory, the folders added to it, recent ones, and actions.
+/// Adding and removing keeps it open.
 pub fn show_folder_menu(
     anchor: &Response,
     current: &std::path::Path,
+    more: &[PathBuf],
     recent: &[PathBuf],
 ) -> Option<FolderAction> {
     let mut action = None;
-    motion::menu(anchor, 360., |ui| {
+    motion::menu_stay_open(anchor, 380., |ui| {
         section_header(ui, "Working directory");
         let _ = folder_menu_row(ui, current, true);
         let no_project = crate::platform::no_project();
@@ -1030,14 +1104,25 @@ pub fn show_folder_menu(
             action = Some(FolderAction::Select(no_project));
             ui.close();
         }
+        if !more.is_empty() {
+            section_header(ui, "Also working in");
+            for dir in more {
+                if folder_row_with(ui, dir, snapicon::Icon::Close, "Remove from the session").1 {
+                    action = Some(FolderAction::Drop(dir.clone()));
+                }
+            }
+        }
 
-        let others: Vec<&PathBuf> = recent.iter().filter(|f| f.as_path() != current).collect();
+        let others: Vec<&PathBuf> = recent.iter().filter(|f| f.as_path() != current && !more.contains(f)).collect();
         if !others.is_empty() {
             ui.add_space(3.);
             ui.separator();
             section_header(ui, "Recent folders");
             for f in others {
-                if folder_menu_row(ui, f, false).clicked() {
+                let (row, add) = folder_row_with(ui, f, snapicon::Icon::Plus, "Work in this folder too");
+                if add {
+                    action = Some(FolderAction::Add(f.clone()));
+                } else if row.clicked() {
                     action = Some(FolderAction::Select(f.clone()));
                     ui.close();
                 }
@@ -1047,8 +1132,12 @@ pub fn show_folder_menu(
         ui.add_space(3.);
         ui.separator();
         ui.add_space(2.);
-        if folder_action_row(ui, snapicon::Icon::Plus, "Choose folder...").clicked() {
+        if folder_action_row(ui, snapicon::Icon::Folder, "Choose folder...").clicked() {
             action = Some(FolderAction::Pick);
+            ui.close();
+        }
+        if folder_action_row(ui, snapicon::Icon::Plus, "Add more folders...").clicked() {
+            action = Some(FolderAction::PickMore);
             ui.close();
         }
         let ws_label = if cfg!(windows) {
@@ -1409,7 +1498,7 @@ pub fn show_chat_send_menu(
             ui.add_space(3.);
             ui.separator();
             ui.add_space(2.);
-            let stop_label = if stopped { "Disconnect" } else { "Stop Devin" };
+            let stop_label = if stopped { "Disconnect" } else { guest::word("Stop Devin", "Stop the agent") };
             if send_menu_row(
                 ui,
                 snapicon::Icon::Close,
@@ -1853,11 +1942,15 @@ fn paint_detail_card(
     let is_current_group = group.contains(current_model);
     let active_var = group.active_variant(current_model);
     let model_id = active_var.value.as_str();
-    let (thoughts, speeds) = model_controls(model_id, live_model, live_thoughts, live_speeds);
+    let (mut thoughts, speeds) = model_controls(model_id, live_model, live_thoughts, live_speeds);
+    let in_model = live_thoughts.is_empty();
+    if in_model {
+        thoughts = group.efforts();
+    }
 
     let effective_thought = if is_current_group && !current_thought.is_empty() {
         current_thought
-    } else if !active_var.default_effort.is_empty() {
+    } else if in_model || !active_var.default_effort.is_empty() {
         active_var.default_effort.as_str()
     } else {
         thoughts
@@ -1972,10 +2065,15 @@ fn paint_detail_card(
                     if let Some(value) =
                         effort_list(ui, &thoughts, effective_thought, state.effort_open)
                     {
-                        if !is_current_group {
-                            out.model = Some(model_id.to_string());
+                        if in_model {
+                            let want = ModelVariant { default_effort: value, ..active_var.clone() };
+                            out.model = Some(group.resolve(&want, true));
+                        } else {
+                            if !is_current_group {
+                                out.model = Some(model_id.to_string());
+                            }
+                            out.thought = Some(value);
                         }
-                        out.thought = Some(value);
                         state.effort_open = false;
                     }
                 }
@@ -2009,6 +2107,23 @@ fn paint_detail_card(
                     });
                 }
 
+                if in_model && group.has_fast() {
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        let label = match group.variants.iter().find(|v| v.fast).map(fast_label) {
+                            Some("Ultrafast") => "Ultrafast",
+                            _ => "Fast Mode",
+                        };
+                        ui.label(RichText::new(label).size(13.5).color(theme::fg()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if toggle_switch(ui, "fast_variant_toggle", active_var.fast).clicked() {
+                                let fast = !active_var.fast;
+                                let want = ModelVariant { fast, priority: false, ..active_var.clone() };
+                                out.model = Some(group.resolve(&want, false));
+                            }
+                        });
+                    });
+                }
                 if group.has_priority() {
                     ui.add_space(6.);
                     ui.horizontal(|ui| {
@@ -2016,10 +2131,8 @@ fn paint_detail_card(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "priority_toggle", active_var.priority).clicked() {
                                 out.model = Some(group.resolve(
-                                    effective_thought,
-                                    !active_var.priority,
-                                    active_var.thinking,
-                                    active_var.long_ctx,
+                                    &ModelVariant { priority: !active_var.priority, fast: false, ..active_var.clone() },
+                                    false,
                                 ));
                             }
                         });
@@ -2032,10 +2145,8 @@ fn paint_detail_card(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "thinking_toggle", active_var.thinking).clicked() {
                                 out.model = Some(group.resolve(
-                                    effective_thought,
-                                    active_var.priority,
-                                    !active_var.thinking,
-                                    active_var.long_ctx,
+                                    &ModelVariant { thinking: !active_var.thinking, ..active_var.clone() },
+                                    false,
                                 ));
                             }
                         });
@@ -2048,10 +2159,8 @@ fn paint_detail_card(
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if toggle_switch(ui, "long_ctx_toggle", active_var.long_ctx).clicked() {
                                 out.model = Some(group.resolve(
-                                    effective_thought,
-                                    active_var.priority,
-                                    active_var.thinking,
-                                    !active_var.long_ctx,
+                                    &ModelVariant { long_ctx: !active_var.long_ctx, ..active_var.clone() },
+                                    false,
                                 ));
                             }
                         });
@@ -2211,6 +2320,9 @@ pub fn show_menu(
     custom: bool,
 ) -> PickerOutcome {
     let mut out = PickerOutcome::default();
+    // Values saved for an agent with these settings mean nothing to one without them.
+    let current_thought = if live_thoughts.is_empty() { "" } else { current_thought };
+    let current_speed = if live_speeds.is_empty() { "" } else { current_speed };
     let shown = motion::menu_frameless(anchor, |ui| {
         let just_opened = !state.was_open;
         if just_opened {
@@ -2630,9 +2742,58 @@ mod tests {
             ("Low", false, "swe-2-1-low"),
             ("medium", true, "swe-2-1-medium-priority"),
         ] {
-            assert_eq!(groups[0].resolve(effort, priority, false, false), id);
+            assert_eq!(groups[0].resolve(&want(effort, priority, false, false), false), id);
         }
-        assert!(groups[0].resolve("max", true, false, false).ends_with("-priority"));
+        assert!(groups[0].resolve(&want("max", true, false, false), false).ends_with("-priority"));
+    }
+
+    fn want(effort: &str, priority: bool, thinking: bool, long_ctx: bool) -> ModelVariant {
+        let (value, name) = (String::new(), String::new());
+        ModelVariant { value, name, default_effort: effort.into(), fast: false, priority, thinking, long_ctx }
+    }
+
+    #[test]
+    fn effort_and_speed_in_the_model_id_can_be_changed() {
+        let models = [
+            choice("claude-opus-5-5-medium", "Claude Opus 5.5 Medium"),
+            choice("claude-opus-5-5-low", "Claude Opus 5.5 Low"),
+            choice("claude-opus-5-5-max", "Claude Opus 5.5 Max"),
+            choice("claude-opus-5-5-low-fast", "Claude Opus 5.5 Low Fast"),
+            choice("gpt-6-sol-none", "GPT-6 Sol No Thinking"),
+            choice("gpt-6-sol-high", "GPT-6 Sol High Thinking"),
+            choice("gpt-6-sol-high-priority", "GPT-6 Sol High Thinking Fast"),
+            choice("swe-2-1", "SWE-2.1"),
+            choice("swe-2-1-low", "SWE-2.1 Low"),
+            choice("swe-2-1-low-lightning", "SWE-2.1 Ultrafast Low"),
+        ];
+        let groups = group_models(&models, "", "");
+        assert_eq!(groups.len(), 3);
+        let efforts = |i: usize| groups[i].efforts().into_iter().map(|e| e.value).collect::<Vec<_>>();
+        assert_eq!(efforts(0), ["low", "medium", "max"]);
+        assert_eq!(efforts(1), ["none", "high"]);
+        assert_eq!(efforts(2), ["", "low"]);
+
+        let pick = |i: usize, from: &str, effort: &str| {
+            let now = groups[i].active_variant(from).clone();
+            groups[i].resolve(&ModelVariant { default_effort: effort.into(), ..now }, true)
+        };
+        assert_eq!(pick(0, "claude-opus-5-5-medium", "max"), "claude-opus-5-5-max");
+        assert_eq!(pick(0, "claude-opus-5-5-low-fast", "max"), "claude-opus-5-5-max");
+        assert_eq!(pick(1, "gpt-6-sol-high", "none"), "gpt-6-sol-none");
+        let fast = |i: usize, from: &str| {
+            let now = groups[i].active_variant(from).clone();
+            groups[i].resolve(&ModelVariant { fast: !now.fast, ..now }, false)
+        };
+        assert_eq!(fast(1, "gpt-6-sol-high"), "gpt-6-sol-high-priority");
+        assert_eq!(fast(1, "gpt-6-sol-high-priority"), "gpt-6-sol-high");
+        assert_eq!(fast(2, "swe-2-1-low"), "swe-2-1-low-lightning");
+
+        let label = |id| button_label(&models, id, "", "", false);
+        assert_eq!(label("claude-opus-5-5-medium"), "Claude Opus 5.5 Medium");
+        assert_eq!(label("gpt-6-sol-high-priority"), "GPT-6 Sol High Fast");
+        assert_eq!(label("swe-2-1-low-lightning"), "SWE-2.1 Low Ultrafast");
+        // No made-up settings for an agent that has none.
+        assert_eq!(model_controls("claude-opus-5-5-medium", "", &[], &[]), (vec![], vec![]));
     }
 
     #[test]
@@ -2663,9 +2824,9 @@ mod tests {
             vec!["Adaptive", "SWE-2.1", "SWE-2", "Claude Opus 4.6", "Fusion"]
         );
         assert_eq!(groups[4].variants.len(), 2);
-        assert_eq!(groups[2].resolve("medium", true, false, false), "swe-2-medium-priority");
+        assert_eq!(groups[2].resolve(&want("medium", true, false, false), false), "swe-2-medium-priority");
         assert_eq!(
-            groups[3].resolve("", false, true, true),
+            groups[3].resolve(&want("", false, true, true), false),
             "claude-opus-4-6-thinking-1m"
         );
     }

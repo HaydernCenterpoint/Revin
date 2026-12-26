@@ -7,7 +7,7 @@ fn embed(file: &str, about: &str, version: &str, assets: &std::path::Path) {
     println!("cargo:rerun-if-changed={}", assets.join("revin.ico").display());
     let out = std::path::PathBuf::from(set("OUT_DIR"));
     let script = out.join("details.rc");
-    let numbers = version.replace('.', ",");
+    let numbers = version.split('-').next().unwrap_or(version).replace('.', ",");
     let text = format!(
         r#"1 ICON "revin.ico"
 1 VERSIONINFO

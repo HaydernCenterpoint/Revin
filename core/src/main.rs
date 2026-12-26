@@ -139,6 +139,7 @@ fn build_session(o: &Opts, host: &mut dyn Host, with_mcp: bool) -> Result<Sessio
         max_tokens: o.max_tokens,
         max_iterations: o.max_iterations.max(1),
         workspace: workspace.clone(),
+        more: Vec::new(),
     };
     let mut tools = if o.no_tools { ToolRegistry::default() } else { ToolRegistry::with_builtins() };
     let mut servers = Vec::new();

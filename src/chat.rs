@@ -10,6 +10,7 @@ pub struct TranscriptLayout {
     rows: Vec<RowSize>,
     /// Groups of tool calls the user opened or closed, by their first item.
     groups: std::collections::HashMap<usize, bool>,
+    reveal: stream::Reveal,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -388,6 +389,7 @@ impl App {
 
         self.poll_tabs();
         self.poll_swarm();
+        self.poll_leaders();
         self.poll_copies();
         self.poll_presence();
         self.poll_memory();
@@ -399,6 +401,8 @@ impl App {
         }
         self.poll_tray();
         self.poll_sleep();
+        self.poll_dictation();
+        self.keep_session_folders();
         self.poll_media();
         self.poll_remote();
         self.poll_call();
@@ -549,6 +553,10 @@ impl App {
         if self.chat.id.is_some() && matches!(self.chat.backend, Backend::Local | Backend::Cloud) {
             actions.push(('\u{e70f}', "Rename", 1));
         }
+        if self.can_hand_off() {
+            let label = if self.chat.is_cloud() { "Continue on this computer" } else { "Continue in Devin Cloud" };
+            actions.push((if self.chat.is_cloud() { '\u{e7f4}' } else { '\u{e753}' }, label, 11));
+        }
         let selection = self.selected.clone().filter(|sel| !self.chat.waiting &&
             !matches!(sel, Selection::Aicore(id) if self.prefs.bots.iter().any(|b| b.id == *id)));
         if let Some(sel) = &selection {
@@ -646,6 +654,7 @@ impl App {
         }
         match clicked {
             Some(5) => self.start_child(),
+            Some(11) => self.hand_off(),
             Some(6) => self.return_to_parent(false),
             Some(7) => self.return_to_parent(true),
             Some(0) => cloud::open_url(&self.chat.web_url),
@@ -738,6 +747,7 @@ impl App {
                 }
             }
         }
+        end = self.links_button(ui, end, y);
         let start = bar.left_center() + vec2(17., 0.);
         let icon = if self.chat.is_cloud() {
             Icon::Cloud
@@ -970,7 +980,7 @@ enum ResponseAction {
 }
 
 /// One button beside a message.
-fn bubble_button(ui: &mut Ui, slot: Rect, icon: snapicon::Icon, tip: &str, on: bool) -> Response {
+pub(super) fn bubble_button(ui: &mut Ui, slot: Rect, icon: snapicon::Icon, tip: &str, on: bool) -> Response {
     let resp = hit(ui, slot, tip).on_hover_text(tip);
     ui.painter().rect_filled(slot, 7, motion::hover_fill(ui.ctx(), &resp, 18));
     let ink = if on { theme::primary() } else { theme::sub() };
@@ -984,6 +994,10 @@ fn translate_button(ui: &mut Ui, slot: Rect, id: Id, language: &str, on: bool, b
         ui.place(slot.shrink(6.), Spinner::new().size(13.));
         return None;
     }
+    // Devin does the translation.
+    if guest::on() {
+        return None;
+    }
     let tip = if on { "Show the original" } else { "Translate with Devin. Right-click to pick a language" };
     let resp = bubble_button(ui, slot, snapicon::Icon::Languages, tip, on);
     if !language.is_empty() && resp.clicked() {
@@ -992,9 +1006,8 @@ fn translate_button(ui: &mut Ui, slot: Rect, id: Id, language: &str, on: bool, b
     let mut picked = None;
     let mut list = |ui: &mut Ui| {
         for name in translate::LANGUAGES {
-            if ui.button(name).clicked() {
+            if settings_ui::menu_row(ui, Some(name), name, name == language) {
                 picked = Some(name.to_owned());
-                ui.close();
             }
         }
     };
@@ -1066,6 +1079,13 @@ impl Chat {
                 let live_thought_idx = self.items.len().checked_sub(1).filter(|last| {
                     working && matches!(self.items[*last], ChatItem::Thought { .. })
                 });
+                let now = ui.input(|i| i.time);
+                let moving = appearance::motion_scale() > 0.;
+                let writing = self.items.len().checked_sub(1).filter(|_| working).and_then(|last| match &self.items[last] {
+                    ChatItem::Assistant(text) | ChatItem::Thought { text, .. } => Some((last, text.len())),
+                    _ => None,
+                });
+                layout.reveal.follow(now, writing);
                 let runs = toolrun::runs(&self.items, working);
                 let mut next_run = 0;
                 let mut run: Option<(toolrun::Run, bool)> = None;
@@ -1095,14 +1115,25 @@ impl Chat {
                         run = Some((*new, open));
                     }
                     let grouped = run.filter(|(run, _)| i < run.end);
+                    // A message of nothing but pictures is the pictures below it.
+                    let only_pictures = matches!(&self.items[i], ChatItem::User(body) if body.starts_with("\n[Attached: "))
+                        && matches!(self.items.get(i + 1), Some(ChatItem::Image(_)));
                     let item = &mut self.items[i];
                     let first = std::mem::replace(&mut reply_starts, matches!(item, ChatItem::User(_)));
-                    if hide_thoughts && matches!(item, ChatItem::Thought { .. }) {
+                    if only_pictures || hide_thoughts && matches!(item, ChatItem::Thought { .. }) {
                         continue;
                     }
                     if grouped.is_some_and(|(run, open)| !run.shows(i, open)) {
                         continue;
                     }
+                    // How much of a message that is being written is on screen already.
+                    let cut = match item {
+                        ChatItem::Assistant(text) | ChatItem::Thought { text, .. } => {
+                            let live = writing.is_some_and(|(last, _)| last == i);
+                            layout.reveal.cut(ui.ctx(), now, i, text, live, moving)
+                        }
+                        _ => None,
+                    };
                     // Text streams append to the current row. Expanded tools can replace
                     // their output, so always measure those even if the length matches.
                     let bytes = match item {
@@ -1119,13 +1150,17 @@ impl Chat {
                     };
                     let bytes = match item {
                         ChatItem::User(text) | ChatItem::Assistant(text) => {
-                            bytes + translate::shown(translations, i, text).map_or(0, |new| new.len() + 1)
+                            bytes + translate::shown(translations, i, Chat::prompt_text(text)).map_or(0, |new| new.len() + 1)
                         }
+                        _ => bytes,
+                    };
+                    let bytes = match (cut, &*item) {
+                        (Some((end, _)), ChatItem::Assistant(text) | ChatItem::Thought { text, .. }) => bytes - text.len() + end,
                         _ => bytes,
                     };
                     let size = &mut layout.rows[i];
                     let expanded_row = matches!(item, ChatItem::Tool(tool) if tool.expanded || tool.streaming())
-                        || matches!(item, ChatItem::Thought { expanded: true, .. });
+                        || cut.is_some() && matches!(item, ChatItem::Thought { expanded: true, .. });
                     let top = ui.next_widget_position().y;
                     let height = size.estimated_height(bytes, layout.width);
                     let offscreen = top > clip.bottom() || top + height < clip.top();
@@ -1152,22 +1187,23 @@ impl Chat {
                     match item {
                         ChatItem::User(body) => {
                             let shown = sessions::swarm::readable_prompt(body)
+                                .or_else(|| sessions::leaders::readable_prompt(body))
                                 .or_else(|| import::readable(body).map(str::to_owned));
-                            let original = shown.as_ref().unwrap_or(body);
+                            let original = Chat::prompt_text(shown.as_deref().unwrap_or(body));
                             let translated = translate::shown(translations, i, original).map(str::to_owned);
-                            let body = translated.as_ref().unwrap_or(original);
+                            let body = translated.as_deref().unwrap_or(original);
                             let fill = if theme::is_light() {
                                 Color32::from_gray(238)
                             } else {
                                 theme::surface_alt()
                             };
-                            let text = RichText::new(body.as_str())
+                            let text = RichText::new(body)
                                 .size(chat_markdown::text_size() + 0.5)
                                 .line_height(Some((chat_markdown::text_size() * 1.54).round()))
                                 .color(theme::fg());
                             let font = FontId::proportional(chat_markdown::text_size() + 0.5);
                             let wrap = bubble_w - 28.;
-                            let galley = ui.painter().layout(body.clone(), font, theme::fg(), wrap);
+                            let galley = ui.painter().layout(body.to_owned(), font, theme::fg(), wrap);
                             let width = (galley.size().x.ceil() + 2.).min(wrap);
                             let column = ui.available_rect_before_wrap();
                             let slot = Rect::from_min_max(
@@ -1200,7 +1236,7 @@ impl Chat {
                                     rect(bar.min + vec2(at - STEP, 0.), 26., 26.)
                                 };
                                 if bubble_button(ui, next(), snapicon::Icon::Copy, "Copy message", false).clicked() {
-                                    ui.ctx().copy_text(body.clone());
+                                    ui.ctx().copy_text(body.to_owned());
                                 }
                                 if let Some(language) = translate_button(ui, next(), id, &language, translated.is_some(), busy) {
                                     action = Some(ResponseAction::Translate { item: i, language });
@@ -1258,7 +1294,12 @@ impl Chat {
                             if !structured {
                                 let plan = sessions::swarm::readable_plan(body);
                                 let translated = translate::shown(translations, i, body);
-                                chat_markdown::show(ui, translated.or(plan.as_deref()).unwrap_or(body), theme::fg());
+                                match (translated.or(plan.as_deref()), cut) {
+                                    (None, Some((end, fade))) => {
+                                        chat_markdown::show_live(ui, &body[..end], theme::fg(), fade);
+                                    }
+                                    (other, _) => chat_markdown::show(ui, other.unwrap_or(body), theme::fg()),
+                                }
                             }
                             if can_apply
                                 && let Some(edit) = &self.inline_edit
@@ -1397,7 +1438,12 @@ impl Chat {
                                     resp_id.with("details"),
                                     motion::OPEN,
                                 ));
-                                thinking::show(ui, text, is_live);
+                                let (end, fade) = cut.unwrap_or((text.len(), 0));
+                                thinking::show(ui, &text[..end], is_live, cut.map(|_| fade));
+                            } else {
+                                // The last lines of a thought pass by while it is being written.
+                                let (end, fade) = cut.unwrap_or((text.len(), 0));
+                                thinking::peek(ui, resp_id.with("peek"), &text[..end], is_live, fade);
                             }
                             ui.add_space(if *expanded { 6. } else { 1. });
                         }
@@ -1482,8 +1528,8 @@ impl Chat {
                         }
                     } else {
                         busy = true;
-                        let plain =
-                            if live_thought_idx.is_some() { "Thinking" } else { "Working" };
+                        // A thought has its own line that says so.
+                        let plain = "Working";
                         let seed = self.tab_id ^ (started as u64);
                         thinking::label(plain, now - started, seed).to_owned()
                     };
@@ -1663,7 +1709,7 @@ impl App {
             if self.chat.stopped {
                 "Disconnect".to_string()
             } else {
-                format!("Stop Devin ({}Shift+Backspace)", platform::SHORTCUT)
+                format!("{} ({}Shift+Backspace)", guest::word("Stop Devin", "Stop the agent"), platform::SHORTCUT)
             }
         } else {
             "Send (Enter)".to_string()
@@ -1726,6 +1772,9 @@ impl App {
             None => {}
         }
         let sending = send_clicked || do_send || do_queue || enter_send;
+        if sending && let Some(text) = self.leader_command() {
+            self.draft = text;
+        }
         if sending
             && let Some(slash_menu::ClientSlash::Swarm(goal)) =
                 slash_menu::parse_client_slash(&self.draft)
@@ -1902,8 +1951,8 @@ impl App {
             } else {
                 model_r.left() - 4. - usage_slot
             };
-            let folder_w =
-                model_picker::folder_button_width(ui, &model_picker::folder_name(&self.folder));
+            let more = self.more_folders();
+            let folder_w = model_picker::folder_button_width(ui, &folders::label(&self.folder, more.len()));
             let (folder_r, folder_icon_only) =
                 model_picker::folder_rect(c, mode_r, folder_limit, folder_w);
             let folder = model_picker::folder_button(
@@ -1911,11 +1960,12 @@ impl App {
                 folder_r,
                 "chat_folder",
                 &self.folder,
+                &more,
                 &self.git.info.branch,
                 folder_icon_only,
             );
             let folder_action =
-                model_picker::show_folder_menu(&folder, &self.folder, &self.prefs.recent_folders);
+                model_picker::show_folder_menu(&folder, &self.folder, &more, &self.prefs.recent_folders);
             (model, folder_action)
         };
         let outcome = model_picker::show_menu(
@@ -2216,6 +2266,11 @@ impl App {
             );
             top += plan_h + 18.;
         }
+        let desk_h = self.leader_height(col_w);
+        if desk_h > 0. {
+            self.leader_desk(ui, rect(pos2(left, top), col_w, desk_h));
+            top += desk_h + 18.;
+        }
         let swarm_h = self.swarm_height();
         if swarm_h > 0. {
             self.swarm_card(ui, rect(pos2(left, top), col_w, swarm_h));
@@ -2309,9 +2364,16 @@ impl App {
         let history = Rect::from_x_y_ranges(area.x_range(), top..=transcript_bottom);
         let messages = Rect::from_x_y_ranges(left..=left + col_w, history.y_range());
         self.quote_transcript(ui, messages);
+        chat_markdown::set_folder(ui.ctx(), &self.folder);
+        let greets = self.greets();
+        // While the agent starts, its line stands below the greeting.
+        let (greeting, history) = if greets { history.split_top_bottom_at_y((history.bottom() - 52.).max(history.top())) } else { (history, history) };
         let (location, action) = self
             .chat
             .transcript(ui, history, col_w, self.prefs.desktop.hide_thoughts);
+        if greets {
+            self.greeting(ui, Rect::from_x_y_ranges(messages.x_range(), greeting.y_range()));
+        }
         if let Some(ResponseAction::Apply(ref code)) = action
             && let Some(edit) = &self.chat.inline_edit
         {
@@ -2329,7 +2391,8 @@ impl App {
         if let Some(ResponseAction::Translate { item, language }) = &action {
             let source = match &self.chat.items[*item] {
                 ChatItem::User(body) => sessions::swarm::readable_prompt(body)
-                    .unwrap_or_else(|| import::readable(body).unwrap_or(body).to_owned()),
+                    .or_else(|| sessions::leaders::readable_prompt(body))
+                    .unwrap_or_else(|| Chat::prompt_text(import::readable(body).unwrap_or(body)).to_owned()),
                 ChatItem::Assistant(body) => body.clone(),
                 _ => return,
             };
@@ -2412,6 +2475,7 @@ impl App {
             let (left, right) = (composer.left() + 8., composer.right() - 8.);
             let mut helpers = self.chat.subagents.clone();
             helpers.extend(self.swarm_helpers());
+            helpers.extend(self.leader_helpers());
             mascot::show(ui, ("chat", self.chat.tab_id), left, right, y, mood, &crew, Some(&helpers));
         }
     }
@@ -2482,9 +2546,9 @@ impl App {
         let deafened = call.is_deafened();
         let deaf_r = Rect::from_center_size(pos2(x + 46., y), vec2(28., 28.));
         let deaf_tip = if deafened {
-            "Unmute Devin"
+            guest::word("Unmute Devin", "Unmute the agent")
         } else {
-            "Mute Devin"
+            guest::word("Mute Devin", "Mute the agent")
         };
         let deaf_btn = hit(ui, deaf_r, "call_deafen").on_hover_text(deaf_tip);
         if deaf_btn.clicked() {

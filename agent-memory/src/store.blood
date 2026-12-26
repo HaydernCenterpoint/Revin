@@ -1,0 +1,217 @@
+namespace memory
+
+/// Why the memory refused a request. `why` is written for the agent that asked.
+@derive(Eq, Show)
+pub struct Refused { pub why: str }
+
+/// One file of a part. `copy` is its name inside the part's folder of copies.
+@derive(std.Json, Eq, Show)
+pub struct PartFile { pub path: str, pub copy: str, pub bytes: u64 }
+
+/// Something that was built once and works, described so another project can take it.
+@derive(std.Json, Eq, Show)
+pub struct Card {
+    pub id: str
+    pub title: str
+    pub solves: str
+    pub project: str
+    pub files: Vec<PartFile>
+    pub keywords: Vec<str> = []
+    pub needs: str = ""
+    pub adapt: str = ""
+    pub pitfalls: str = ""
+    pub agent: str = ""
+    pub saved_ns: i64 = 0
+}
+
+/// What happened when a part was used in another project. Each one is its own file, so agents
+/// that finish at the same moment never overwrite each other.
+@derive(std.Json, Eq, Show)
+pub struct Reuse {
+    pub id: str
+    pub project: str
+    pub worked: bool
+    pub notes: str = ""
+    pub at_ns: i64 = 0
+}
+
+@derive(std.Json)
+pub struct NewPart {
+    pub title: str
+    pub solves: str
+    pub project: str
+    pub files: Vec<str>
+    pub keywords: Vec<str> = []
+    pub needs: str = ""
+    pub adapt: str = ""
+    pub pitfalls: str = ""
+    pub agent: str = ""
+}
+
+pub const MAX_FILES: u64 = 40
+pub const MAX_FILE_BYTES: u64 = 400_000
+
+pub fn home() -> str needs { std.sys.Env } fails { Refused } {
+    let set = std.sys.Env.var("AGENT_MEMORY_DIR") ?? ""
+    if set != "" { return set }
+    let user = std.sys.Env.var("USERPROFILE") ?? std.sys.Env.var("HOME") ?? ""
+    if user == "" { fail Refused { why: "No home folder. Set AGENT_MEMORY_DIR." } }
+    std.path.join(user, ".agent-memory")
+}
+
+/// Ids name files, so nothing but the characters `slug` writes is allowed.
+pub fn is_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 90 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45) { return false }
+    }
+    true
+}
+
+/// A path that stays inside the project: relative, with no `..`, drive or stream.
+pub fn is_inside(path: str) -> bool {
+    let p = path.replace("\\", "/")
+    if p.is_empty() || p.starts_with("/") || p.contains(":") || p.contains("\x00") { return false }
+    for part in p.split("/") { if part == ".." || part == "" { return false } }
+    true
+}
+
+/// Written beside its final name first, so a reader never sees half a file.
+pub fn put(path: str, text: str) needs { std.sys.Fs } fails { Refused } {
+    let half = "$path.part"
+    try {
+        std.sys.write_text(half, text)?
+        std.sys.Fs.rename(half, path)?
+    } catch { std.sys.IoError { kind, .. } => { fail Refused { why: "Could not write $path: $kind." } } }
+}
+
+pub fn folder(path: str) needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.make_dir_all(path)? } catch {
+        std.sys.IoError { kind, .. } => { fail Refused { why: "Could not create $path: $kind." } }
+    }
+}
+
+priv fn read_part(project: str, path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    if !is_inside(path) { fail Refused { why: "$path must be a path inside the project, without `..`." } }
+    if is_private_file(path) { fail Refused { why: "$path usually holds passwords or keys, so it is never copied. Leave it out." } }
+    let full = std.path.join(project, path)
+    let text = try {
+        let root = std.sys.Fs.resolve(project)?.replace("\\", "/")
+        let real = std.sys.Fs.resolve(full)?.replace("\\", "/")
+        if !real.starts_with("$root/") { fail Refused { why: "$path leads outside the project." } }
+        if std.sys.Fs.stat(real)?.len > MAX_FILE_BYTES { fail Refused { why: "$path is larger than 400 KB. Save only the files the part needs." } }
+        std.sys.Fs.read_text(real)?
+    } catch {
+        std.sys.IoError { kind, .. } => { fail Refused { why: "Could not read $path: $kind." } }
+        std.Malformed { .. } => { fail Refused { why: "$path is not a text file." } }
+        Refused { why } => { fail Refused { why } }
+    }
+    if find_secret(text) is .Some(kind) { fail Refused { why: "$path contains $kind. Move it to a setting, then save the part again." } }
+    text
+}
+
+pub fn at(dir: str, kind: str, name: str) -> str { std.path.join(std.path.join(dir, kind), name) }
+
+/// Saves a part with copies of its files. Nothing is written unless every file is fine.
+pub fn remember(dir: str, part: NewPart, now_ns: i64) -> Card needs { std.sys.Fs } fails { Refused } {
+    if part.title.trim().is_empty() || part.solves.trim().is_empty() { fail Refused { why: "Give the part a title and say what it solves." } }
+    if part.files.is_empty() || part.files.len() > MAX_FILES { fail Refused { why: "Name 1 to 40 files." } }
+    let said = "${part.title}\n${part.solves}\n${part.needs}\n${part.adapt}\n${part.pitfalls}\n${std.text.join(part.keywords, " ")}"
+    if find_secret(said) is .Some(kind) { fail Refused { why: "The description contains $kind. Remove it." } }
+    let texts: Vec<str> = []
+    for path in part.files { texts.push(read_part(part.project, path)?) }
+    let id = "${slug(part.title)}-${(now_ns / 1000).to_u64()}"
+    let copies = at(dir, "files", id)
+    folder(copies)?
+    folder(std.path.join(dir, "cards"))?
+    let files: Vec<PartFile> = []
+    for i in 0..texts.len() {
+        put(std.path.join(copies, "$i.txt"), texts[i])?
+        files.push(PartFile { path: part.files[i].replace("\\", "/"), copy: "$i.txt", bytes: texts[i].len() })
+    }
+    let card = Card {
+        id: id.clone(), title: part.title.clone(), solves: part.solves.clone(), project: part.project.clone(),
+        files: move files, keywords: part.keywords.clone(), needs: part.needs.clone(), adapt: part.adapt.clone(),
+        pitfalls: part.pitfalls.clone(), agent: part.agent.clone(), saved_ns: now_ns,
+    }
+    let text = std.json.encode(card)
+    put(at(dir, "cards", "$id.json"), std.json.format_pretty(text) ?? text)?
+    card
+}
+
+/// The text of every `.json` file in one folder of the memory. An unreadable file is skipped.
+pub fn read_all(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.name.ends_with(".json") {
+            let text = std.sys.Fs.read_text(std.path.join(dir, e.name)) ?? ""
+            if text != "" { out.push(move text) }
+        }
+    }
+    out
+}
+
+pub fn cards(dir: str) -> Vec<Card> needs { std.sys.Fs } {
+    let out: Vec<Card> = []
+    for text in read_all(std.path.join(dir, "cards")) {
+        match try std.json.decode<Card>(text) { .Ok(c) => out.push(c), .Err(_) => () }
+    }
+    out
+}
+
+pub fn reuses(dir: str) -> Vec<Reuse> needs { std.sys.Fs } {
+    let out: Vec<Reuse> = []
+    for text in read_all(std.path.join(dir, "reuses")) {
+        match try std.json.decode<Reuse>(text) { .Ok(r) => out.push(r), .Err(_) => () }
+    }
+    out
+}
+
+pub fn card(dir: str, id: str) -> Card needs { std.sys.Fs } fails { Refused } {
+    if !is_id(id) { fail Refused { why: "That is not a part id. Use one from find_part." } }
+    let text = std.sys.Fs.read_text(at(dir, "cards", "$id.json")) ?? ""
+    if text == "" { fail Refused { why: "No part has the id $id." } }
+    try { std.json.decode<Card>(text)? } catch { std.json.Bad { .. } => { fail Refused { why: "The card $id is damaged." } } }
+}
+
+pub struct Copy { pub text: str, pub state: str }
+
+/// The saved copy of one file, and whether the original still has the same text.
+pub fn copy_of(dir: str, c: Card, f: PartFile) -> Copy needs { std.sys.Fs } {
+    let saved = std.sys.Fs.read_text(std.path.join(at(dir, "files", c.id), f.copy)) ?? ""
+    let current = std.sys.Fs.read_text(std.path.join(c.project, f.path)) ?? ""
+    let state = if current == "" { "the original is gone" } else if current == saved { "same as the original" } else { "the original has changed since" }
+    Copy { text: move saved, state: state.clone() }
+}
+
+pub fn record(dir: str, r: Reuse) needs { std.sys.Fs } fails { Refused } {
+    let _ = card(dir, r.id)?
+    if find_secret(r.notes) is .Some(kind) { fail Refused { why: "The notes contain $kind. Remove it." } }
+    folder(std.path.join(dir, "reuses"))?
+    put(at(dir, "reuses", "${r.id}-${(r.at_ns / 1000).to_u64()}.json"), std.json.encode(r))?
+}
+
+/// Deletes a part with its copies and history, a goal or a handoff. Only the command line offers this.
+pub fn forget(dir: str, id: str) needs { std.sys.Fs } fails { Refused } {
+    if !is_id(id) { fail Refused { why: "That is not an id." } }
+    for kind in ["goals", "handoffs"] {
+        let path = at(dir, kind, "$id.json")
+        if std.sys.Fs.exists(path) ?? false {
+            try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => { fail Refused { why: "Could not delete $id: $kind." } } }
+            return
+        }
+    }
+    let c = card(dir, id)?
+    try {
+        std.sys.Fs.remove(at(dir, "cards", "${c.id}.json"))?
+        std.sys.Fs.remove_tree(at(dir, "files", c.id))?
+        let uses = std.path.join(dir, "reuses")
+        if std.sys.Fs.exists(uses)? {
+            for e in std.sys.Fs.list(uses)? {
+                if e.name.starts_with("${c.id}-") { std.sys.Fs.remove(std.path.join(uses, e.name))? }
+            }
+        }
+    } catch { std.sys.IoError { kind, path } => { fail Refused { why: "Could not delete $path: $kind." } } }
+}

@@ -98,6 +98,8 @@ struct ScrollState {
     glide: Vec2,
     offset: Vec2,
     max: Vec2,
+    /// On the way to the end of content that grew.
+    follow: bool,
 }
 pub struct ScrollArea {
     axes: [bool; 2],
@@ -201,8 +203,10 @@ impl ScrollArea {
         if let Some(y) = self.offset {
             state.glide.y = 0.;
             state.offset.y = y;
+            state.follow = false;
         }
-        let stick = self.bottom && (state.max.y - state.offset.y).abs() < 2.;
+        let stick = self.bottom && (state.follow || (state.max.y - state.offset.y).abs() < 2.);
+        state.follow = false;
         let last = state.offset;
         let bars = ui.spacing().scroll;
         let mut r = view.translate(-last) - self.margin;
@@ -243,11 +247,26 @@ impl ScrollArea {
             }
             let extent = view.size()[axis].max(0.);
             let max = (size - extent).max(0.);
+            let grew = state.max[axis] != max;
             state.max[axis] = max;
             if axis == 1 && stick {
-                state.offset.y = max;
+                // New lines push the text up evenly. Larger jumps are other content.
+                const LINES: f32 = 140.;
+                let left = max - state.offset.y;
+                let still = crate::appearance::motion_scale() <= 0. || grew && left > LINES;
+                if left <= 0.5 || still || left > LINES * 3. {
+                    state.offset.y = max;
+                } else {
+                    let dt = ui.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                    state.offset.y += (left * (1. - (-dt * 16.).exp())).max(0.3).min(left);
+                    state.follow = true;
+                    ui.ctx().request_repaint();
+                }
             }
             state.offset[axis] -= child.scroll_delta[axis];
+            if child.scroll_delta[axis] != 0. || reveal.is_some() {
+                state.follow = false;
+            }
             if hovered && max > 0. {
                 ui.input_mut(|input| {
                     let src = if axis == 0 && !self.axes[1] && input.scroll.x == 0. {
@@ -260,6 +279,9 @@ impl ScrollArea {
                     let goal = (old + state.glide[axis] - delta).clamp(0., max);
                     if goal != (old + state.glide[axis]).clamp(0., max) {
                         input.scroll[src] = 0.;
+                        if axis == 1 && delta > 0. {
+                            state.follow = false;
+                        }
                         // A wheel notch glides. Touchpad deltas are already smooth.
                         if delta.abs() >= 24. {
                             state.glide[axis] = goal - old;
@@ -306,6 +328,7 @@ impl ScrollArea {
                 bar.max[axis] = bar.min[axis] + len;
                 let resp = ui.interact(bar.expand(2.), id.with(axis), Sense::drag());
                 if resp.dragged() {
+                    state.follow = false;
                     state.glide = Vec2::ZERO;
                     state.offset[axis] += resp.drag_delta()[axis] * max / travel;
                 }
@@ -730,7 +753,8 @@ impl ComboBox {
     }
     pub fn show_ui<R>(self, ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
         let response =
-            ui.add(Button::new(format!("{}   ▾", self.label)).min_size(vec2(self.width, 26.)));
+            ui.allocate_exact_size(vec2(self.width.min(ui.available_width()), 30.), Sense::hover()).0;
+        let response = crate::settings_ui::select(ui, response, &format!("{:?}", self.salt), None, &self.label);
         let max_h = (ui.ctx().content_rect().height() - 48.).clamp(120., 520.);
         Popup::menu(&response)
             .id(ui.scope_id().with(self.salt))

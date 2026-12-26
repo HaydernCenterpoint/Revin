@@ -68,6 +68,12 @@ Drag a tab into the window to watch up to four sessions at once. Click one to ty
   <img src="./assets/readme/side-by-side.webp" width="900" alt="Two sessions next to each other">
 </p>
 
+### Put a leader in charge (beta)
+
+Create a leader on a strong model and give it a face and a character. It finds or creates projects, hands the work to a team on free or cheap models, asks you when a decision is yours, and reports on its goals. Leaders can ask each other. For now this needs Windows on an Intel or AMD processor.
+
+**Overpower** lets a leader work in every folder without asking. A wrong command can then destroy files, so keep backups.
+
 ### Split a big task with `/swarm`
 
 One agent plans, several work in parallel in their own Git worktrees, and the first one reviews and tests the result. Your project changes only when you press **Apply**.
@@ -97,7 +103,8 @@ An editor, a terminal, search, Git changes and a browser open beside the chat.
 | | |
 | --- | --- |
 | **Projects** | Start a session in any project with one click, or chat with no project at all. |
-| **Pictures and videos** | Open them next to the chat (in your system's viewer on Linux). |
+| **Charts and diagrams** | `chart` blocks (Chart.js JSON) and Mermaid diagrams are drawn in the chat. |
+| **Pictures and videos** | Pictures and GIFs show in the chat. Videos and sound play next to it (in your system's viewer on Linux). |
 | **Use it from your phone** | Experimental. The Devin app on your phone can pass messages to Revin. See [below](#from-your-phone). |
 | **Dictation** | Use your operating system’s dictation in the prompt. |
 | **Tray otter** | On Windows, an otter in the tray types while agents work and asks when one needs you. |
@@ -299,10 +306,13 @@ Developed by [HaydernCenterpoint](https://github.com/HaydernCenterpoint) and
 Revin is an unofficial desktop client for Devin. The project is not affiliated with Cognition.
 
 File, folder and language icons come from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT).
+Program logos come from [Simple Icons](https://simpleicons.org) (CC0) and flags from [circle-flags](https://github.com/HatScripts/circle-flags) (MIT). The logos belong to their owners.
 
 The icons of tool calls and their motion come from [lucide-animated](https://lucide-animated.com) (MIT) and [Lucide](https://lucide.dev) (ISC).
 
 The music of the demo is played with recorded instruments from [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0).
+
+Diagrams are drawn with [mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer) (MIT).
 
 Many of the otters' games are inspired by [Clawd 400](https://github.com/khiqwq/clawd-400) by khiqwq. The drawings are Revin's own.
 

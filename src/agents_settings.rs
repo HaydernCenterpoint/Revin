@@ -167,6 +167,7 @@ impl App {
 
     pub(super) fn poll_agents(&mut self) {
         self.poll_plugins();
+        self.pick_guest_agent();
         while let Ok(event) = self.desktop.agent_store.rx.try_recv() {
             let store = &mut self.desktop.agent_store;
             match event {
@@ -189,6 +190,11 @@ impl App {
                     match result {
                         Ok(agent) => {
                             self.notice = format!("{} is ready. Pick it under Local on Home.", agent.name);
+                            if self.guest() {
+                                self.notice = format!("{} is ready. New sessions use it.", agent.name);
+                                self.prefs.selected_acp_agent = id.clone();
+                                self.set_send_target(SendTarget::Local);
+                            }
                             self.prefs.agents.insert(id, agent);
                             self.save_prefs();
                             self.sync_agents();
@@ -217,6 +223,7 @@ impl App {
         let mut found = false;
         let mut target = None;
         let third_party = self.third_party_agent();
+        let guest = self.guest();
         for (value, title, about, icon) in [
             (
                 SendTarget::Cloud,
@@ -232,13 +239,15 @@ impl App {
             ),
             (SendTarget::Aicore, "aicore", "Use your own model", Icon::Sparkles),
         ] {
-            if !matches(title, about) {
+            if !matches(title, about) || guest && value != SendTarget::Aicore {
                 continue;
             }
             found = true;
             let (row, resp) = hover_row(ui, ROW);
             let selected = self.send_target() == value && !third_party;
-            art::icon_resp(ui, row.left_center() + vec2(29., 0.), icon, 26., theme::fg(), &resp);
+            if !settings_ui::paint_logo(ui, row.left_center() + vec2(29., 0.), 26., title) {
+                art::icon_resp(ui, row.left_center() + vec2(29., 0.), icon, 26., theme::fg(), &resp);
+            }
             labels(ui, row, title, about, theme::fg2(), 110.);
             if selected || resp.hovered() {
                 let (text, ink) = if selected {
@@ -374,13 +383,7 @@ impl App {
             return None;
         }
         let center = row.left_center() + vec2(29., 0.);
-        if let Some(icon) = store.icons.get(&agent.id) {
-            let r = Rect::from_center_size(center, Vec2::splat(26.));
-            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-            ui.painter().image(icon.id(), r, uv, theme::fg());
-        } else {
-            snapicon::paint(ui.painter(), center, Icon::Bot, 22., theme::fg2(), 0.);
-        }
+        self.paint_agent(ui, center, 26., &agent.id, &agent.name);
         let (about, ink) = match store.errors.get(&agent.id) {
             Some(error) => (error.as_str(), theme::amber()),
             None if busy => ("Installing. This can take a minute.", theme::fg2()),

@@ -1,0 +1,284 @@
+namespace memory
+
+fn sample(id: str, title: str, solves: str, keywords: Vec<str>) -> Card {
+    Card { id: id.clone(), title: title.clone(), solves: solves.clone(), project: "/p", files: [], keywords: keywords.clone() }
+}
+
+fn shelf() -> Vec<Card> {
+    [
+        sample("discord", "Discord Rich Presence", "Shows what the app is doing on the user's Discord profile", ["discord", "presence", "status", "trạng thái", "hoạt động"]),
+        sample("cart", "Shopping cart total", "Adds up prices, discounts and shipping", ["cart", "price", "giỏ hàng", "tổng tiền"]),
+        sample("login", "Login with GitHub", "Signs a user in through the browser", ["oauth", "login", "đăng nhập"]),
+    ]
+}
+
+test "words drop accents and case" {
+    assert words("Trạng thái Đơn-hàng") == ["trang", "thai", "don", "hang"]
+    assert words("Nút Lưu ĐỔI mật khẩu") == ["nut", "luu", "doi", "mat", "khau"]
+    assert key_words("How do I show the status") == ["show", "status"]
+}
+
+test "a slug is always a safe id" {
+    assert slug("Đăng nhập: GitHub / OAuth") == "dang-nhap-github-oauth"
+    assert slug("???") == "item"
+    assert is_id(slug("a b"))
+    assert !is_id("../x") && !is_id("") && !is_id("A")
+}
+
+test "paths stay inside the project" {
+    assert is_inside("src/a.rs") && is_inside("src\\a.rs")
+    assert !is_inside("../a") && !is_inside("src/../../a") && !is_inside("C:\\a") && !is_inside("/etc/passwd") && !is_inside("")
+}
+
+test "a task finds the part that solves it" {
+    let en = find(shelf(), [], "show the current status on Discord", 5)
+    assert en.len() == 1 && en[0].card.id == "discord"
+    let vi = find(shelf(), [], "hiện trạng thái hoạt động của app", 5)
+    assert vi.len() == 1 && vi[0].card.id == "discord"
+    let plain = find(shelf(), [], "tinh tong tien gio hang", 5)
+    assert plain.len() == 1 && plain[0].card.id == "cart"
+}
+
+test "an unrelated task finds nothing" {
+    assert find(shelf(), [], "resize images in a background worker", 5).len() == 0
+    assert find(shelf(), [], "", 5).len() == 0
+}
+
+test "parts that worked rise and parts that failed sink" {
+    let two: Vec<Card> = [sample("a", "Upload file", "Uploads a file", []), sample("b", "Upload file", "Uploads a file", [])]
+    let uses: Vec<Reuse> = [Reuse { id: "a", project: "/x", worked: false }, Reuse { id: "b", project: "/x", worked: true }]
+    let got = find(two, uses, "upload file", 5)
+    assert got.len() == 2 && got[0].card.id == "b" && got[0].worked == 1 && got[1].failed == 1
+}
+
+test "secrets are recognised and ordinary code is not" {
+    assert find_secret("let k = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\"").is_some()
+    assert find_secret("password: \"hunter2hunter2\"").is_some()
+    assert find_secret("-----BEGIN PRIVATE KEY-----").is_some()
+    assert find_secret("let password = env(\"DB_PASSWORD\")").is_none()
+    assert find_secret("task-runner and disk-usage").is_none()
+    assert is_private_file("config/.env.local") && is_private_file("a\\id_rsa") && !is_private_file("src/environment.rs")
+}
+
+fn new_part(project: str, files: Vec<str>) -> NewPart {
+    NewPart { title: "Discord status", solves: "Shows the status", project: project.clone(), files: files.clone(), keywords: ["trạng thái"] }
+}
+
+fn refusal(dir: str, part: NewPart) -> str needs { std.sys.Fs } {
+    match try remember(dir, part, 5_000) { .Ok(_) => "saved", .Err(e) => e.why }
+}
+
+test "a part survives its project and can be reported on" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("memory")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let project = std.path.join(tmp.path(), "app")
+        let dir = std.path.join(tmp.path(), "store")
+        std.sys.Fs.make_dir_all(std.path.join(project, "src"))?
+        let source = std.path.join(project, "src/rpc.rs")
+        std.sys.write_text(source, "fn connect() {}\n")?
+        let c = remember(dir, new_part(project, ["src/rpc.rs"]), 5_000)?
+        assert c.id == "discord-status-5"
+        assert card(dir, c.id)? == c
+        assert copy_of(dir, c, c.files[0]).state == "same as the original"
+        std.sys.write_text(source, "fn other() {}\n")?
+        assert copy_of(dir, c, c.files[0]).state == "the original has changed since"
+        std.sys.Fs.remove(source)?
+        let copy = copy_of(dir, c, c.files[0])
+        assert copy.state == "the original is gone" && copy.text == "fn connect() {}\n"
+        record(dir, Reuse { id: c.id.clone(), project: "/other", worked: true, at_ns: 9_000 })?
+        assert find(cards(dir), reuses(dir), "discord status", 5)[0].worked == 1
+        forget(dir, c.id)?
+        assert cards(dir).len() == 0 && reuses(dir).len() == 0
+    }
+}
+
+test "a part with a secret or an outside file is refused and leaves nothing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("memory")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let project = std.path.join(tmp.path(), "app")
+        let dir = std.path.join(tmp.path(), "store")
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.write_text(std.path.join(tmp.path(), "outside.txt"), "x")?
+        std.sys.write_text(std.path.join(project, "ok.rs"), "fn ok() {}")?
+        std.sys.write_text(std.path.join(project, "bad.rs"), "const T: &str = \"ghp_abcdefghijklmnopqrstuvwxyz0123456789\";")?
+        assert refusal(dir, new_part(project, ["ok.rs", "bad.rs"])).contains("a key starting with ghp_")
+        assert refusal(dir, new_part(project, ["../outside.txt"])).contains("inside the project")
+        assert refusal(dir, new_part(project, ["missing.rs"])).contains("Could not read")
+        assert refusal(dir, new_part(project, [])).contains("Name 1 to 40")
+        assert !std.sys.Fs.exists(dir)?
+    }
+}
+
+fn answer_to(dir: str, line: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } { handle(dir, line) ?? "" }
+
+test "an agent has to ask before it can read a part" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("memory")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let project = std.path.join(tmp.path(), "app")
+        let dir = std.path.join(tmp.path(), "store")
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.write_text(std.path.join(project, "rpc.rs"), "fn connect() {}")?
+        let c = remember(dir, new_part(project, ["rpc.rs"]), 5_000)?
+        let found = answer_to(dir, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"find_part\",\"arguments\":{\"task\":\"hiện trạng thái\"}}}")
+        assert found.starts_with("{\"jsonrpc\":\"2.0\",\"id\":7,") && found.contains(c.id) && !found.contains("fn connect")
+        let start = "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/call\",\"params\":{\"name\":\"read_part\",\"arguments\":{\"id\":\"${c.id}\",\"user_agreed\":"
+        let early = answer_to(dir, "${start}false}}}")
+        assert early.contains("Ask the user first") && early.contains("\"isError\":true") && !early.contains("fn connect")
+        assert answer_to(dir, "${start}true}}}").contains("fn connect")
+    }
+}
+
+test "the server answers the protocol and never a notification" {
+    provide { std.sys.Host } {
+        assert answer_to("/none", "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}").contains("\"protocolVersion\":\"2025-03-26\"")
+        assert handle("/none", "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_none()
+        assert answer_to("/none", "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"nope\"}").contains("-32601")
+        assert answer_to("/none", "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"find_part\",\"arguments\":{\"query\":\"x\"}}}").contains("takes `task`")
+        assert answer_to("/none", "not json").contains("-32600")
+        assert std.json.decode<std.json.Value>(answer_to("/none", "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}"))? != std.json.Value.Null
+    }
+}
+
+fn stopped(doing: str, next: str) -> NewHandoff {
+    NewHandoff { project: "C:\\Work\\App", doing: doing.clone(), next: next.clone(), done: "the parser", files: ["src/a.rs"], agent: "Codex" }
+}
+
+test "the next agent sees the goals and where the last one stopped" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("memory")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.path.join(tmp.path(), "store")
+        assert resume(dir, "c:/work/app", 0)?.contains("Nothing was handed over")
+        let goal = set_goal(dir, "C:/Work/App/", "Phát hành bản 1.0", "Claude", 1_000)?
+        // Saying it again does not make a second goal.
+        assert set_goal(dir, "c:/work/app", "Phát hành bản 1.0", "Codex", 9_000)?.id == goal.id
+        let _ = hand_off(dir, stopped("Old work", "nothing"), 2_000)?
+        let last = hand_off(dir, stopped("Login page", "wire the button"), 7_200_000_000_000)?
+        let text = resume(dir, "c:/work/app", 7_260_000_000_000)?
+        assert text.contains("Phát hành bản 1.0") && text.contains("next: wire the button") && text.contains("by Codex, 1 min ago")
+        assert (text.find("Login page") ?? 0) < (text.find("Old work") ?? 0)
+        assert resume(dir, "c:/work/other", 0)?.contains("Nothing was handed over")
+        let _ = reach_goal(dir, goal.id)?
+        assert !resume(dir, "C:/Work/App", 0)?.contains("Phát hành")
+        forget(dir, last.id)?
+        assert handoffs(dir, "").len() == 1
+        assert (try hand_off(dir, stopped("Keys", "use ghp_abcdefghijklmnopqrstuvwxyz0123456789"), 3_000)).is_err()
+        assert (try hand_off(dir, stopped("", "x"), 3_000)).is_err()
+    }
+}
+
+fn desk_at(root: str, reach: str) -> Desk {
+    Desk { name: "Ada", root: root.clone(), reach: reach.clone(), models: [TeamModel { id: "swe-2-1-medium" }] }
+}
+
+fn why_not(dir: str, d: Desk, project: str, model: str) -> str needs { std.sys.Fs } {
+    match try assign(dir, d, NewWork { project: project.clone(), title: "Do it", task: "Build it", model: model.clone() }, 7_000) { .Ok(_) => "assigned", .Err(e) => e.why }
+}
+
+test "folder names are safe on every system" {
+    assert folder_name("Shop: v2 / beta?") == "Shop  v2   beta"
+    assert folder_name("Trò chơi ...") == "Trò chơi"
+    assert folder_name("///") == ""
+    assert native("D:\\/GTA VI/x") == "D:\\GTA VI\\x" && native("/home/a") == "/home/a"
+    assert is_within("C:/Work", "c:\\work\\a") && !is_within("C:/Work", "C:/Workshop") && !is_within("", "C:/")
+}
+
+test "a leader of its own projects cannot leave them" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("lead")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let dir = std.path.join(root, "desk")
+        let home = std.path.join(root, "made")
+        let other = std.path.join(root, "other")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.make_dir_all(other)?
+        let d = desk_at(home, "projects")
+        let p = create_project(dir, d, "Shop", "Sells things", 1_000)?
+        assert is_folder(p.path) && p.made
+        assert (try create_project(dir, d, "shop", "", 2_000)).is_err()
+        assert why_not(dir, d, "Shop", "") == "assigned"
+        assert why_not(dir, d, p.path, "swe-2-1-medium") == "assigned"
+        assert why_not(dir, d, "Shop", "gpt-9").contains("not in the team")
+        assert why_not(dir, d, other, "").contains("not one of your projects")
+        assert why_not(dir, d, "$home/../other", "").contains("There is no project")
+        assert why_not(dir, desk_at(home, "all"), other, "") == "assigned"
+        let work = all_work(dir)
+        assert work.len() == 1 && overview(dir, d, "", 8_000)?.contains("[waiting] Do it")
+        assert (try ask(dir, "work-none-1", "stop", "", 9_000)).is_err()
+        ask(dir, work[0].id, "message", "Use blue", 9_000)?
+    }
+}
+
+test "projects are found, and packages and system folders are not searched" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("lead")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        for path in ["code/shop/src", "code/shop/node_modules/dep", "AppData/tool", "notes/deep/game"] { std.sys.Fs.make_dir_all(std.path.join(root, path))? }
+        for file in ["code/shop/package.json", "code/shop/node_modules/dep/package.json", "AppData/tool/package.json", "notes/deep/game/Cargo.toml"] { std.sys.write_text(std.path.join(root, file), "{}")? }
+        let found: Vec<Found> = []
+        let left: u64 = 100
+        walk(root, 5, mut found, mut left)
+        assert found.len() == 2 && found[0].name == "shop" && found[1].name == "game"
+    }
+}
+
+test "leaders ask each other and grow a character" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("lead")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.path.join(tmp.path(), "desk")
+        let d = Desk { name: "Ada", peers: [Peer { id: "l2", name: "Bảo", about: "Knows games" }] }
+        let asked = ask_leader(dir, d, "bảo", "How did you save the map?", 1_000)?
+        assert asked.leader == "l2" && asked.project == "" && all_work(dir).len() == 1
+        assert (try ask_leader(dir, d, "Nobody", "x", 2_000)).is_err()
+        assert list_leaders(d).contains("Knows games")
+        learn(dir, "The user wants short answers.", 3_000)?
+        learn(dir, "the user wants short answers.", 4_000)?
+        assert (try learn(dir, "", 5_000)).is_err()
+        assert traits(dir).len() == 1
+        assert lead_help(d, traits(dir), "").contains("- The user wants short answers.") && answer_help(d, [], "").contains("change nothing")
+        let pirate = Desk { name: "Ada", persona: "A cheerful pirate captain" }
+        assert lead_help(pirate, [], "").contains("A cheerful pirate captain") && answer_help(pirate, [], "").contains("pirate") && !lead_help(d, [], "").contains("character")
+        // A leader that answers cannot start work or ask someone else.
+        folder(dir)?
+        put(std.path.join(dir, "leader.json"), std.json.encode(d))?
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ask_leader\",\"arguments\":{\"leader\":\"Bảo\",\"question\":\"x\"}}}"
+        assert (handle_as(.Answer, dir, line) ?? "").contains("only look things up")
+        assert (handle_as(.Lead, dir, line) ?? "").contains("Asked")
+    }
+}
+
+test "a leader keeps its pages, goals and questions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("lead")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let dir = std.path.join(tmp.path(), "desk")
+        write_page(dir, "rules", "Never merge without a word from the user.")?
+        write_page(dir, "notes", "Next: the login page.")?
+        assert (try write_page(dir, "../x", "a")).is_err()
+        assert (try write_page(dir, "notes", "ghp_abcdefghijklmnopqrstuvwxyz0123456789")).is_err()
+        assert read_page(dir, "crew")? == ""
+        let a = set_aim(dir, NewAim { title: "Tests pass", proof: "The test command", measured: true, unit: "%", baseline: 40.0, target: 100.0 }, 1_000)?
+        assert (try set_aim(dir, NewAim { title: "x", proof: "y", measured: true }, 2_000)).is_err()
+        report_aim(dir, Progress { goal: a.id.clone(), note: "Fixed two", value: .Some(70.5) }, 3_000)?
+        assert (try report_aim(dir, Progress { goal: "goal-none-1", note: "x" }, 3_000)).is_err()
+        let now = aims(dir)
+        assert now.len() == 1 && now[0].points.len() == 2 && now[0].points[1].value == 70.5
+        let text = desk_text(dir)
+        assert text.contains("Never merge") && text.contains("login page") && text.contains("Tests pass") && text.contains("70.5")
+        report_aim(dir, Progress { goal: a.id.clone(), note: "All pass", value: .Some(100.0), state: "reached" }, 4_000)?
+        assert aims_text(dir) == ""
+        let q = ask_user(dir, "Which color?", ["Blue", "Green"], 5_000)?
+        assert is_id(q.id) && (try ask_user(dir, "x", ["1", "2", "3", "4", "5"], 6_000)).is_err()
+        // The tools answer over the wire too.
+        put(std.path.join(dir, "leader.json"), std.json.encode(Desk { name: "Ada" }))?
+        let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"report_goal\",\"arguments\":{\"goal\":\"${a.id}\",\"note\":\"Again\",\"value\":99}}}"
+        assert (handle_as(.Lead, dir, line) ?? "").contains("Kept")
+        assert (handle_as(.Lead, dir, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}") ?? "").contains("assign_work")
+    }
+}

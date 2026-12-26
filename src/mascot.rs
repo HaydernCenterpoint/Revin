@@ -2050,6 +2050,22 @@ fn still(mood: usize) -> Canvas {
     }
 }
 
+/// The top of an otter as a square.
+fn head(art: &Canvas, side: usize) -> image::RgbaImage {
+    let solid = |x: usize, y: usize| art.0[y * W + x].is_some();
+    let rows: Vec<usize> = (0..H).filter(|y| (0..W).filter(|x| solid(*x, *y)).count() > 8).collect();
+    let top = rows.first().copied().unwrap_or(0).min(H - side);
+    let columns: Vec<usize> = (0..W).filter(|x| (top..top + side / 2).any(|y| solid(*x, y))).collect();
+    let middle = (columns.first().copied().unwrap_or(0) + columns.last().copied().unwrap_or(W)) / 2;
+    let left = middle.saturating_sub(side / 2).min(W - side);
+    image::RgbaImage::from_fn(side as u32, side as u32, |x, y| {
+        match art.0[(top + y as usize) * W + left + x as usize] {
+            Some([r, g, b]) => image::Rgba([r, g, b, 255]),
+            None => image::Rgba([0; 4]),
+        }
+    })
+}
+
 /// The head of an otter for the tray, 32 by 32: 0 is calm, 1 works, 2 has a question.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn badge(mood: usize, frame: usize) -> image::RgbaImage {
@@ -2059,18 +2075,7 @@ pub fn badge(mood: usize, frame: usize) -> image::RgbaImage {
         2 => draw(Outfit::Classic, Act::Stand, 4 + frame as u64, 1., (0., 0.)),
         _ => draw(Outfit::Beanie, Act::Stand, 5, 1., (0., 0.)),
     };
-    let solid = |x: usize, y: usize| art.0[y * W + x].is_some();
-    let rows: Vec<usize> = (0..H).filter(|y| (0..W).filter(|x| solid(*x, *y)).count() > 8).collect();
-    let top = rows.first().copied().unwrap_or(0).min(H - SIDE);
-    let columns: Vec<usize> = (0..W).filter(|x| (top..top + SIDE / 2).any(|y| solid(*x, y))).collect();
-    let middle = (columns.first().copied().unwrap_or(0) + columns.last().copied().unwrap_or(W)) / 2;
-    let left = middle.saturating_sub(SIDE / 2).min(W - SIDE);
-    let mut image = image::RgbaImage::from_fn(SIDE as u32, SIDE as u32, |x, y| {
-        match art.0[(top + y as usize) * W + left + x as usize] {
-            Some([r, g, b]) => image::Rgba([r, g, b, 255]),
-            None => image::Rgba([0; 4]),
-        }
-    });
+    let mut image = head(&art, SIDE);
     let mark = match mood {
         1 => Some([84, 160, 255]),
         2 if frame % 2 == 0 => Some([255, 176, 32]),
@@ -2108,6 +2113,23 @@ pub fn stamp(ui: &Ui, r: Rect, mood: usize) {
     });
     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
     ui.painter().image(texture.id(), r.shrink(2.), uv, Color32::WHITE);
+    ctx.data_mut(|d| d.insert_temp(id, texture));
+}
+
+/// An otter's head in an outfit on a colored disc.
+pub fn face(ui: &Ui, outfit: usize, color: Color32, center: Pos2, radius: f32) {
+    let outfit = Outfit::ALL[outfit % Outfit::ALL.len()];
+    let id = Id::unique(("mascot_face", outfit.name()));
+    let ctx = ui.ctx();
+    let texture = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let art = head(&draw(outfit, Act::Stand, 5, 1., (0., 0.)), 34);
+        let size = [art.width() as usize, art.height() as usize];
+        ctx.load_texture("mascot_face", ColorImage::from_rgba_unmultiplied(size, &art), TextureOptions::NEAREST)
+    });
+    ui.painter().circle_filled(center, radius, color.gamma_multiply(0.3));
+    ui.painter().circle_stroke(center, radius, Stroke::new(1.2, color.gamma_multiply(0.7)));
+    let place = Rect::from_center_size(center, Vec2::splat(radius * 1.62));
+    ui.painter().image(texture.id(), place, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
     ctx.data_mut(|d| d.insert_temp(id, texture));
 }
 

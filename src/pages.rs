@@ -30,7 +30,7 @@ fn input_box(ui: &mut Ui, r: Rect, text: &mut String, hint: &str) {
     );
 }
 
-fn page_header(ui: &mut Ui, area: Rect, icon: Icon, title: &str, badge: Option<&str>, subtitle: &str) -> Rect {
+pub(super) fn page_header(ui: &mut Ui, area: Rect, icon: Icon, title: &str, badge: Option<&str>, subtitle: &str) -> Rect {
     let bar = rect(area.min, area.width(), 74.);
     let ic_c = pos2(bar.left() + 34., bar.top() + 30.);
     ui.painter().circle_filled(
@@ -210,7 +210,7 @@ impl App {
             Icon::GitPr,
             "Review",
             None,
-            "Pull requests from GitHub and Devin Cloud",
+            guest::word("Pull requests from GitHub and Devin Cloud", "Pull requests from GitHub"),
         );
 
         let mut all_prs: Vec<cloud::CloudPr> = Vec::new();
@@ -393,7 +393,7 @@ impl App {
                     if !pr.url.is_empty() && ui.add(Button::new(RichText::new("Open on GitHub").color(theme::on_primary())).fill(theme::primary()).corner_radius(7)).clicked() {
                         cloud::open_url(&pr.url);
                     }
-                    if !pr.url.is_empty() && ui.add(Button::new("Start Devin review").corner_radius(7)).clicked() {
+                    if !pr.url.is_empty() && ui.add(Button::new(guest::word("Start Devin review", "Start review")).corner_radius(7)).clicked() {
                         start_pr_review = Some(pr.clone());
                     }
                     if !pr.url.is_empty() && ui.add(Button::new("Copy link").corner_radius(7)).clicked() {

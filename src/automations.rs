@@ -166,18 +166,22 @@ impl Automations {
             };
         }
         self.poll();
-        ui.heading("Automations");
         ui.hyperlink_to(
             "Manage triggers and runs in browser",
             "https://app.devin.ai/automations",
         );
-        if !cloud::api::configured() {
-            ui.label(cloud::api::SET_PAT);
-            ui.hyperlink_to("API access", "https://docs.devin.ai/api-reference/personal-access-tokens");
-            return;
-        }
-        if org.is_empty() {
-            ui.label("Set DEVIN_ORG_ID or refresh your Devin account.");
+        if !cloud::api::configured() || org.is_empty() {
+            account::section(ui, "Devin Cloud", |ui| {
+                let (title, about) = if org.is_empty() && cloud::api::configured() {
+                    ("Devin Cloud organization", "Set DEVIN_ORG_ID or refresh your Devin account.")
+                } else {
+                    ("Devin Cloud sign-in", cloud::api::SET_PAT)
+                };
+                let slot = desktop::settings_row(ui, title, about, 110.);
+                if ui.place(slot, Button::new(RichText::new("API access").size(13.))).clicked() {
+                    cloud::open_url("https://docs.devin.ai/api-reference/personal-access-tokens");
+                }
+            });
             return;
         }
         ui.small(format!("Organization · {org}"));

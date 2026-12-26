@@ -153,7 +153,7 @@ impl App {
         );
         changed |= choice(
             ui,
-            "Messages while Devin works",
+            guest::word("Messages while Devin works", "Messages while the agent works"),
             "Choose what happens to follow-up prompts",
             ["Queue message", "Send immediately"],
             &mut p.queue,
@@ -165,11 +165,23 @@ impl App {
             ["Review", "Web browser"],
             &mut p.pr_in_review,
         );
+        if speech::SUPPORTED {
+            changed |= choice(
+                ui,
+                "Voice typing",
+                "Precise spells more words right, but takes several times longer. Your voice stays on this computer",
+                ["Fast", "Precise"],
+                &mut p.speech_fast,
+            );
+        }
         if cfg!(windows) {
             changed |= switch(
                 ui,
                 "Computer Use for other agents",
-                "New sessions with aicore and installed agents can see and operate your apps. You approve each app. Devin has its own",
+                guest::word(
+                    "New sessions with aicore and installed agents can see and operate your apps. You approve each app. Devin has its own",
+                    "New sessions with aicore and installed agents can see and operate your apps. You approve each app",
+                ),
                 &mut p.computer_use,
             );
             if p.computer_use {
@@ -197,24 +209,38 @@ impl App {
                 &mut p.sleep_sessions,
             );
         }
+        let mut greets = !p.no_greeting;
+        if switch(ui, "Greet me in new chats", "A hello and a quick look at the project. It is made on this computer and uses no tokens", &mut greets) {
+            p.no_greeting = !greets;
+            changed = true;
+        }
         changed |= switch(
             ui,
             "Hide reasoning in chat",
             "Leave out the thought process of the agent",
             &mut p.hide_thoughts,
         );
-        let slot = desktop::settings_row(ui, "Translate messages to", "Used by the translate button beside a message", 150.);
-        let label = if p.translate_to.is_empty() { "Ask first" } else { p.translate_to.as_str() };
-        let button = ui.place(slot, Button::new(RichText::new(label).size(13.)));
-        Popup::menu(&button).show(|ui| {
-            for name in translate::LANGUAGES {
-                if ui.button(name).clicked() {
-                    p.translate_to = name.to_owned();
-                    changed = true;
-                    ui.close();
-                }
+        // Devin does the translation.
+        if !guest::on() {
+            let slot = desktop::settings_row(ui, "Translate messages to", "Used by the translate button beside a message", 180.);
+            let known = !p.translate_to.is_empty();
+            let label = if known { p.translate_to.as_str() } else { "Ask first" };
+            let button = settings_ui::select(ui, slot, "language", known.then_some(label), label);
+            let mut language = None;
+            Popup::menu(&button).width(200.).show(|ui| {
+                ScrollArea::vertical().max_height(330.).show(ui, |ui| {
+                    for name in translate::LANGUAGES {
+                        if settings_ui::menu_row(ui, Some(name), name, p.translate_to == name) {
+                            language = Some(name.to_owned());
+                        }
+                    }
+                });
+            });
+            if let Some(language) = language {
+                p.translate_to = language;
+                changed = true;
             }
-        });
+        }
         if changed {
             chat_markdown::set_links_in_app(p.links_in_app);
             self.save_prefs();

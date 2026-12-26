@@ -213,7 +213,7 @@ fn mask(svg: &str) -> Option<Vec<u8>> {
     Some(pixmap.pixels().iter().map(|p| p.alpha()).collect())
 }
 
-fn sha256(path: &Path) -> Result<String, String> {
+pub fn sha256(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
@@ -242,7 +242,7 @@ fn program(root: &Path, cmd: &str) -> Option<PathBuf> {
     (inside && path != root).then_some(path)
 }
 
-fn unpack(archive: &Path, name: &str, target: &Path, cmd: &str) -> Result<(), String> {
+pub fn unpack(archive: &Path, name: &str, target: &Path, cmd: &str) -> Result<(), String> {
     let lower = name.to_ascii_lowercase();
     let packed = [".zip", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar"];
     if !packed.iter().any(|end| lower.ends_with(end)) {

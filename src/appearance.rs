@@ -539,11 +539,11 @@ impl App {
         let look = &mut self.prefs.desktop.look;
         for (title, about, default, mono, choice) in [
             ("Interface font", "Menus, messages and titles", "Inter", false, &mut look.ui_font),
-            ("Code font", "Code, diffs, the editor and Devin IDE", "IBM Plex Mono", true, &mut look.code_font),
+            ("Code font", guest::word("Code, diffs, the editor and Devin IDE", "Code, diffs and the editor"), "IBM Plex Mono", true, &mut look.code_font),
         ] {
             let slot = settings_row(ui, title, about, 230.);
             let label = choice.as_ref().map_or(default, |f| f.family.as_str());
-            let button = ui.place(slot, Button::new(format!("{}   ▾", short(label, 26))));
+            let button = settings_ui::select(ui, slot, title, None, label);
             if button.clicked() {
                 page.query.clear();
             }
@@ -601,7 +601,7 @@ impl App {
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Tiếng Việt, The quick brown fox 0123456789").size(chat_markdown::text_size()));
+                ui.label(RichText::new("The quick brown fox jumps over the lazy dog 0123456789").size(chat_markdown::text_size()));
                 ui.label(RichText::new("fn main() { let x = 0O1lI != \"=>\"; }").monospace().size(code_text()));
             });
     }

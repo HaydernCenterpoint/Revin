@@ -225,7 +225,9 @@ impl App {
             semi(21.),
             theme::fg(),
         );
-        self.target_switch(ui, pos2(composer.right(), y));
+        if !self.guest() {
+            self.target_switch(ui, pos2(composer.right(), y));
+        }
     }
 
     /// Cloud or Local. The thumb glides and the rest of the composer follows on the same frame.
@@ -396,9 +398,11 @@ impl App {
         } else {
             format!("{} · {}", folder.display(), self.git.info.branch)
         };
-        let name = model_picker::folder_name(&folder);
+        let more = self.linked_folders();
+        let name = folders::label(&folder, more.len());
+        let tip = more.iter().fold(tip, |tip, dir| format!("{tip}\n+ {}", dir.display()));
         if let Some(button) = tray_button(ui, x, end, y, Icon::Folder, &name, false, &tip) {
-            let action = model_picker::show_folder_menu(&button, &folder, &self.prefs.recent_folders);
+            let action = model_picker::show_folder_menu(&button, &folder, &more, &self.prefs.recent_folders);
             self.apply_folder_action(action);
         }
         let aicore = self.aicore_mode;
@@ -436,6 +440,8 @@ impl App {
         let shown = if aicore { "aicore" } else { &picked };
         paint(ui, logo_at, shown, current);
         let mut choice = None;
+        let guest = self.guest();
+        let mut add = false;
         motion::menu(&button, 236., |ui| {
             let devin = !aicore && !agents.iter().any(|(id, _)| *id == picked);
             let row = |ui: &mut Ui, id: &str, name: &str, on: bool| {
@@ -444,7 +450,7 @@ impl App {
                 paint(ui, at, id, name);
                 clicked
             };
-            if row(ui, "devin", "Devin Local", devin) {
+            if !guest && row(ui, "devin", "Devin Local", devin) {
                 choice = Some((SendTarget::Local, String::new()));
                 ui.close();
             }
@@ -458,7 +464,16 @@ impl App {
                 choice = Some((SendTarget::Aicore, picked.clone()));
                 ui.close();
             }
+            ui.separator();
+            if menu_row(ui, Icon::Plus, "Add an agent…", false) {
+                add = true;
+                ui.close();
+            }
         });
+        if add {
+            settings_ui::open_part(ui.ctx(), account::SettingsTab::Desktop, "Agents");
+            self.open_settings(account::SettingsTab::Desktop);
+        }
         if aicore && self.prefs.aicore.needs_key()
             && tray_button(ui, x, end, y, Icon::ShieldOff, "Add an API key", false, "aicore has no API key")
                 .is_some_and(|r| r.clicked())

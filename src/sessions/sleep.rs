@@ -55,9 +55,10 @@ impl App {
         let mut used = std::mem::take(&mut sleep.used);
         used.retain(|id, _| self.background.iter().any(|tab| tab.chat.tab_id == *id));
         let mut waiting = false;
+        let leading = self.leader_tabs();
         for tab in &mut self.background {
             let id = tab.chat.tab_id;
-            let shown = self.desktop.panes.contains(id) || self.desktop.swarm.as_ref().is_some_and(|swarm| swarm.owns(id));
+            let shown = self.desktop.panes.contains(id) || self.desktop.swarm.as_ref().is_some_and(|swarm| swarm.owns(id)) || leading.contains(&id);
             let Some(transport) = tab.transport.as_ref().filter(|_| !shown && tab.at_rest()) else {
                 used.remove(&id);
                 continue;
@@ -83,7 +84,7 @@ impl App {
     }
 
     /// Starts the agent of a sleeping session again. It keeps its model and mode.
-    pub(super) fn wake(&mut self, chat: &mut Chat, folder: &Path) -> Option<Transport> {
+    pub(crate) fn wake(&mut self, chat: &mut Chat, folder: &Path) -> Option<Transport> {
         // An empty session was never saved, so it simply starts anew.
         let id = chat.id.clone().filter(|_| !chat.untouched());
         chat.asleep = false;

@@ -1,0 +1,148 @@
+namespace memory
+
+/// Something the user wants to reach in a project. It stays until it is reached or dropped.
+@derive(std.Json, Eq, Show)
+pub struct Goal {
+    pub id: str
+    pub project: str
+    pub text: str
+    pub agent: str = ""
+    pub at_ns: i64 = 0
+    pub reached: bool = false
+}
+
+/// Where one agent stopped, for the next one. Each is its own file and is never changed.
+@derive(std.Json, Eq, Show)
+pub struct Handoff {
+    pub id: str
+    pub project: str
+    pub doing: str
+    pub done: str = ""
+    pub next: str = ""
+    pub blocked: str = ""
+    pub files: Vec<str> = []
+    pub agent: str = ""
+    pub at_ns: i64 = 0
+}
+
+@derive(std.Json)
+pub struct NewHandoff {
+    pub project: str
+    pub doing: str
+    pub done: str = ""
+    pub next: str = ""
+    pub blocked: str = ""
+    pub files: Vec<str> = []
+    pub agent: str = ""
+}
+
+pub const MAX_TEXT: u64 = 4_000
+
+/// One spelling for a folder, however an agent writes it.
+pub fn project_key(path: str) -> str {
+    let p = std.text.ascii_lower_str(path.trim().replace("\\", "/"))
+    let end = p.len()
+    while end > 1 && p.byte(end - 1) == 47 { end = end - 1 }
+    p[0..end].clone()
+}
+
+priv fn check(project: str, text: str) fails { Refused } {
+    if project_key(project).is_empty() { fail Refused { why: "Say which project folder this is about." } }
+    if text.trim().is_empty() { fail Refused { why: "The text is empty." } }
+    if text.len() > MAX_TEXT { fail Refused { why: "Keep it under 4000 characters. Name files instead of copying them." } }
+    if find_secret(text) is .Some(kind) { fail Refused { why: "The text contains $kind. Remove it." } }
+}
+
+pub fn goals(dir: str, project: str) -> Vec<Goal> needs { std.sys.Fs } {
+    let want = project_key(project)
+    let out: Vec<Goal> = []
+    for text in read_all(std.path.join(dir, "goals")) {
+        match try std.json.decode<Goal>(text) {
+            .Ok(g) => if want == "" || project_key(g.project) == want { out.push(g) },
+            .Err(_) => (),
+        }
+    }
+    out.sort_by({ (a: Goal, b: Goal) -> Ordering => a.at_ns.cmp(b.at_ns) })
+    out
+}
+
+/// The newest first.
+pub fn handoffs(dir: str, project: str) -> Vec<Handoff> needs { std.sys.Fs } {
+    let want = project_key(project)
+    let out: Vec<Handoff> = []
+    for text in read_all(std.path.join(dir, "handoffs")) {
+        match try std.json.decode<Handoff>(text) {
+            .Ok(h) => if want == "" || project_key(h.project) == want { out.push(h) },
+            .Err(_) => (),
+        }
+    }
+    out.sort_by({ (a: Handoff, b: Handoff) -> Ordering => b.at_ns.cmp(a.at_ns) })
+    out
+}
+
+pub fn set_goal(dir: str, project: str, text: str, agent: str, now_ns: i64) -> Goal needs { std.sys.Fs } fails { Refused } {
+    check(project, text)?
+    for g in goals(dir, project) {
+        if !g.reached && g.text.trim() == text.trim() { return g.clone() }
+    }
+    let goal = Goal { id: "goal-${slug(text)}-${(now_ns / 1000).to_u64()}", project: project.clone(), text: text.clone(), agent: agent.clone(), at_ns: now_ns }
+    folder(std.path.join(dir, "goals"))?
+    put(at(dir, "goals", "${goal.id}.json"), std.json.encode(goal))?
+    goal
+}
+
+pub fn reach_goal(dir: str, id: str) -> Goal needs { std.sys.Fs } fails { Refused } {
+    if !is_id(id) { fail Refused { why: "That is not a goal id. Use one from resume_work." } }
+    for g in goals(dir, "") {
+        if g.id == id {
+            let reached = Goal { id: g.id.clone(), project: g.project.clone(), text: g.text.clone(), agent: g.agent.clone(), at_ns: g.at_ns, reached: true }
+            put(at(dir, "goals", "$id.json"), std.json.encode(reached))?
+            return reached
+        }
+    }
+    fail Refused { why: "No goal has the id $id." }
+}
+
+pub fn hand_off(dir: str, h: NewHandoff, now_ns: i64) -> Handoff needs { std.sys.Fs } fails { Refused } {
+    check(h.project, "${h.doing}\n${h.done}\n${h.next}\n${h.blocked}")?
+    if h.doing.trim().is_empty() || h.next.trim().is_empty() { fail Refused { why: "Say what you were doing and what comes next." } }
+    if h.files.len() > MAX_FILES { fail Refused { why: "Name 40 files at most." } }
+    let made = Handoff {
+        id: "handoff-${slug(h.doing)}-${(now_ns / 1000).to_u64()}", project: h.project.clone(), doing: h.doing.clone(), done: h.done.clone(),
+        next: h.next.clone(), blocked: h.blocked.clone(), files: h.files.clone(), agent: h.agent.clone(), at_ns: now_ns,
+    }
+    folder(std.path.join(dir, "handoffs"))?
+    put(at(dir, "handoffs", "${made.id}.json"), std.json.encode(made))?
+    made
+}
+
+/// How long ago, in words an agent and a person both read easily.
+pub fn ago(then_ns: i64, now_ns: i64) -> str {
+    let minutes = std.num.max(now_ns - then_ns, 0) / 60_000_000_000
+    if minutes < 1 { "just now" }
+    else if minutes < 60 { "$minutes min ago" }
+    else if minutes < 2_880 { "${minutes / 60} h ago" }
+    else { "${minutes / 1_440} days ago" }
+}
+
+/// Everything an agent needs to go on: open goals, and where the last agents stopped.
+pub fn resume(dir: str, project: str, now_ns: i64) -> str needs { std.sys.Fs } fails { Refused } {
+    if project_key(project).is_empty() { fail Refused { why: "Say which project folder to resume." } }
+    let out = ""
+    for g in goals(dir, project) {
+        if !g.reached { out.push("- ${g.text} (id: ${g.id}, set ${ago(g.at_ns, now_ns)})\n") }
+    }
+    let answer = if out == "" { "" } else { "Open goals:\n$out" }
+    let stops = handoffs(dir, project)
+    for i in 0..std.num.min(stops.len(), 3) {
+        let h = stops[i]
+        let by = if h.agent == "" { "an agent" } else { h.agent.clone() }
+        answer.push("\n## ${if i == 0 { "Last handoff" } else { "Earlier handoff" }}, by $by, ${ago(h.at_ns, now_ns)}\n")
+        answer.push(line_if("was doing", h.doing))
+        answer.push(line_if("done", h.done))
+        answer.push(line_if("next", h.next))
+        answer.push(line_if("blocked by", h.blocked))
+        answer.push(line_if("files", std.text.join(h.files, ", ")))
+    }
+    if answer == "" { "Nothing was handed over for this project yet." } else { answer }
+}

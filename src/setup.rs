@@ -24,10 +24,11 @@ pub struct Setup {
 }
 
 pub const SIZE: [f32; 2] = [720., 440.];
-const FILES: [&str; 6] = [
+const FILES: [&str; 7] = [
     "Revin.exe",
     "WebView2Loader.dll",
     "LICENSE-models.txt",
+    "LICENSE-blood.txt",
     "LICENSE-freefall.txt",
     "LICENSE-lucide-animated.txt",
     "LICENSE-material-icon-theme.txt",

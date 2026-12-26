@@ -175,7 +175,7 @@ pub fn is_project(path: &std::path::Path) -> bool {
     });
     let program = env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir == path));
     let swarm = path.components().any(|part| part.as_os_str().to_string_lossy().starts_with("swarm-"));
-    let own = path == no_project() || path == home() || path.parent().is_none();
+    let own = path.starts_with(app_dir().join("leaders")) || path == no_project() || path == home() || path.parent().is_none();
     !system && !swarm && !own && program != Some(true)
 }
 
