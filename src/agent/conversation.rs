@@ -267,6 +267,14 @@ pub struct Chat {
     pub title: String,
     pub web_url: String,
     pub reconnecting: Option<String>,
+    /// The conversation from another agent that this session goes on with.
+    pub import: Option<std::sync::Arc<crate::import::Import>>,
+    /// The agent has got it.
+    pub import_given: bool,
+    /// The session still needs the name of the conversation.
+    pub import_unnamed: bool,
+    /// Messages in the language of the user, by their place.
+    pub translations: HashMap<usize, crate::translate::Translation>,
     /// Its agent was stopped to save memory. It starts again when the session is opened.
     pub asleep: bool,
     pub items: Vec<ChatItem>,
@@ -274,6 +282,8 @@ pub struct Chat {
     pub times: HashMap<usize, i64>,
     /// The message the last text belongs to. Devin sends several in a row.
     message: Option<String>,
+    /// ACP v2 message updates replace text by ID, even after a tool or another message.
+    cloud_messages: HashMap<(String, String), usize>,
     pub transcript_layout: crate::chat::TranscriptLayout,
     pub plan: Vec<PlanStep>,
     pub usage: UsageStats,
@@ -297,6 +307,8 @@ pub struct Chat {
     pub supports_images: bool,
     /// Takes a message while it works, and acts on it at its next step.
     pub supports_steering: bool,
+    /// It runs a command of the user without asking a model.
+    pub supports_shell: bool,
     pub pending: String,
     pub pending_attachments: Vec<crate::attachments::Attachment>,
     pub desired_mode: String,
@@ -309,6 +321,8 @@ pub struct Chat {
     pub stopped: bool,
     next_prompt_id: u64,
     active_prompt_id: Option<u64>,
+    // ACP v2 synchronizes foreground state before session/resume returns.
+    cloud_active: bool,
     pending_user_echo: Option<String>,
 }
 
@@ -483,6 +497,10 @@ impl Chat {
     }
 
     fn dedupe_trailing_assistant(&mut self) {
+        if !self.cloud_messages.is_empty() {
+            // Identical text with different v2 message IDs is intentional.
+            return;
+        }
         let mut seen = self
             .items
             .iter()
@@ -555,8 +573,9 @@ impl Chat {
     ) -> Value {
         let query = match self.backend {
             Backend::Analysis(profile) if self.items.is_empty() => profile.prompt(&prompt),
-            _ => prompt.clone(),
+            _ => self.with_import(prompt.clone()),
         };
+        let echo = query.clone();
         let blocks = {
             // Other computers cannot open files by their path here.
             let local = !matches!(self.backend, Backend::Cloud | Backend::Remote(_));
@@ -582,7 +601,7 @@ impl Chat {
         for block in &blocks {
             self.push_image(block, true);
         }
-        self.pending_user_echo = (!prompt.is_empty()).then_some(prompt);
+        self.pending_user_echo = (!echo.is_empty()).then_some(echo);
         self.waiting = true;
         self.stopped = false;
         let id = self.next_request();
@@ -597,7 +616,37 @@ impl Chat {
         })
     }
 
+    /// What the user typed into this session. `!git status` runs the command itself, without a model.
+    /// Text from anywhere else must not come here, because the command is not asked about.
+    pub fn typed(&mut self, text: String, files: &[crate::attachments::Attachment]) -> Value {
+        let command = text.trim().strip_prefix('!').map(|command| command.trim().to_owned());
+        let Some(command) = command.filter(|command| self.supports_shell && files.is_empty() && !command.is_empty())
+        else {
+            return self.prompt(text, files);
+        };
+        self.dedupe_trailing_assistant();
+        self.items.push(ChatItem::User(format!("!{command}")));
+        self.pending_user_echo = Some(command.clone());
+        self.waiting = true;
+        self.stopped = false;
+        let id = self.next_request();
+        self.active_prompt_id = Some(id);
+        let block = json!({ "type": "text", "text": command, "_meta": { "cognition.ai/userShellCommand": true } });
+        json!({ "id": id, "method": "session/prompt", "params": { "sessionId": self.id, "prompt": [block] } })
+    }
+
+    fn update_config(&mut self, options: &Value) {
+        // ACP v2 publishes a complete snapshot. Local agents can send partial updates.
+        if self.is_cloud() {
+            self.config = Default::default();
+        }
+        self.config.update(options);
+    }
+
     pub fn set_config(&mut self, config_id: &str, value: &str) -> Option<Value> {
+        if self.is_cloud() && !self.config.setting_mut(config_id)?.offers(value) {
+            return None;
+        }
         let sid = self.id.as_ref()?;
         let id = self.next_prompt_id.max(100);
         self.next_prompt_id = id + 1;
@@ -607,22 +656,18 @@ impl Chat {
         } else if let Some(setting) = self.config.setting_mut(config_id) {
             setting.current = value.into();
         }
-        if config_id == "mode" && self.plain_modes {
+        if config_id == "mode" && self.plain_modes && !self.is_cloud() {
             return Some(json!({
                 "id": id,
                 "method": "session/set_mode",
                 "params": { "sessionId": sid, "modeId": value }
             }));
         }
-        Some(json!({
-            "id": id,
-            "method": "session/set_config_option",
-            "params": {
-                "sessionId": sid,
-                "configId": config_id,
-                "value": value
-            }
-        }))
+        let mut params = json!({ "sessionId": sid, "configId": config_id, "value": value });
+        if self.is_cloud() {
+            params["type"] = json!("id");
+        }
+        Some(json!({ "id": id, "method": "session/set_config_option", "params": params }))
     }
 
     /// Sign in with a method the agent offers, then open the session again.
@@ -644,12 +689,17 @@ impl Chat {
 
     fn session_request(&mut self, folder: &Path) -> Value {
         if self.reconnecting.is_some() && self.id.is_some() {
-            // Server replays session transcript on session/load; clear to prevent duplicate rows.
+            // Server replays the transcript on resume; clear to prevent duplicate rows.
             self.items.clear();
             self.times.clear();
             self.message = None;
+            self.cloud_messages.clear();
+            self.translations.clear();
             self.pending_user_echo = None;
             self.transcript_layout = Default::default();
+            if let Some(import) = self.import.clone() {
+                self.show_import(import, self.import_given);
+            }
         }
         let cwd_val = match &self.backend {
             Backend::Cloud => json!("/"),
@@ -665,7 +715,12 @@ impl Chat {
         });
         let method = if let Some(id) = &self.id {
             params["sessionId"] = json!(id);
-            "session/load"
+            if self.is_cloud() {
+                params["replayFrom"] = json!({"type": "start"});
+                "session/resume"
+            } else {
+                "session/load"
+            }
         } else {
             "session/new"
         };
@@ -675,6 +730,13 @@ impl Chat {
     fn session_ready(&mut self, res: &Value) -> io::Result<Vec<Value>> {
         // An old session replays the subagents it once had.
         self.stop_subagents();
+        for item in &mut self.items {
+            if let ChatItem::User(body) = item
+                && let Some(message) = crate::import::readable(body)
+            {
+                *body = message.to_owned();
+            }
+        }
         if self.id.is_none() {
             let sid = res["sessionId"]
                 .as_str()
@@ -688,8 +750,11 @@ impl Chat {
         if let Some(m) = res["modes"]["currentModeId"].as_str() {
             self.config.mode.current = m.to_string();
         }
-        self.config.update(&res["configOptions"]);
-        if self.config.mode.choices.is_empty() {
+        self.update_config(&res["configOptions"]);
+        if let Some(commands) = res["availableCommands"].as_array() {
+            self.commands = parse_available_commands(commands);
+        }
+        if !self.is_cloud() && self.config.mode.choices.is_empty() {
             self.config.mode.choices = res["modes"]["availableModes"]
                 .as_array()
                 .into_iter()
@@ -718,7 +783,7 @@ impl Chat {
                 } else {
                     value
                 };
-            if !platform.choices.is_empty() && !platform.offers(value) {
+            if !platform.offers(value) {
                 return Err(io::Error::other(format!(
                     "{} is unavailable for this Cloud session",
                     self.cloud_platform.label()
@@ -753,7 +818,7 @@ impl Chat {
                 self.queue.push_front(crate::sessions::FollowUp { text: prompt, files: atts });
             }
         } else {
-            self.waiting = false;
+            self.waiting = self.cloud_active;
         }
         replies
     }
@@ -762,7 +827,7 @@ impl Chat {
         let config = &self.config;
         let mut changes = Vec::new();
         // A Devin mode is only sent to another agent that has one of the same name.
-        if (!self.is_third_party() || config.mode.offers(&self.desired_mode))
+        if ((!self.is_third_party() && !self.is_cloud()) || config.mode.offers(&self.desired_mode))
             && let Some(mode) = config.mode.change(&self.desired_mode)
         {
             changes.push(("mode", mode));
@@ -773,7 +838,7 @@ impl Chat {
         {
             changes.push(("model", model));
         }
-        if (config.thought.choices.is_empty() || config.thought.offers(&self.desired_thought))
+        if ((!self.is_cloud() && config.thought.choices.is_empty()) || config.thought.offers(&self.desired_thought))
             && let Some(thought) = config.thought.change(&self.desired_thought)
         {
             changes.push(("thought_level", thought));
@@ -803,7 +868,7 @@ impl Chat {
                 )));
             };
             if let Some(options) = result.get("configOptions") {
-                self.config.update(options);
+                self.update_config(options);
             }
             let current = self.config.platform.current.as_str();
             if self.cloud_platform.value() != Some(current)
@@ -880,6 +945,9 @@ impl Chat {
             match method {
                 "_revin/reconnecting" => {
                     self.platform_request = None;
+                    self.active_prompt_id = None;
+                    self.cloud_active = false;
+                    self.permissions.clear();
                     let attempt = params["attempt"].as_u64().unwrap_or(1);
                     let delay = params["delaySecs"].as_u64().unwrap_or(1);
                     self.connected = false;
@@ -889,7 +957,14 @@ impl Chat {
                         format!("Reconnecting to Devin Cloud (attempt {attempt}, {delay}s)...")
                     });
                 }
-                "session/update" => self.handle_update(&params["update"]),
+                "session/update" => {
+                    if self.is_cloud() && let Some(session) = params["sessionId"].as_str()
+                        && self.id.as_deref() != Some(session)
+                    {
+                        return Ok(vec![]);
+                    }
+                    self.handle_update(&params["update"]);
+                }
                 "session/request_permission" if !self.stopped => self.permissions.push(msg),
                 _ if crate::requests::is_form(&msg) && !self.stopped => self.permissions.push(msg),
                 _ if crate::requests::is_question(&msg) => {
@@ -915,13 +990,21 @@ impl Chat {
             return Ok(vec![]);
         };
         match rid {
+            1 if self.is_cloud() => {
+                let prompt = &msg["result"]["capabilities"]["session"]["prompt"];
+                self.supports_images = prompt["image"].is_object();
+                self.supports_steering = true;
+                return Ok(vec![self.session_request(folder)]);
+            }
             1 => {
                 self.supports_images =
                     msg["result"]["agentCapabilities"]["promptCapabilities"]["image"] == true;
                 self.supports_undo =
                     msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/revert"] == true;
-                self.supports_steering = self.is_cloud()
-                    || msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/midTurnPrompts"] == true;
+                self.supports_shell = matches!(self.backend, Backend::Local)
+                    && msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/userShellCommand"] == true;
+                self.supports_steering =
+                    msg["result"]["agentCapabilities"]["_meta"]["cognition.ai/midTurnPrompts"] == true;
                 self.auth_methods = msg["result"]["authMethods"]
                     .as_array()
                     .into_iter()
@@ -936,7 +1019,11 @@ impl Chat {
             }
             4 => return Ok(vec![self.session_request(folder)]),
             2 => return self.session_ready(&msg["result"]),
-            id if Some(id) == self.active_prompt_id || id == 3 => {
+            // In v2 this only acknowledges insertion. Work continues until idle.
+            id if self.is_cloud() && Some(id) == self.active_prompt_id => {
+                self.active_prompt_id = None;
+            }
+            id if !self.is_cloud() && (Some(id) == self.active_prompt_id || id == 3) => {
                 self.waiting = false;
                 self.active_prompt_id = None;
                 self.pending_user_echo = None;
@@ -951,7 +1038,7 @@ impl Chat {
             }
             _ => {
                 if let Some(opts) = msg["result"].get("configOptions") {
-                    self.config.update(opts);
+                    self.update_config(opts);
                 }
             }
         }
@@ -960,6 +1047,23 @@ impl Chat {
 
     pub(crate) fn handle_update(&mut self, u: &Value) {
         if self.subagent_update(u) {
+            return;
+        }
+        if self.is_cloud() && self.cloud_message(u) {
+            return;
+        }
+        if let Some(blocks) = u["content"].as_array()
+            && matches!(u["sessionUpdate"].as_str(), Some("user_message" | "agent_message" | "agent_thought"))
+        {
+            let mut message = u.clone();
+            let text: String = blocks.iter().filter_map(|b| b["text"].as_str()).collect();
+            if !text.is_empty() {
+                message["content"] = json!({"type":"text", "text":text});
+                self.apply_update(&message);
+            }
+            for block in blocks {
+                self.push_image(block, u["sessionUpdate"] == "user_message");
+            }
             return;
         }
         self.apply_update(u);
@@ -973,6 +1077,55 @@ impl Chat {
             }
             _ => {}
         }
+    }
+
+    fn cloud_message(&mut self, update: &Value) -> bool {
+        let Some(id) = update["messageId"].as_str() else { return false };
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        let role = kind.strip_suffix("_chunk").unwrap_or(kind);
+        if !matches!(role, "agent_message" | "user_message" | "agent_thought") {
+            return false;
+        }
+        let key = (role.to_owned(), id.to_owned());
+        let Some(content) = update.get("content") else { return true };
+        let chunk = role != kind;
+        let blocks = if chunk {
+            std::slice::from_ref(content)
+        } else {
+            content.as_array().map(Vec::as_slice).unwrap_or_default()
+        };
+        let text: String = blocks.iter().filter_map(|block| block["text"].as_str()).collect();
+        let mine = role == "user_message";
+        if mine && self.consume_user_echo(&text) {
+            if let Some(index) = self.items.iter().rposition(|item| matches!(item, ChatItem::User(_))) {
+                self.cloud_messages.insert(key, index);
+            }
+            return true;
+        }
+        let existing = self.cloud_messages.get(&key).copied();
+        if let Some(index) = existing
+            && let Some(ChatItem::Assistant(body) | ChatItem::User(body) | ChatItem::Thought { text: body, .. }) =
+                self.items.get_mut(index)
+        {
+            if !chunk {
+                body.clear();
+            }
+            body.push_str(&text);
+            self.translations.remove(&index);
+        } else if !text.is_empty() {
+            let item = match role {
+                "agent_message" => ChatItem::Assistant(text),
+                "user_message" => ChatItem::User(text),
+                _ => ChatItem::Thought { text, expanded: false },
+            };
+            self.cloud_messages.insert(key, self.items.len());
+            self.items.push(item);
+            self.note_time(update);
+        }
+        for block in blocks {
+            self.push_image(block, mine);
+        }
+        true
     }
 
     /// Shows an image block once per turn. Agents repeat a tool's content with every update.
@@ -1006,6 +1159,21 @@ impl Chat {
     fn apply_update(&mut self, u: &Value) {
         let kind = u["sessionUpdate"].as_str().unwrap_or_default();
         match kind {
+            "state_update" if self.is_cloud() => {
+                let was_active = self.waiting && self.connected;
+                self.cloud_active = u["state"] != "idle";
+                self.waiting = self.cloud_active;
+                if !self.cloud_active {
+                    self.active_prompt_id = None;
+                    self.pending_user_echo = None;
+                    self.permissions.clear();
+                    self.dedupe_trailing_assistant();
+                    if was_active && let Some(reason) = u["stopReason"].as_str().filter(|reason| *reason != "end_turn") {
+                        self.stop_subagents();
+                        self.items.push(ChatItem::Notice(format!("Stopped: {reason}")));
+                    }
+                }
+            }
             "agent_message_chunk" | "agent_message" => {
                 if let Some(text) = u["content"]["text"].as_str() {
                     let fresh = self.new_message(u);
@@ -1038,9 +1206,12 @@ impl Chat {
                     self.push_thought(text);
                 }
             }
-            "tool_call" => {
+            "tool_call" | "tool_call_update" => {
                 let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
-                let title = u["title"].as_str().unwrap_or("Running tool").to_string();
+                let title = u["title"].as_str().unwrap_or("Running tool");
+                // A command of the user has no better name than itself.
+                let own = u["rawInput"]["command"].as_str().filter(|_| title == "Execute");
+                let title = own.map_or(title.to_string(), |command| format!("Run {command}"));
                 let tkind = u["kind"]
                     .as_str()
                     .or_else(|| u["_meta"]["cognition.ai/inferenceToolName"].as_str())
@@ -1057,13 +1228,21 @@ impl Chat {
                     .rev()
                     .find(|it| matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id))
                 {
-                    existing.title = title;
+                    if u["title"].is_string() {
+                        existing.title = title;
+                    }
                     existing.update_output(u);
                     if let Some(status) = u["status"].as_str() {
                         existing.status = status.into();
                     }
                     if !input.is_empty() {
                         existing.input = input;
+                    }
+                } else if kind == "tool_call_update" && !self.is_cloud() {
+                    if u["status"] == "failed" {
+                        self.items.push(ChatItem::Notice(
+                            u["title"].as_str().unwrap_or("Tool failed").to_string(),
+                        ));
                     }
                 } else {
                     let mut tool = ToolCallState {
@@ -1075,36 +1254,15 @@ impl Chat {
                         output: String::new(),
                         live: String::new(),
                         file: None,
-                        expanded: false,
+                        expanded: own.is_some(),
                     };
                     tool.update_output(u);
                     self.items.push(ChatItem::Tool(tool));
                 }
             }
-            "tool_call_update" => {
-                let id = u["toolCallId"].as_str().unwrap_or_default();
-                let status = u["status"].as_str();
-                if let Some(ChatItem::Tool(existing)) = self
-                    .items
-                    .iter_mut()
-                    .rev()
-                    .find(|it| matches!(it, ChatItem::Tool(t) if !id.is_empty() && t.id == id))
-                {
-                    if let Some(status) = status {
-                        existing.status = status.to_string();
-                    }
-                    existing.update_output(u);
-                    if let Some(t) = u["title"].as_str() {
-                        existing.title = t.to_string();
-                    }
-                } else if status == Some("failed") {
-                    self.items.push(ChatItem::Notice(
-                        u["title"].as_str().unwrap_or("Tool failed").to_string(),
-                    ));
-                }
-            }
-            "plan" => {
-                if let Some(entries) = u["entries"].as_array() {
+            "plan" | "plan_update" => {
+                let plan = u.get("plan").unwrap_or(u);
+                if let Some(entries) = plan["entries"].as_array() {
                     self.plan = entries
                         .iter()
                         .filter_map(|e| {
@@ -1147,7 +1305,7 @@ impl Chat {
                 }
             }
             "config_option_update" => {
-                self.config.update(&u["configOptions"]);
+                self.update_config(&u["configOptions"]);
             }
             _ => {}
         }
@@ -1420,12 +1578,36 @@ mod tests {
     }
 
     #[test]
+    fn cloud_v2_updates_replace_messages_and_restore_activity() {
+        let mut chat = Chat::new(Backend::Cloud, Some("devin-1".into()), "Task".into());
+        let folder = Path::new(".");
+        chat.handle(json!({"id":1,"result":{"protocolVersion":2}}), folder).unwrap();
+        chat.handle_update(&json!({"sessionUpdate":"agent_message_chunk","messageId":"a",
+            "content":{"type":"text","text":"one"}}));
+        chat.handle_update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"t","title":"Read"}));
+        chat.handle_update(&json!({"sessionUpdate":"agent_thought","messageId":"a",
+            "content":[{"type":"text","text":"think"}]}));
+        chat.handle_update(&json!({"sessionUpdate":"agent_message","messageId":"a",
+            "content":[{"type":"text","text":"one "},{"type":"text","text":"two"}]}));
+        chat.handle_update(&json!({"sessionUpdate":"state_update","state":"running"}));
+        chat.handle(json!({"id":2,"result":{}}), folder).unwrap();
+        assert!(chat.connected && chat.waiting);
+        assert_eq!(chat.items.len(), 3);
+        assert!(matches!(&chat.items[0], ChatItem::Assistant(body) if body == "one two"));
+        assert!(matches!(&chat.items[2], ChatItem::Thought { text, .. } if text == "think"));
+        let reply = chat.handle(json!({"method":"unknown","id":"request"}), folder).unwrap();
+        assert_eq!(reply[0]["id"], "request");
+        assert_eq!(reply[0]["error"]["code"], -32601);
+    }
+
+    #[test]
     fn cloud_reconnect_reattaches_without_duplicate_items() {
         let mut chat = Chat::new(Backend::Cloud, Some("devin-1".into()), "Cloud task".into());
         chat.desired_mode = "accept-edits".into();
         let dir = Path::new("C:/code");
         let load = chat.handle(json!({"id":1,"result":{}}), dir).unwrap();
-        assert_eq!(load[0]["method"], "session/load");
+        assert_eq!(load[0]["method"], "session/resume");
+        assert_eq!(load[0]["params"]["replayFrom"]["type"], "start");
         assert_eq!(load[0]["params"]["cwd"], "/");
         chat.handle(json!({"id":2,"result":{}}), dir).unwrap();
         chat.items.push(ChatItem::Assistant("first".into()));
@@ -1439,7 +1621,7 @@ mod tests {
         assert!(chat.reconnecting.is_some());
 
         let reload = chat.handle(json!({"id":1,"result":{}}), dir).unwrap();
-        assert_eq!(reload[0]["method"], "session/load");
+        assert_eq!(reload[0]["method"], "session/resume");
         assert!(chat.items.is_empty());
         chat.handle(json!({"id":2,"result":{}}), dir).unwrap();
         assert!(chat.connected);
@@ -1469,8 +1651,10 @@ mod tests {
             chat.handle(json!({"method":"session/update","params":{"update":update}}), dir)
                 .unwrap();
         }
-        chat.handle(json!({"id":prompt_id,"result":{"stopReason":"end_turn"}}), dir)
-            .unwrap();
+        chat.handle(json!({"id":prompt_id,"result":{"messageId":"m"}}), dir).unwrap();
+        assert!(chat.waiting);
+        chat.handle_update(&json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}));
+        assert!(!chat.waiting);
         let users: Vec<&str> = chat
             .items
             .iter()

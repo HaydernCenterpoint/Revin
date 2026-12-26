@@ -104,6 +104,7 @@ pub struct TextEdit<'a> {
     id: Option<Id>,
     salt: Option<Id>,
     multiline: bool,
+    masked: bool,
     font: FontId,
     color: Color32,
     hint: String,
@@ -123,6 +124,7 @@ impl<'a> TextEdit<'a> {
             id: None,
             salt: None,
             multiline: false,
+            masked: false,
             font: FontId::proportional(13.5),
             color: theme::fg(),
             hint: String::new(),
@@ -138,6 +140,9 @@ impl<'a> TextEdit<'a> {
             layout: None,
             enter: None,
         }
+    }
+    pub fn password(text: &'a mut String) -> Self {
+        Self { masked: true, ..Self::singleline(text) }
     }
     pub fn multiline(t: &'a mut dyn TextBuffer) -> Self {
         Self {
@@ -228,7 +233,8 @@ impl<'a> TextEdit<'a> {
             .unwrap_or_else(|| CCursorRange::one(CCursor::new(self.text.as_str().chars().count())));
         let mut changed = false;
         let focus = ui.memory(|m| m.has_focus(id));
-        let native = !self.code && ui.ctx().0.wake.is_some();
+        // Passwords must never go through the plain-text painter or edit history.
+        let native = self.masked || (!self.code && ui.ctx().0.wake.is_some());
         if let Some(value) = ui.data_mut(|d| {
             d.get_temp_mut_or_insert_with(id.with("field"), Option::<String>::default)
                 .take()
@@ -308,6 +314,7 @@ impl<'a> TextEdit<'a> {
                     value: self.text.as_str().to_owned(),
                     hint: self.hint,
                     multi: self.multiline,
+                    masked: self.masked,
                     frame: margin != Margin::ZERO,
                     size: self.font.size,
                 },

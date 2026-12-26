@@ -175,6 +175,7 @@ pub fn parse_session_list(result: &Value) -> Vec<RemoteSession> {
             let title = s["title"]
                 .as_str()
                 .filter(|t| !t.trim().is_empty())
+                .map(crate::import::plain_title)
                 .unwrap_or(&id)
                 .to_string();
             let cwd = PathBuf::from(s["cwd"].as_str().unwrap_or_default());
@@ -322,7 +323,7 @@ impl Hub {
         match Transport::pipe(ctx, self.command(), false) {
             Ok(t) => {
                 let id = self.alloc(HubReq::Init);
-                t.send(init_request(id, true));
+                t.send(init_request(id));
                 self.transport = Some(t);
                 self.last_error.clear();
             }
@@ -409,6 +410,7 @@ impl Hub {
 
     pub fn delete_session(&mut self, session_id: &str) {
         if self.ready {
+            crate::import::forget(session_id);
             self.call(
                 HubReq::Mutate,
                 "session/delete",

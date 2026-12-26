@@ -1,4 +1,5 @@
 //! The moving dithered horizon. A worker renders each frame, so the UI thread only uploads it.
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::ui::{Color32, ColorImage, Context};
 use std::{
     sync::mpsc::{Receiver, Sender, channel},
@@ -216,6 +217,20 @@ pub struct Frame {
     pub glass: ColorImage,
 }
 
+/// Something else redraws the window at the same pace, so a new frame only has to wait for it.
+/// Two clocks would draw the whole window twice as often.
+static CARRIED: AtomicBool = AtomicBool::new(false);
+
+pub fn carry(on: bool) {
+    CARRIED.store(on, Ordering::Release);
+}
+
+fn wake(ctx: &Context) {
+    if !CARRIED.load(Ordering::Acquire) {
+        ctx.request_repaint();
+    }
+}
+
 /// Renders one frame per request, at a slow pace, and wakes the UI when it is ready.
 /// The thread ends when this is dropped.
 pub struct Worker {
@@ -241,7 +256,7 @@ impl Worker {
                     if done.send(frame).is_err() {
                         return;
                     }
-                    ctx.request_repaint();
+                    wake(&ctx);
                     continue;
                 }
                 if renderer.as_ref().is_none_or(|r| r.size != size) {
@@ -254,13 +269,14 @@ impl Worker {
                 if done.send(frame).is_err() {
                     return;
                 }
-                ctx.request_repaint();
+                wake(&ctx);
             }
         });
         Self { requests, frames, busy: false }
     }
 
     pub fn take(&mut self) -> Option<Frame> {
+        carry(false);
         let frame = self.frames.try_recv().ok()?;
         self.busy = false;
         Some(frame)

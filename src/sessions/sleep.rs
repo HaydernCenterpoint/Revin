@@ -33,6 +33,7 @@ impl Tab {
             && chat.queue.is_empty()
             && chat.pending.is_empty()
             && chat.undo.is_none()
+            && (chat.import.is_none() || chat.import_given)
             && chat.copying.is_none()
             && !self.terminal.active()
     }

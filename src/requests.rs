@@ -384,6 +384,8 @@ pub struct Undo {
     text: String,
     request: u64,
     stage: Stage,
+    /// The user wants to write the message again.
+    edit: bool,
 }
 
 enum Stage {
@@ -407,7 +409,7 @@ impl Undo {
 }
 
 impl Chat {
-    pub fn start_undo(&mut self, item: usize) -> Option<Value> {
+    pub fn start_undo(&mut self, item: usize, edit: bool) -> Option<Value> {
         let Some(ChatItem::User(body)) = self.items.get(item) else {
             return None;
         };
@@ -423,6 +425,7 @@ impl Chat {
             text,
             request,
             stage: Stage::Finding,
+            edit,
         });
         Some(self.undo_call(request, "listSteps", json!({})))
     }
@@ -480,12 +483,16 @@ impl Chat {
                 vec![call]
             }
             Stage::Previewing(step) => {
+                let changes = ["fileActions", "conflicts", "irreversibleWarnings"];
+                let plain = changes.iter().all(|key| result[*key].as_array().is_none_or(Vec::is_empty));
                 undo.stage = Stage::Ready {
                     step,
                     preview: result.clone(),
                 };
+                let ask = !(undo.edit && plain);
                 self.undo = Some(undo);
-                vec![]
+                // With no file to decide about, an edit needs no question.
+                if ask { vec![] } else { self.confirm_undo(false).into_iter().collect() }
             }
             Stage::Ready { .. } => vec![],
             Stage::Working => {
@@ -601,13 +608,14 @@ impl App {
             }
             self.focus_prompt = true;
             self.notice = match done.kept {
-                0 => "Undone. Your message is back in the composer.".into(),
+                0 => "Your message is back in the composer.".into(),
                 n => format!("Undone, but {} could not be restored.", files(n)),
             };
             return;
         }
         let Some(Undo {
             stage: Stage::Ready { preview, .. },
+            edit,
             ..
         }) = &self.chat.undo
         else {
@@ -619,7 +627,8 @@ impl App {
         let mut choice = None;
         let modal = Modal::new(Id::unique("undo_dialog")).show(ctx, |ui| {
             ui.set_width(430.);
-            ui.label(RichText::new("Undo back to this message?").font(semi(15.)));
+            let title = if *edit { "Edit this message?" } else { "Undo back to this message?" };
+            ui.label(RichText::new(title).font(semi(15.)));
             ui.add_space(4.);
             let note = "The message and everything after it leave the conversation.";
             ui.add(Label::new(RichText::new(note).color(theme::fg2())).wrap());
@@ -750,6 +759,25 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_asks_only_when_files_would_change() {
+        for (preview, asks) in [(json!({}), false), (json!({"fileActions": [{"path": "a.rs"}]}), true)] {
+            let mut chat = Chat::new(crate::agent::Backend::Local, Some("s".into()), String::new());
+            chat.items.push(ChatItem::User("one".into()));
+            let list = chat.start_undo(0, true).unwrap();
+            let steps = json!({"steps": [{"kind": "prompt", "stepId": "p"}]});
+            let look = chat.undo_reply(&json!({"id": list["id"], "result": steps})).remove(0);
+            assert_eq!(look["method"], "_cognition.ai/revert/preview");
+            let next = chat.undo_reply(&json!({"id": look["id"], "result": preview}));
+            assert_eq!(next.is_empty(), asks);
+            if let Some(call) = next.first() {
+                assert_eq!((&call["method"], &call["params"]["skipFileUndo"]), (&json!("_cognition.ai/revert/execute"), &json!(true)));
+                chat.undo_reply(&json!({"id": call["id"], "result": {"forkedSessionId": "s2"}}));
+                assert_eq!(chat.undone.take().map(|done| (done.session, done.text)), Some(("s2".into(), "one".into())));
+            }
+        }
+    }
+
+    #[test]
     fn undo_finds_the_message_previews_and_moves_to_the_new_session() {
         let mut chat = Chat::new(Backend::Local, Some("s".into()), String::new());
         for (user, reply) in [("one", "1"), ("two\n[Attached: a.png]", "2"), ("three", "3")] {
@@ -757,7 +785,7 @@ mod tests {
             chat.items.push(ChatItem::Assistant(reply.into()));
         }
         let folder = std::path::Path::new(".");
-        let list = chat.start_undo(2).unwrap();
+        let list = chat.start_undo(2, false).unwrap();
         assert_eq!(list["method"], "_cognition.ai/revert/listSteps");
         let steps = json!([{"kind": "prompt", "stepId": "p1"}, {"kind": "prompt", "stepId": "p2"},
             {"kind": "questionAnswer", "stepId": "q"}, {"kind": "prompt", "stepId": "p3"}]);

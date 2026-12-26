@@ -7,7 +7,129 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::Duration,
 };
+
+fn cloud_init() -> Value {
+    json!({
+        "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": 2,
+            "capabilities": { "elicitation": { "form": {} } },
+            "info": { "name": "revin", "version": env!("CARGO_PKG_VERSION") }
+        }
+    })
+}
+
+fn scope_request(mut msg: Value, org: &str) -> Value {
+    if !org.is_empty() {
+        match msg["method"].as_str() {
+            Some("session/new") => msg["params"]["_meta"]["cognition.ai/orgId"] = json!(org),
+            Some("session/list") => msg["params"]["_meta"]["cognition.ai/orgIds"] = json!([org]),
+            _ => {}
+        }
+    }
+    msg
+}
+
+fn cloud_connection(
+    ctx: &Context,
+    org_hint: &str,
+    outgoing: Receiver<Value>,
+    incoming: &Sender<io::Result<Value>>,
+) -> io::Result<()> {
+    let access = crate::cloud::api::Access::load(org_hint).map_err(io::Error::other)?;
+    let mut connected_once = false;
+    let mut failures = 0;
+    loop {
+        if !crate::cloud::api::configured() {
+            return Ok(());
+        }
+        let result = crate::ws::WsTransport::connect(ctx.clone(), access.authorization());
+        let error = match result {
+            Ok(ws) => {
+                ws.send(cloud_init());
+                let mut initialized = false;
+                loop {
+                    if !crate::cloud::api::configured() {
+                        return Ok(());
+                    }
+                    if initialized {
+                        loop {
+                            match outgoing.try_recv() {
+                                Ok(request) => ws.send(scope_request(request, &access.org)),
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                            }
+                        }
+                    }
+                    let timeout = if initialized { Duration::from_millis(35) } else { Duration::from_secs(20) };
+                    match ws.events.recv_timeout(timeout) {
+                        Ok(Ok(message)) => {
+                            if !initialized && message.get("method").is_some() && message.get("id").is_some() {
+                                ws.send(json!({
+                                    "id": message["id"],
+                                    "error": { "code": -32601, "message": "Unsupported client request" }
+                                }));
+                                continue;
+                            }
+                            if message["id"] == 1 && message.get("method").is_none() {
+                                if message["result"]["protocolVersion"] != 2 {
+                                    return Err(io::Error::other("Devin Cloud did not accept ACP v2."));
+                                }
+                                initialized = true;
+                                connected_once = true;
+                                failures = 0;
+                            }
+                            if incoming.send(Ok(message)).is_err() {
+                                return Ok(());
+                            }
+                            ctx.request_repaint();
+                        }
+                        Ok(Err(error)) => break error,
+                        Err(mpsc::RecvTimeoutError::Timeout) if initialized => continue,
+                        Err(error) => break io::Error::other(error),
+                    }
+                }
+            }
+            Err(error) => error,
+        };
+        if !connected_once || failures >= 6 {
+            return Err(error);
+        }
+        let delay = (1u64 << failures).min(15);
+        failures += 1;
+        let notice = json!({
+            "method": "_revin/reconnecting",
+            "params": { "attempt": failures, "delaySecs": delay }
+        });
+        if incoming.send(Ok(notice)).is_err() {
+            return Ok(());
+        }
+        ctx.request_repaint();
+        // Requests still in the channel belong to the old connection. A new
+        // initialize response will trigger a fresh resume (or list) request.
+        loop {
+            match outgoing.recv_timeout(Duration::from_secs(delay)) {
+                Ok(_) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+            }
+        }
+    }
+}
+
+#[test]
+fn cloud_v2_uses_org_metadata_and_identifies_revin() {
+    let init = cloud_init();
+    assert_eq!(init["params"]["protocolVersion"], 2);
+    assert_eq!(init["params"]["info"]["name"], "revin");
+    let request = json!({"method":"session/new", "params":{"cwd":"/"}});
+    assert_eq!(scope_request(request.clone(), ""), request);
+    assert_eq!(scope_request(request, "org-a")["params"]["_meta"]["cognition.ai/orgId"], "org-a");
+    let list = scope_request(json!({"method":"session/list","params":{}}), "org-a");
+    assert_eq!(list["params"]["_meta"]["cognition.ai/orgIds"], json!(["org-a"]));
+}
 
 pub struct Transport {
     child: Option<Child>,
@@ -57,176 +179,15 @@ impl Transport {
     }
 
     pub fn connect_cloud(ctx: Context, org_hint: String) -> Self {
-        let (send, rx_out) = mpsc::channel::<Value>();
-        let (tx_ev, events) = mpsc::channel();
+        let (send, outgoing) = mpsc::channel();
+        let (incoming, events) = mpsc::channel();
         thread::spawn(move || {
-            const MAX_RETRIES: u32 = 6;
-            let mut attempt: u32 = 0;
-            let mut queued_out: Vec<Value> = Vec::new();
-            let mut was_connected = false;
-
-            'outer: loop {
-                let setup = (|| -> io::Result<crate::ws::WsTransport> {
-                    let creds = crate::cloud::Credentials::load().ok_or_else(|| {
-                        io::Error::other("No Devin credentials found. Sign in first.")
-                    })?;
-                    let tok =
-                        crate::cloud::exchange_devin_token(&creds).map_err(io::Error::other)?;
-                    let org = if !org_hint.is_empty() {
-                        org_hint.clone()
-                    } else {
-                        creds.org_id.clone()
-                    };
-                    let host = creds
-                        .devin_api_url
-                        .trim_start_matches("https://")
-                        .trim_start_matches("http://")
-                        .split('/')
-                        .next()
-                        .unwrap_or("api.devin.ai");
-                    let path = format!(
-                        "/acp/live?token={}&org_id={}",
-                        crate::ws::percent_encode(&tok),
-                        crate::ws::percent_encode(&org)
-                    );
-                    let origin = format!("https://{}", creds.devin_webapp_host);
-                    crate::ws::WsTransport::connect(ctx.clone(), host, &path, &origin)
-                })();
-
-                let ws = match setup {
-                    Ok(ws) => {
-                        attempt = 0;
-                        ws
-                    }
-                    Err(e) => {
-                        if !was_connected || attempt >= MAX_RETRIES {
-                            let _ = tx_ev.send(Err(e));
-                            ctx.request_repaint();
-                            break 'outer;
-                        }
-                        attempt += 1;
-                        let delay_secs = (1u64 << (attempt - 1)).min(15);
-                        let _ = tx_ev.send(Ok(json!({
-                            "method": "_revin/reconnecting",
-                            "params": { "attempt": attempt, "delaySecs": delay_secs, "reason": e.to_string() }
-                        })));
-                        ctx.request_repaint();
-                        for _ in 0..(delay_secs * 10) {
-                            match rx_out.try_recv() {
-                                Ok(msg) => queued_out.push(msg),
-                                Err(mpsc::TryRecvError::Disconnected) => break 'outer,
-                                Err(mpsc::TryRecvError::Empty) => {}
-                            }
-                            thread::sleep(std::time::Duration::from_millis(100));
-                        }
-                        continue 'outer;
-                    }
-                };
-
-                ws.send(json!({
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": 1,
-                        "clientCapabilities": {
-                            "fs": { "readTextFile": false, "writeTextFile": false },
-                            "terminal": false,
-                            "_meta": {
-                                "cognition.ai/messageGrouping": true,
-                                "cognition.ai/connectionClosing": true,
-                                "cognition.ai/groupedSessionConfigOptions": true
-                            }
-                        },
-                        "clientInfo": { "name": "revin", "version": "0.2.0" }
-                    }
-                }));
-                for msg in queued_out.drain(..) {
-                    ws.send(msg);
-                }
-
-                let mut planned_close = false;
-                let drop_reason;
-
-                loop {
-                    while let Ok(msg) = rx_out.try_recv() {
-                        ws.send(msg);
-                    }
-                    match ws.events.recv_timeout(std::time::Duration::from_millis(35)) {
-                        Ok(Ok(msg)) => {
-                            if msg.get("id") == Some(&json!(1)) && msg.get("result").is_some() {
-                                was_connected = true;
-                            }
-                            if msg["method"].as_str() == Some("_cognition.ai/connection/closing") {
-                                planned_close = true;
-                                drop_reason = "Server requested planned reconnect".into();
-                                break;
-                            }
-                            if tx_ev.send(Ok(msg)).is_err() {
-                                break 'outer;
-                            }
-                            ctx.request_repaint();
-                        }
-                        Ok(Err(e)) => {
-                            drop_reason = e.to_string();
-                            break;
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => match rx_out.try_recv() {
-                            Ok(msg) => ws.send(msg),
-                            Err(mpsc::TryRecvError::Disconnected) => break 'outer,
-                            Err(mpsc::TryRecvError::Empty) => {}
-                        },
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            drop_reason = "Devin Cloud WebSocket closed".into();
-                            break;
-                        }
-                    }
-                }
-
-                drop(ws);
-                if !was_connected {
-                    let _ = tx_ev.send(Err(io::Error::other(drop_reason)));
-                    ctx.request_repaint();
-                    break 'outer;
-                }
-                attempt += 1;
-                if attempt > MAX_RETRIES {
-                    let _ = tx_ev.send(Err(io::Error::other(format!(
-                        "Reconnect failed after {MAX_RETRIES} attempts: {drop_reason}"
-                    ))));
-                    ctx.request_repaint();
-                    break 'outer;
-                }
-                let delay_secs = if planned_close {
-                    0
-                } else {
-                    (1u64 << (attempt - 1)).min(15)
-                };
-                if tx_ev
-                    .send(Ok(json!({
-                        "method": "_revin/reconnecting",
-                        "params": { "attempt": attempt, "delaySecs": delay_secs, "reason": drop_reason }
-                    })))
-                    .is_err()
-                {
-                    break 'outer;
-                }
+            if let Err(error) = cloud_connection(&ctx, &org_hint, outgoing, &incoming) {
+                let _ = incoming.send(Err(error));
                 ctx.request_repaint();
-                let wait_ticks = if delay_secs == 0 { 2 } else { delay_secs * 10 };
-                for _ in 0..wait_ticks {
-                    match rx_out.try_recv() {
-                        Ok(msg) => queued_out.push(msg),
-                        Err(mpsc::TryRecvError::Disconnected) => break 'outer,
-                        Err(mpsc::TryRecvError::Empty) => {}
-                    }
-                    thread::sleep(std::time::Duration::from_millis(100));
-                }
             }
         });
-        Self {
-            child: None,
-            send,
-            events,
-        }
+        Self { child: None, send, events }
     }
 
     /// The aicore agent running on a thread in this process, speaking ACP over channels.
@@ -305,9 +266,7 @@ impl Transport {
         cmd.args(args)
             .envs(env.iter().map(|(k, v)| (k, v)))
             .current_dir(folder);
-        let transport = Self::pipe(ctx, cmd, false)?;
-        transport.send(init_request(1, false));
-        Ok(transport)
+        Self::pipe(ctx, cmd, true)
     }
 
     pub(super) fn pipe(ctx: Context, mut cmd: Command, auto_init: bool) -> io::Result<Self> {
@@ -350,7 +309,7 @@ impl Transport {
             events,
         };
         if auto_init {
-            transport.send(init_request(1, true));
+            transport.send(init_request(1));
         }
         Ok(transport)
     }

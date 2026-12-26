@@ -99,11 +99,11 @@ An editor, a terminal, search, Git changes and a browser open beside the chat.
 | **Projects** | Start a session in any project with one click, or chat with no project at all. |
 | **Pictures and videos** | Open them next to the chat (in your system's viewer on Linux). |
 | **Use it from your phone** | Experimental. The Devin app on your phone can pass messages to Revin. See [below](#from-your-phone). |
-| **Dictation** | Speak your prompt. Devin's transcription service writes it down, also in Vietnamese. |
+| **Dictation** | Use your operating system’s dictation in the prompt. |
 | **Tray otter** | On Windows, an otter in the tray types while agents work and asks when one needs you. |
 | **Less memory** | On Windows, sessions that are done go to sleep after 10 minutes and wake when you open them. |
 | **Duplicate a session** | Copy a conversation from an older message, even while the agent works. |
-| **Bots and automations** | Chat with your Devin bots and schedule recurring tasks. |
+| **Bots and automations** | Chat with local bots and schedule recurring Devin tasks through the v3 API. |
 | **Plugins and MCP** | Browse the marketplace, and add, sign in to or switch off MCP servers. |
 | **Usage** | Tokens by model for this month and overall, counted on your computer. |
 | **Computer Use** | On Windows, let other agents operate the apps you approve. Off by default, and Esc stops it. |
@@ -170,12 +170,26 @@ the local Zig installation for GNU import libraries when available. Run
 
 ### With Devin
 
-1. Install the Devin desktop app or make the `devin` CLI available on your `PATH`.
-   **Settings → About** shows the executable the app found.
-2. Choose **Log in** and finish authentication in your browser.
-3. On **Home**, choose **Local** or **Cloud**, select your project and describe
-   the task. Press **Enter** to send it. To keep the prompt locally, open the
-   arrow menu next to Send and choose **Save as draft**.
+- **Local** requires the `devin` CLI. Make it available on your `PATH` and sign
+  in through the CLI or choose **Log in** in Revin.
+- **Cloud** requires a [personal access token](https://docs.devin.ai/api-reference/personal-access-tokens)
+  beginning with `cog_`. Choose **Sign in to Cloud** on the welcome screen
+  or select **Cloud** on Home. Paste the token and
+  choose **Sign in**. **Remember me** saves it in the system keychain after
+  verification. **Log out** removes the saved token.
+  You can also set `DEVIN_PAT` before launching Revin. It takes precedence
+  over the saved token and is used only for that process.
+  Set `DEVIN_ORG_ID` to select a specific organization. By default Revin uses
+  the sessions organization reported by `GET /v3/self`.
+  Revin uses [ACP v2](https://docs.devin.ai/api-reference/acp) for cloud chat
+  and the public v3 API for sessions and automations.
+
+On **Home**, choose **Local** or **Cloud**, select your project and describe
+the task. Press **Enter** to send it. To keep the prompt locally, open the
+arrow menu next to Send and choose **Save as draft**.
+
+Cloud voice, Devin transcription, hosted bots, private analytics and account
+preference APIs are disabled pending approval from Cognition.
 
 Sending a task can consume Devin credits. The agent can read project files,
 edit code and run commands with the permissions you grant. Open trusted
@@ -255,10 +269,8 @@ for streaming responses and permission requests.
 
 - **Browser** uses WebView2 on Windows and WebKit on macOS. Linux opens links
   in the system browser and can attach a URL to a draft.
-- **Dictation** records in the app and is written down by Devin's transcription
-  service, so it needs a Devin account.
-- **Voice** uses Windows speech for local calls. On macOS and
-  Linux, use a Devin Cloud session for calls. Text-to-speech uses Windows
+- **Dictation** uses Windows voice typing or your system’s dictation shortcut.
+- **Voice** uses Windows speech for local calls. Text-to-speech uses Windows
   speech, `say` on macOS and eSpeak or Speech Dispatcher on Linux.
 - **Editor** supports UTF-8 files up to 2 MB and checks for external changes
   before saving. Open tabs keep their absolute paths when you switch folders.

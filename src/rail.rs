@@ -128,6 +128,7 @@ impl App {
         motion::menu(&more, 220., |ui| {
             for (icon, label, hint) in [
                 (Icon::Terminal, "Command palette", "Ctrl K"),
+                (import::ICON, "Import a session", ""),
                 (Icon::Globe, "Browser", ""),
                 (Icon::ShieldCheck, "Security", ""),
                 (Icon::BookOpen, "Wiki", ""),
@@ -151,6 +152,7 @@ impl App {
             Some("Automations") => self.open_settings(SettingsTab::Automations),
             Some("Inbox") => self.desktop.inbox = !self.desktop.inbox,
             Some("Command palette") => self.open_command_palette(),
+            Some("Import a session") => self.open_importer(),
             Some("Browser") => self.goto_view(View::Browser),
             Some("Security") => self.goto_view(View::Security),
             Some("Wiki") => self.goto_view(View::Wiki),

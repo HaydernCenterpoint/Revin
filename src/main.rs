@@ -9,6 +9,7 @@ mod appearance;
 mod analysis;
 mod art;
 mod attachments;
+#[cfg(test)]
 mod audio;
 mod automations;
 mod board;
@@ -36,6 +37,7 @@ mod git;
 mod github;
 mod harness;
 mod horizon;
+mod import;
 mod ide;
 #[cfg(not(windows))]
 mod ide_unix;
@@ -43,6 +45,7 @@ mod ide_unix;
 mod ide_win;
 mod mascot;
 mod media;
+mod memory;
 mod model_picker;
 mod motion;
 mod native;
@@ -71,6 +74,7 @@ mod thinking;
 mod update;
 mod tokens;
 mod toolicon;
+mod translate;
 mod toolicon_data;
 mod toolrun;
 mod tray;
@@ -676,6 +680,7 @@ struct App {
     background: Vec<sessions::Tab>,
     ctx: Context,
     auth: agent::Auth,
+    cloud_login: account::CloudLogin,
     hub: agent::Hub,
     cloud: cloud::CloudState,
     catalog: agent::ModelCatalog,
@@ -795,6 +800,9 @@ impl App {
     /// Mic (dictation) and waveform (live voice call) buttons ending at right.
     /// Returns the left edge of the mic button.
     pub fn voice_buttons(&mut self, ui: &mut Ui, right: f32, y: f32) -> f32 {
+        if !cfg!(windows) || self.cloud_mode || self.chat.is_cloud() {
+            return self.dictation_button(ui, right, y);
+        }
         let p = ui.painter().clone();
         let wave_r = Rect::from_center_size(pos2(right - 13., y), vec2(26., 26.));
         let in_call = self.call.is_some() || self.want_call;
@@ -825,8 +833,11 @@ impl App {
         self.dictation_button(ui, wave_r.left() - 2., y)
     }
 
-    /// Like the Devin app's call button: calls the open session, or starts a new one for the call.
+    /// Start Windows speech recognition for a local session.
     pub fn start_call(&mut self) {
+        if !cfg!(windows) || self.cloud_mode || self.chat.is_cloud() {
+            return;
+        }
         if !self.aicore_mode && !self.auth.is_ready() {
             self.login();
             return;
@@ -1482,7 +1493,11 @@ impl App {
     }
 
     fn submit(&mut self, run: bool) {
-        if run && !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
+        if run && self.send_target() == SendTarget::Cloud && !cloud::api::configured() {
+            self.cloud_login.open();
+            return;
+        }
+        if run && !self.cloud_mode && !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
             self.login();
             return;
         }
@@ -1625,7 +1640,7 @@ impl App {
                 self.refresh_github();
             }
             ui.separator();
-            if self.auth.is_ready() {
+            if self.auth.is_ready() || cloud::api::configured() {
                 if ui.button("Sign out").clicked() {
                     self.log_out();
                 }
@@ -1942,7 +1957,8 @@ impl App {
             return;
         }
         self.poll_updates();
-        let signed_in = self.auth.is_ready() || self.prefs.aicore_only;
+        let signed_in = !self.cloud_login.is_open()
+            && (cloud::api::configured() || self.auth.is_ready() || self.prefs.aicore_only);
         // The dashboard and its cards reveal their bars on hover.
         if self.view == View::Sessions && !self.chatting {
             ui.spacing_mut().scroll.dormant_handle_opacity = 0.;
@@ -1971,7 +1987,7 @@ impl App {
             motion::OPEN,
             ease,
         );
-        if term_t > 0. && !self.terminal_in_panel() {
+        if signed_in && term_t > 0. && !self.terminal_in_panel() {
             let th = (area.height() * 0.28).clamp(150., 300.);
             let shown = th * term_t;
             let term_rect = rect(pos2(area.min.x, area.max.y - shown), area.width(), th);
@@ -2016,6 +2032,7 @@ impl App {
         {
             let ui = &mut content;
             match self.view {
+                _ if self.cloud_login.is_open() => self.cloud_login.show(ui, screen, self.prefs.cloud.remember_login),
                 _ if !signed_in => self.login_screen(ui, screen),
                 View::Board => self.session_board(ui, area),
                 View::Sessions | View::Split => self.sessions_screen(ui, frame, area),
@@ -2108,6 +2125,7 @@ impl App {
         pictures::viewer(&ctx);
         self.undo_dialog(&ctx);
         self.plugin_dialog(&ctx);
+        self.import_dialog(&ctx);
         if let Some(path) = ctx.data_mut(|d| {
             std::mem::take(d.get_temp_mut_or_insert_with(Id::unique("local_link"), || None::<PathBuf>))
         }) {
@@ -2172,9 +2190,14 @@ impl App {
 }
 
 fn main() {
+    cloud::api::take_pat();
     #[cfg(windows)]
     if computer::requested() {
         computer::run();
+        return;
+    }
+    if memory::requested() {
+        memory::run();
         return;
     }
     if sessions::remote::requested() {
@@ -2320,7 +2343,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
     }
 
     let mut cloud = cloud::CloudState::default();
-    cloud.org_pref = prefs.org_id.clone();
+    // A saved desktop organization can belong to a different user than this PAT.
     if !setup::requested() {
         cloud.refresh(ctx.clone());
         setup::clean_up();
@@ -2337,6 +2360,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         background: Vec::new(),
         ctx: ctx.clone(),
         auth: agent::Auth::check(ctx.clone(), false),
+        cloud_login: account::CloudLogin::startup(prefs.cloud.remember_login && !setup::requested()),
         // poll_background starts the CLI hub and catalog after auth succeeds.
         hub: Default::default(),
         cloud,
@@ -2347,7 +2371,7 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         chat: Default::default(),
         transport: None,
         chatting: false,
-        cloud_mode: prefs.run_in_cloud,
+        cloud_mode: prefs.run_in_cloud || (cloud::api::configured() && !prefs.run_with_aicore && !agent::devin_binary().is_file()),
         aicore_mode: prefs.run_with_aicore,
         aicore_sessions: byom::saved_sessions(),
         model_probe: Default::default(),

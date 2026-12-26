@@ -80,6 +80,7 @@ pub struct Prefs {
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct CloudPrefs {
+    pub remember_login: bool,
     pub mode: String,
     pub model: String,
     pub modes: Vec<crate::agent::ConfigChoice>,

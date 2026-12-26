@@ -3,7 +3,6 @@ use account::{DEVIN_WEB, SettingsTab, section};
 use serde::{Deserialize, Serialize};
 use tools_view::ToolsTab;
 mod marketplace;
-mod notifications;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Server {
@@ -84,6 +83,8 @@ pub struct Preferences {
     pub celebration_effects: bool,
     pub wide_chat: bool,
     pub hide_thoughts: bool,
+    /// The language of translated messages. Empty until the user picks one.
+    pub translate_to: String,
     pub show_finished: bool,
     pub show_permissions: bool,
     pub show_errors: bool,
@@ -110,6 +111,8 @@ pub struct Preferences {
     pub queue: bool,
     /// Sessions that are done and not looked at give their memory back.
     pub sleep_sessions: bool,
+    /// Agents can look up earlier sessions and decisions of all agents.
+    pub memory: bool,
     pub tray_icon: bool,
     /// Closing the window leaves Revin running behind its tray icon.
     pub close_to_tray: bool,
@@ -140,6 +143,7 @@ impl Default for Preferences {
             celebration_effects: true,
             wide_chat: false,
             hide_thoughts: false,
+            translate_to: String::new(),
             show_finished: true,
             show_permissions: true,
             show_errors: true,
@@ -162,6 +166,7 @@ impl Default for Preferences {
             word_wrap: false,
             queue: true,
             sleep_sessions: true,
+            memory: false,
             tray_icon: true,
             close_to_tray: false,
             github_off: false,
@@ -180,6 +185,10 @@ impl Default for Preferences {
 impl Preferences {
     pub fn horizon(&self) -> Option<bool> {
         self.horizon.or(self.horizon_bg.then_some(true))
+    }
+
+    pub fn memory_server(&self, folder: &std::path::Path) -> Option<serde_json::Value> {
+        if self.memory { memory::server(folder) } else { None }
     }
 
     pub fn mcp_servers(&self) -> Vec<serde_json::Value> {
@@ -228,9 +237,10 @@ pub struct Desktop {
     pub(super) plugins: plugins::Plugins,
     pub(super) tokens: tokens::Tokens,
     pub(super) presence: presence::Presence,
+    pub(super) memory: memory::Page,
+    pub(super) importer: import::Importer,
     pub(super) tray: tray::Tray,
     pub(super) sleep: sessions::sleep::Sleep,
-    pub(super) dictation: sessions::dictation::Dictation,
     pub(super) remote: sessions::remote::Remote,
     pub(crate) swarm: Option<sessions::swarm::Swarm>,
     pub(super) shortcut_filter: String,
@@ -288,6 +298,7 @@ impl Category {
 #[derive(Clone, Copy)]
 enum Action {
     New,
+    Import,
     View(View),
     Settings(SettingsTab),
     Tools(ToolsTab),
@@ -315,7 +326,8 @@ impl Action {
             | Self::SessionLayout { .. }
             | Self::Tab(_)
             | Self::View(View::Board)
-            | Self::New => Category::Sessions,
+            | Self::New
+            | Self::Import => Category::Sessions,
             Self::CloudBot(_)
             | Self::LocalBot(_)
             | Self::View(View::Bots)
@@ -339,6 +351,7 @@ impl Action {
 fn action_meta(action: Action) -> (snapicon::Icon, &'static str, Option<Color32>) {
     match action {
         Action::New => (snapicon::Icon::Plus, "", None),
+        Action::Import => (import::ICON, "Session", None),
         Action::CloudBot(_) | Action::LocalBot(_) => (snapicon::Icon::Bot, "", None),
         Action::View(View::Board) => (snapicon::Icon::Search, "", None),
         Action::SessionLayout { .. } => (snapicon::Icon::PanelLeft, "View", None),
@@ -691,15 +704,7 @@ impl App {
     }
 
     pub fn notifications(&mut self, ui: &mut Ui) {
-        if self.cloud.snap.connected {
-            self.account_notifications(ui);
-            ui.add_space(20.);
-            ui.collapsing("Session inbox on this device", |ui| {
-                self.device_notifications(ui)
-            });
-        } else {
-            self.device_notifications(ui);
-        }
+        self.device_notifications(ui);
     }
 
     fn device_notifications(&mut self, ui: &mut Ui) {
@@ -831,36 +836,6 @@ impl App {
     }
 
     pub fn connections(&mut self, ui: &mut Ui) {
-        use cloud::{Request, connections::Plan};
-        let connected = self.cloud.snap.connected && !self.cloud.loading;
-        if connected {
-            if ui.input(|i| i.events.contains(&Event::WindowFocused(true))) {
-                self.cloud.connections.refresh();
-            }
-            self.cloud
-                .connections
-                .poll(ui.ctx(), &self.cloud.snap.billing.org_id);
-        }
-        let plan = self.cloud.connections.plan();
-        let plan_status = match plan {
-            Some(Plan::Linked(_)) => "ChatGPT account linked",
-            Some(Plan::NotConnected) => "Not linked",
-            Some(Plan::Ineligible) => "Unavailable for this account",
-            Some(Plan::Error) => "Check connection",
-            None => "",
-        };
-        let phone_state = self.cloud.connections.imessage();
-        let retry_phone = matches!(phone_state, Request::Unavailable);
-        let (phone, phone_hint) = match phone_state {
-            Request::Ready(true) => ("Linked", "Manage your number from a Bot’s settings"),
-            Request::Ready(false) => ("Not linked", "Link your number from a Bot’s settings"),
-            Request::Loading(_) => ("Checking connection…", "Phone number or Apple ID"),
-            Request::Unavailable => ("Could not load iMessage status", "Phone number or Apple ID"),
-            Request::Idle => (
-                "Phone number or Apple ID",
-                "Manage iMessage from a Bot’s settings",
-            ),
-        };
         let frame = card_frame()
             .fill(theme::desktop_card())
             .inner_margin(Margin::symmetric(18, 11));
@@ -894,7 +869,6 @@ impl App {
         ui.add_space(28.);
         let connections = format!("{DEVIN_WEB}/account/connections");
         self.github_connection(ui);
-        const IMESSAGE: &str = "iMessage";
         const CHATGPT: &str = "ChatGPT subscription";
         for (group, title, detail, action) in [
             (
@@ -902,12 +876,6 @@ impl App {
                 "Devin University",
                 "Learn how to use Devin most effectively",
                 "Log in to Devin University",
-            ),
-            (
-                Some(IMESSAGE),
-                phone,
-                phone_hint,
-                if retry_phone { "Retry" } else { "Open Bots" },
             ),
             (
                 Some(CHATGPT),
@@ -918,19 +886,8 @@ impl App {
         ] {
             if let Some(group) = group {
                 ui.label(RichText::new(group).size(14.));
-                if group == IMESSAGE {
-                    ui.label(
-                        RichText::new("The number or Apple ID you text your Bots from")
-                            .color(theme::fg2()),
-                    );
-                }
                 ui.add_space(6.);
             }
-            let status = if group == Some(CHATGPT) {
-                plan_status
-            } else {
-                ""
-            };
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let open = if ui.available_width() >= 520. {
@@ -944,65 +901,16 @@ impl App {
                     } else {
                         settings_row(ui, title, detail, width)
                     };
-                    if !status.is_empty() {
-                        let label = FontId::proportional(13.);
-                        let status_width = text_width(ui, status, label.clone());
-                        let left = slot.left() - 12. - status_width;
-                        if left - ui.min_rect().left() > text_width(ui, detail, label.clone()) + 10. {
-                            ui.painter().text(
-                                slot.left_center() - vec2(12., 0.),
-                                Align2::RIGHT_CENTER, status, label, theme::fg2(),
-                            );
-                        } else {
-                            ui.label(status);
-                        }
-                    }
                     ui.place(slot, Button::new(action)).clicked()
                 } else {
                     ui.strong(title);
                     ui.label(detail);
-                    if !status.is_empty() {
-                        ui.label(status);
-                    }
                     ui.button(action).clicked()
                 };
                 if open {
                     match group {
                         None => cloud::open_url(&format!("{connections}#personal-university")),
-                        Some(IMESSAGE) if retry_phone => {
-                            self.cloud.connections.refresh();
-                            ui.ctx().request_repaint();
-                        }
-                        Some(IMESSAGE) => self.open_bots_page(),
                         _ => cloud::open_url(&format!("{connections}?viewer=web#personal-chatgpt-account")),
-                    }
-                }
-                if group == Some(CHATGPT) {
-                    ui.add_space(4.);
-                    let title = "Use your ChatGPT plan";
-                    if let Some(Plan::Linked(on)) = plan {
-                        let slot = account::appearance_row(
-                            ui, title,
-                            "Run supported models on your ChatGPT subscription instead of your Devin plan.",
-                            38.,
-                        );
-                        let bounds = Rect::from_center_size(slot.center(), vec2(38., 21.));
-                        let mut toggle = child(ui, bounds, title);
-                        if !connected {
-                            toggle.disable();
-                        }
-                        if model_picker::toggle_switch(&mut toggle, title, on).clicked() {
-                            self.cloud.connections.toggle(ui.ctx(), &self.cloud.snap.billing.org_id);
-                        }
-                    } else if self.cloud.connections.pending() {
-                        ui.spinner();
-                    } else {
-                        ui.label(title);
-                        ui.label(RichText::new("Manage supported models and subscription preferences in Devin Connections.").size(13.).color(theme::fg2()));
-                        if plan == Some(Plan::Error) && ui.button("Retry").clicked() {
-                            self.cloud.connections.refresh();
-                            ui.ctx().request_repaint();
-                        }
                     }
                 }
             });
@@ -1369,9 +1277,11 @@ impl App {
             ),
             ("Review pull requests", Action::View(View::Review)),
             ("Inbox", Action::Inbox),
+            ("Import a session from Claude Code, Codex or Grok", Action::Import),
             ("App Settings", Action::Settings(SettingsTab::Desktop)),
             ("Discord", Action::Settings(SettingsTab::Discord)),
             ("Phone", Action::Settings(SettingsTab::Phone)),
+            ("Memory", Action::Settings(SettingsTab::Memory)),
             (
                 "Notifications",
                 Action::Settings(SettingsTab::Notifications),
@@ -1753,6 +1663,7 @@ impl App {
             Some(Action::Sidebar) => self.toggle_sidebar(),
             Some(Action::Terminal) => self.toggle_terminal(),
             Some(Action::Inbox) => self.desktop.inbox = true,
+            Some(Action::Import) => self.open_importer(),
             Some(Action::Session(i)) => self.open_entry(entries[i].clone()),
             Some(Action::SessionLayout { list }) => self.open_session_layout(list),
             Some(Action::Tab(i)) => self.select_window_tab(i),

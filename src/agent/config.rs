@@ -111,7 +111,7 @@ impl SessionConfig {
             return;
         };
         for id in ["mode", "model", "thought_level", "speed", "platform"] {
-            if let Some(option) = options.iter().rev().find(|option| option["id"] == id)
+            if let Some(option) = options.iter().rev().find(|option| option["id"] == id || option["configId"] == id)
                 && let Some(setting) = self.setting_mut(id)
             {
                 setting.update(option);

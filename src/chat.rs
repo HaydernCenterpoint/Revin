@@ -390,9 +390,15 @@ impl App {
         self.poll_swarm();
         self.poll_copies();
         self.poll_presence();
+        self.poll_memory();
+        self.poll_import();
+        let language = self.prefs.desktop.translate_to.clone();
+        self.ctx.data_mut(|data| data.insert_temp(Id::unique("translate_to"), language));
+        if let Some(error) = self.chat.poll_translations() {
+            self.notice = error;
+        }
         self.poll_tray();
         self.poll_sleep();
-        self.poll_dictation();
         self.poll_media();
         self.poll_remote();
         self.poll_call();
@@ -407,27 +413,9 @@ impl App {
         }
         if self.want_call && self.chat.connected && self.transport.is_some() {
             self.want_call = false;
-            self.call = Some(match (self.chat.is_cloud(), self.chat.id.clone()) {
-                (true, Some(id)) => {
-                    let bot_org = if self.view == View::Bots {
-                        self.bots_page.active_cloud_bot_id().and_then(|bot_id| {
-                            self.cloud
-                                .snap
-                                .bots
-                                .iter()
-                                .find(|b| b.id == bot_id)
-                                .map(|b| b.org_id.clone())
-                        })
-                    } else {
-                        None
-                    };
-                    let org = bot_org
-                        .filter(|o| !o.is_empty())
-                        .unwrap_or_else(|| self.cloud.snap.billing.org_id.clone());
-                    voice::Call::cloud(self.ctx.clone(), id, org)
-                }
-                _ => voice::Call::local(self.ctx.clone()),
-            });
+            if !self.chat.is_cloud() {
+                self.call = Some(voice::Call::local(self.ctx.clone()));
+            }
         }
         let Some(call) = &mut self.call else {
             return;
@@ -474,7 +462,7 @@ impl App {
             return;
         }
         self.recalled = None;
-        transport.send(self.chat.prompt(text, &files));
+        transport.send(self.chat.typed(text, &files));
     }
 
     fn past_prompts(&self) -> Vec<String> {
@@ -826,15 +814,7 @@ impl App {
                     && let Some(sid) = &self.chat.id
                 {
                     self.chat.title = new_title.clone();
-                    if self.chat.is_cloud() {
-                        if let Some(t) = &self.transport {
-                            t.send(json!({
-                                "id": 999,
-                                "method": "_cognition.ai/session/rename",
-                                "params": { "sessionId": sid, "title": new_title }
-                            }));
-                        }
-                    } else {
+                    if !self.chat.is_cloud() {
                         self.hub.rename_session(sid, &new_title);
                     }
                 }
@@ -981,10 +961,53 @@ impl App {
 
 enum ResponseAction {
     Undo(usize),
+    Edit(usize),
+    Translate { item: usize, language: String },
     Branch(usize),
     /// A copy that ends before this message.
     Copy { before: usize, rewrite: bool, worktree: bool },
     Apply(String),
+}
+
+/// One button beside a message.
+fn bubble_button(ui: &mut Ui, slot: Rect, icon: snapicon::Icon, tip: &str, on: bool) -> Response {
+    let resp = hit(ui, slot, tip).on_hover_text(tip);
+    ui.painter().rect_filled(slot, 7, motion::hover_fill(ui.ctx(), &resp, 18));
+    let ink = if on { theme::primary() } else { theme::sub() };
+    art::icon_resp(ui, slot.center(), icon, 14., ink, &resp);
+    resp
+}
+
+/// Translates at once when a language is known, and asks for one before.
+fn translate_button(ui: &mut Ui, slot: Rect, id: Id, language: &str, on: bool, busy: bool) -> Option<String> {
+    if busy {
+        ui.place(slot.shrink(6.), Spinner::new().size(13.));
+        return None;
+    }
+    let tip = if on { "Show the original" } else { "Translate with Devin. Right-click to pick a language" };
+    let resp = bubble_button(ui, slot, snapicon::Icon::Languages, tip, on);
+    if !language.is_empty() && resp.clicked() {
+        return Some(language.to_owned());
+    }
+    let mut picked = None;
+    let mut list = |ui: &mut Ui| {
+        for name in translate::LANGUAGES {
+            if ui.button(name).clicked() {
+                picked = Some(name.to_owned());
+                ui.close();
+            }
+        }
+    };
+    let menu = id.with("languages");
+    if language.is_empty() {
+        Popup::menu(&resp).id(menu).show(&mut list);
+    } else {
+        if resp.hovered() && ui.input(|i| i.pointer.right) {
+            Popup::open_id(ui.ctx(), menu);
+        }
+        Popup::menu(&resp).id(menu).show(&mut list);
+    }
+    picked
 }
 
 impl Chat {
@@ -1004,6 +1027,8 @@ impl Chat {
         let mut action = None;
         let can_apply = !self.waiting && !self.stopped;
         let mut history = child(ui, r, "transcript");
+        let language: String = ui.ctx().data(|data| data.get_temp(Id::unique("translate_to"))).unwrap_or_default();
+        let translations = &self.translations;
         let speaker_name = self.agent_name().to_owned();
         let can_undo = self.supports_undo
             && self.connected
@@ -1092,6 +1117,12 @@ impl Chat {
                         }
                         ChatItem::Image(picture) => picture.revision(),
                     };
+                    let bytes = match item {
+                        ChatItem::User(text) | ChatItem::Assistant(text) => {
+                            bytes + translate::shown(translations, i, text).map_or(0, |new| new.len() + 1)
+                        }
+                        _ => bytes,
+                    };
                     let size = &mut layout.rows[i];
                     let expanded_row = matches!(item, ChatItem::Tool(tool) if tool.expanded || tool.streaming())
                         || matches!(item, ChatItem::Thought { expanded: true, .. });
@@ -1120,8 +1151,11 @@ impl Chat {
                     ui.multiply_opacity(t);
                     match item {
                         ChatItem::User(body) => {
-                            let shown = sessions::swarm::readable_prompt(body);
-                            let body = shown.as_ref().unwrap_or(body);
+                            let shown = sessions::swarm::readable_prompt(body)
+                                .or_else(|| import::readable(body).map(str::to_owned));
+                            let original = shown.as_ref().unwrap_or(body);
+                            let translated = translate::shown(translations, i, original).map(str::to_owned);
+                            let body = translated.as_ref().unwrap_or(original);
                             let fill = if theme::is_light() {
                                 Color32::from_gray(238)
                             } else {
@@ -1141,36 +1175,45 @@ impl Chat {
                                 column.max,
                             );
                             let bubble = rect(slot.min, width + 28., galley.size().y + 18.);
-                            let button = Rect::from_center_size(
-                                pos2(bubble.left() - 20., bubble.center().y),
-                                Vec2::splat(26.),
-                            );
-                            let copy = button.translate(vec2(if can_undo { -28. } else { 0. }, 0.));
-                            let near = ui.input(|i| {
-                                i.pointer.pos.is_some_and(|p| bubble.union(copy).contains(p))
+                            const STEP: f32 = 27.;
+                            let can_edit = can_undo || (!self.supports_undo && !self.waiting);
+                            let can_fork = can_copy && i > first_prompt;
+                            let count = 2 + [can_edit, can_undo, can_fork].into_iter().filter(|on| *on).count();
+                            let wide = count as f32 * STEP;
+                            // Where a long message leaves no room beside it, they go below.
+                            let below = bubble.left() - wide - 8. < column.left();
+                            let start = if below {
+                                pos2(bubble.right() - wide, bubble.bottom() + 1.)
+                            } else {
+                                pos2(bubble.left() - wide - 6., bubble.center().y - 13.)
+                            };
+                            let bar = rect(start, wide, 26.);
+                            let menu = Popup::is_id_open(ui.ctx(), id.with("languages"));
+                            let near = menu || ui.input(|i| {
+                                i.pointer.pos.is_some_and(|p| bubble.union(bar).contains(p))
                             });
-                            if can_copy && near && i > first_prompt {
-                                let resp = hit(ui, copy, "copy_to_here")
-                                    .on_hover_text("Write this message again in a copy of the session");
-                                let ink = theme::sub();
-                                art::icon_resp(ui, copy.center(), snapicon::Icon::GitBranch, 13., ink, &resp);
-                                if resp.clicked() {
-                                    action = Some(ResponseAction::Copy { before: i, rewrite: true, worktree: false });
+                            let busy = translate::busy(translations, i);
+                            if near || busy {
+                                let mut at = 0.;
+                                let mut next = || {
+                                    at += STEP;
+                                    rect(bar.min + vec2(at - STEP, 0.), 26., 26.)
+                                };
+                                if bubble_button(ui, next(), snapicon::Icon::Copy, "Copy message", false).clicked() {
+                                    ui.ctx().copy_text(body.clone());
                                 }
-                            }
-                            if can_undo && near {
-                                let resp = hit(ui, button, "undo_to_here")
-                                    .on_hover_text("Undo back to this message");
-                                art::icon_resp(
-                                    ui,
-                                    button.center(),
-                                    snapicon::Icon::Undo,
-                                    13.,
-                                    theme::sub(),
-                                    &resp,
-                                );
-                                if resp.clicked() {
+                                if let Some(language) = translate_button(ui, next(), id, &language, translated.is_some(), busy) {
+                                    action = Some(ResponseAction::Translate { item: i, language });
+                                }
+                                if can_edit && bubble_button(ui, next(), snapicon::Icon::Edit, "Edit and send again", false).clicked() {
+                                    action = Some(ResponseAction::Edit(i));
+                                }
+                                if can_undo && bubble_button(ui, next(), snapicon::Icon::Undo, "Undo back to this message", false).clicked() {
                                     action = Some(ResponseAction::Undo(i));
+                                }
+                                let tip = "Write this message again in a copy of the session";
+                                if can_fork && bubble_button(ui, next(), snapicon::Icon::GitBranch, tip, false).clicked() {
+                                    action = Some(ResponseAction::Copy { before: i, rewrite: true, worktree: false });
                                 }
                             }
                             ui.scope_builder(UiBuilder::new().max_rect(slot), |ui| {
@@ -1183,7 +1226,7 @@ impl Chat {
                                         ui.add(Label::new(text).wrap().selectable(true));
                                     });
                             });
-                            ui.add_space(if theme::desktop() { 18. } else { 16. });
+                            ui.add_space(if below { 28. } else if theme::desktop() { 18. } else { 16. });
                         }
                         ChatItem::Assistant(body) => {
                             if first && speaker_name != "Devin" {
@@ -1214,7 +1257,8 @@ impl Chat {
                             };
                             if !structured {
                                 let plan = sessions::swarm::readable_plan(body);
-                                chat_markdown::show(ui, plan.as_deref().unwrap_or(body), theme::fg());
+                                let translated = translate::shown(translations, i, body);
+                                chat_markdown::show(ui, translated.or(plan.as_deref()).unwrap_or(body), theme::fg());
                             }
                             if can_apply
                                 && let Some(edit) = &self.inline_edit
@@ -1226,21 +1270,35 @@ impl Chat {
                             {
                                 action = Some(ResponseAction::Apply(code.to_owned()));
                             }
-                            if ui.rect_contains_pointer(ui.min_rect())
+                            let busy = translate::busy(translations, i);
+                            // The whole row, so the buttons stay clear of a short reply.
+                            let row = Rect::from_min_max(ui.min_rect().min, pos2(ui.max_rect().right(), ui.min_rect().bottom()));
+                            if ui.rect_contains_pointer(row)
                                 || Popup::is_id_open(ui.ctx(), id.with("reply_menu"))
+                                || Popup::is_id_open(ui.ctx(), id.with("languages"))
+                                || busy
                             {
+                                let corner = row.right_bottom();
+                                let bar = Rect::from_min_max(corner - vec2(84., 25.), corner);
+                                ui.painter().rect_filled(bar.expand(1.), 8, theme::surface_alt());
+                                let slot = |at: f32| rect(bar.min + vec2(at * 28., 0.), 26., 25.);
+                                let on = translate::shown(translations, i, body);
+                                if bubble_button(ui, slot(0.), snapicon::Icon::Copy, "Copy response", false).clicked() {
+                                    ui.ctx().copy_text(on.unwrap_or(body).to_owned());
+                                }
+                                if !structured
+                                    && let Some(language) = translate_button(ui, slot(1.), id, &language, on.is_some(), busy)
+                                {
+                                    action = Some(ResponseAction::Translate { item: i, language });
+                                }
                                 let button = Rect::from_min_size(
-                                    ui.min_rect().right_bottom() - vec2(26., 22.),
+                                    row.right_bottom() - vec2(26., 23.),
                                     vec2(26., 22.),
                                 );
                                 let more = ui
                                     .place(button, Button::new("…"))
                                     .on_hover_text("Response actions");
                                 Popup::menu(&more).id(id.with("reply_menu")).show(|ui| {
-                                    if ui.button("Copy response").clicked() {
-                                        ui.ctx().copy_text(body.clone());
-                                        ui.close();
-                                    }
                                     if can_copy && i < last_prompt {
                                         let copies = [
                                             ("Duplicate from here", "A copy with everything the agent knew after this turn. The original goes on"),
@@ -1366,7 +1424,7 @@ impl Chat {
                             ui.add_space(14.);
                         }
                         ChatItem::Notice(msg) => {
-                            let err_col = theme::red();
+                            let err_col = if import::is_note(msg) { theme::sub() } else { theme::red() };
                             Frame::new()
                                 .fill(err_col.gamma_multiply(if theme::is_light() { 0.11 } else { 0.16 }))
                                 .stroke(Stroke::new(
@@ -2268,8 +2326,32 @@ impl App {
             ui.ctx().request_repaint();
             return;
         }
-        if let Some(ResponseAction::Undo(index)) = action {
-            if let Some(call) = self.chat.start_undo(index)
+        if let Some(ResponseAction::Translate { item, language }) = &action {
+            let source = match &self.chat.items[*item] {
+                ChatItem::User(body) => sessions::swarm::readable_prompt(body)
+                    .unwrap_or_else(|| import::readable(body).unwrap_or(body).to_owned()),
+                ChatItem::Assistant(body) => body.clone(),
+                _ => return,
+            };
+            if self.prefs.desktop.translate_to != *language {
+                self.prefs.desktop.translate_to.clone_from(language);
+                self.save_prefs();
+            }
+            self.chat.translate(*item, &source, language, ui.ctx());
+            return;
+        }
+        if let Some(ResponseAction::Edit(index)) = action
+            && !self.chat.supports_undo
+        {
+            if let ChatItem::User(body) = &self.chat.items[index] {
+                self.draft = body.split("\n[Attached: ").next().unwrap_or_default().trim().to_owned();
+                self.focus_prompt = true;
+            }
+            return;
+        }
+        if let Some(ResponseAction::Undo(index) | ResponseAction::Edit(index)) = action {
+            let edit = matches!(action, Some(ResponseAction::Edit(_)));
+            if let Some(call) = self.chat.start_undo(index, edit)
                 && let Some(t) = &self.transport
             {
                 t.send(call);
@@ -2446,11 +2528,7 @@ impl App {
             semi(12.5),
             theme::fg(),
         );
-        let where_ = if call.kind == voice::CallKind::Cloud {
-            "Devin Cloud"
-        } else {
-            "Windows speech"
-        };
+        let where_ = "Windows speech";
         let sub = if timer.is_empty() {
             where_.to_string()
         } else {

@@ -32,6 +32,7 @@ pub enum Kind {
         value: String,
         hint: String,
         multi: bool,
+        masked: bool,
         frame: bool,
         size: f32,
     },

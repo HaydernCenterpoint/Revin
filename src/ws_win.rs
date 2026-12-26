@@ -166,13 +166,13 @@ impl Drop for WsTransport {
 }
 
 impl WsTransport {
-    pub fn connect(ctx: Context, host: &str, path: &str, origin: &str) -> io::Result<Self> {
+    pub fn connect(ctx: Context, authorization: &str) -> io::Result<Self> {
         let a = api()?;
         let ua = wide("Revin/0.2");
-        let host_w = wide(host);
-        let path_w = wide(path);
+        let host_w = wide(super::HOST);
+        let path_w = wide(super::PATH);
         let get_w = wide("GET");
-        let origin_hdr = wide(&format!("Origin: {origin}\r\n"));
+        let auth_hdr = wide(&format!("Authorization: {authorization}\r\n"));
 
         let (sess, conn, ws) = unsafe {
             let sess = (a.open)(
@@ -213,12 +213,25 @@ impl WsTransport {
                 let _ = (a.close_handle)(sess);
                 return Err(err);
             }
-            let _ = (a.add_headers)(
+            // Keep the bearer header on the documented host even on a redirect.
+            const WINHTTP_OPTION_DISABLE_FEATURE: Dword = 63;
+            const WINHTTP_DISABLE_REDIRECTS: Dword = 2;
+            let mut disabled = WINHTTP_DISABLE_REDIRECTS;
+            if (a.set_option)(
+                req, WINHTTP_OPTION_DISABLE_FEATURE,
+                (&mut disabled as *mut Dword).cast(), size_of::<Dword>() as Dword,
+            ) == 0 || (a.add_headers)(
                 req,
-                origin_hdr.as_ptr(),
+                auth_hdr.as_ptr(),
                 u32::MAX,
                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
-            );
+            ) == 0 {
+                let err = win_err("WinHTTP WebSocket authorization");
+                let _ = (a.close_handle)(req);
+                let _ = (a.close_handle)(conn);
+                let _ = (a.close_handle)(sess);
+                return Err(err);
+            }
             if (a.send_request)(req, null_mut(), 0, null_mut(), 0, 0, 0) == 0 {
                 let err = win_err("WinHttpSendRequest");
                 let _ = (a.close_handle)(req);
@@ -241,6 +254,13 @@ impl WsTransport {
                 let _ = (a.close_handle)(sess);
                 return Err(err);
             }
+            // WinHTTP handles WebSocket keepalive frames internally.
+            const WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL: Dword = 116;
+            let interval: Dword = 30_000;
+            let _ = (a.set_option)(
+                ws, WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL,
+                (&interval as *const Dword).cast(), size_of::<Dword>() as Dword,
+            );
             (sess as usize, conn as usize, ws as usize)
         };
 
@@ -351,11 +371,6 @@ impl WsTransport {
 
     pub fn send(&self, mut message: Value) {
         message["jsonrpc"] = json!("2.0");
-        self.send_raw(message);
-    }
-
-    /// Sends the message as-is, for non JSON-RPC sockets such as voice calls.
-    pub fn send_raw(&self, message: Value) {
         let _ = self.send.send(message);
     }
 }
