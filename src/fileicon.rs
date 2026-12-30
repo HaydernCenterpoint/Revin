@@ -148,7 +148,7 @@ fn program(command: &str) -> Option<&'static str> {
     })
 }
 
-fn raster(svg: &str, side: u32) -> Option<ColorImage> {
+pub(crate) fn raster(svg: &str, side: u32) -> Option<ColorImage> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(side, side)?;
@@ -185,11 +185,22 @@ fn paint(ui: &Ui, center: Pos2, side: f32, name: &str) {
 }
 
 pub fn paint_file(ui: &Ui, center: Pos2, side: f32, path: &str) {
-    paint(ui, center, side, file(path, theme::is_light()));
+    let name = file(path, theme::is_light());
+    if name == "file" {
+        crate::snapicon::paint(ui.painter(), center, crate::snapicon::Icon::FileText, side, theme::fg2(), 0.);
+    } else {
+        paint(ui, center, side, name);
+    }
 }
 
 pub fn paint_folder(ui: &Ui, center: Pos2, side: f32, name: &str, open: bool) {
-    paint(ui, center, side, &folder(name, open, theme::is_light()));
+    let name = folder(name, open, theme::is_light());
+    if matches!(name.as_str(), "folder" | "folder-open") {
+        use crate::snapicon::{self, Icon};
+        snapicon::paint(ui.painter(), center, if open { Icon::FolderOpen } else { Icon::Folder }, side, theme::primary(), 0.);
+    } else {
+        paint(ui, center, side, &name);
+    }
 }
 
 /// Takes room for a language's logo in a row. Nothing happens for an unknown one.

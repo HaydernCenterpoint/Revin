@@ -3,6 +3,7 @@ use crate::ui::Context;
 use std::{
     sync::mpsc::{self, Receiver},
     thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug)]
@@ -157,14 +158,40 @@ pub fn parse_models_list(raw: &str) -> Vec<ModelEntry> {
 }
 
 #[derive(Default)]
+pub(crate) struct RefreshClock(Option<Instant>);
+
+impl RefreshClock {
+    pub fn finish(&mut self, success: bool) {
+        self.0 = Some(Instant::now() + Duration::from_secs(if success { 1800 } else { 300 }));
+    }
+
+    pub fn due(&self, ctx: &Context) -> bool {
+        let Some(at) = self.0 else { return true };
+        let remaining = at.saturating_duration_since(Instant::now());
+        if !remaining.is_zero() {
+            ctx.request_repaint_after(remaining);
+        }
+        remaining.is_zero()
+    }
+}
+
+#[derive(Default)]
 pub struct ModelCatalog {
     pub models: Vec<ModelEntry>,
     pub loading: bool,
     rx: Option<Receiver<Vec<ModelEntry>>>,
+    clock: RefreshClock,
 }
 
 impl ModelCatalog {
+    pub fn refresh_due(&self, ctx: &Context) -> bool {
+        !self.loading && self.clock.due(ctx)
+    }
+
     pub fn fetch(&mut self, ctx: Context) {
+        if self.loading {
+            return;
+        }
         self.loading = true;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -182,12 +209,19 @@ impl ModelCatalog {
     }
 
     pub fn poll(&mut self, model: &mut Setting) {
-        if let Some(rx) = &self.rx
-            && let Ok(models) = rx.try_recv()
-        {
+        let Some(rx) = &self.rx else { return };
+        let models = match rx.try_recv() {
+            Ok(models) => models,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.loading = false;
+        self.rx = None;
+        self.clock.finish(!models.is_empty());
+        if !models.is_empty() {
             // Some lister versions return modes but omit model choices.
             // Prefer the grouped ACP options whenever they are available.
-            if !model.has_acp_choices && !models.is_empty() {
+            if !model.has_acp_choices {
                 model.choices = models
                     .iter()
                     .map(|entry| ConfigChoice {
@@ -199,8 +233,6 @@ impl ModelCatalog {
                     .collect();
             }
             self.models = models;
-            self.loading = false;
-            self.rx = None;
         }
     }
 }
@@ -209,6 +241,26 @@ impl ModelCatalog {
 mod tests {
     use super::*;
     use crate::agent::config::SessionConfig;
+
+    #[test]
+    fn failed_refresh_keeps_models_and_backs_off() {
+        let mut catalog = ModelCatalog::default();
+        let mut setting = Setting::default();
+        let ctx = Context::default();
+        assert!(catalog.refresh_due(&ctx));
+        for result in [parse_models_list("Family\n  chosen Model [free]"), vec![]] {
+            let (tx, rx) = mpsc::channel();
+            catalog.rx = Some(rx);
+            tx.send(result).unwrap();
+            catalog.poll(&mut setting);
+            assert!(!catalog.refresh_due(&ctx));
+            assert!(setting.offers("chosen"));
+            assert_eq!(catalog.models[0].id, "chosen");
+        }
+        assert!(catalog.clock.0.unwrap() <= Instant::now() + Duration::from_secs(300));
+        catalog.clock.0 = Some(Instant::now());
+        assert!(catalog.refresh_due(&ctx));
+    }
 
     #[test]
     fn catalog_refreshes_lister_choices_until_acp_supplies_them() {

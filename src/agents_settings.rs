@@ -18,6 +18,13 @@ enum Event {
 }
 
 pub struct AgentStore {
+    pub(crate) chooser: bool,
+    pub(crate) login_error: String,
+    login: Option<CodexLogin>,
+    started_login: Option<std::time::Instant>,
+    cancelled: HashSet<String>,
+    /// An agent to install and use as soon as the list is there.
+    pub(super) wanted: Option<&'static str>,
     tx: Sender<Event>,
     rx: Receiver<Event>,
     list: Vec<Listing>,
@@ -37,6 +44,11 @@ impl Default for AgentStore {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
+            chooser: false,
+            login_error: String::new(),
+            login: None,
+            started_login: None,
+            cancelled: HashSet::new(),
             tx,
             rx,
             list: Vec::new(),
@@ -45,11 +57,76 @@ impl Default for AgentStore {
             errors: HashMap::new(),
             loading: false,
             started: false,
+            wanted: None,
             error: String::new(),
             env_open: None,
             env_name: String::new(),
             env_value: String::new(),
         }
+    }
+}
+
+struct CodexLogin {
+    transport: agent::Transport,
+    authenticating: bool,
+}
+
+impl CodexLogin {
+    fn poll(&mut self) -> Result<bool, &'static str> {
+        for _ in 0..32 {
+            let msg = match self.transport.events.try_recv() {
+                Ok(Ok(msg)) => msg,
+                Err(mpsc::TryRecvError::Empty) => break,
+                _ => return Err("Codex disconnected. Check the installation and retry."),
+            };
+            if msg.get("method").is_some() { continue; }
+            let id = if self.authenticating { 4 } else { 1 };
+            if msg["id"] != id { continue; }
+            if msg.get("error").is_some() || !msg["result"].is_object() {
+                return Err("Codex could not sign in. Try again in your browser.");
+            }
+            if self.authenticating {
+                return Ok(true);
+            }
+            // Never substitute an API-key login for a ChatGPT subscription.
+            if !msg["result"]["authMethods"].as_array().is_some_and(|methods| methods.iter().any(|m| m["id"] == "chatgpt")) {
+                return Err("This Codex agent does not offer ChatGPT login. Update Codex ACP.");
+            }
+            self.authenticating = true;
+            self.transport.send(serde_json::json!({"id":4,"method":"authenticate","params":{"methodId":"chatgpt"}}));
+        }
+        Ok(false)
+    }
+}
+
+#[test]
+fn codex_login_waits_for_chatgpt_and_never_sends_a_prompt() {
+    use serde_json::json;
+    let (transport, incoming, outgoing) = agent::Transport::simulated();
+    let mut login = CodexLogin { transport, authenticating: false };
+    incoming.send(Ok(json!({"id":1,"result":{"authMethods":[{"id":"openai-api-key"},{"id":"chatgpt"}]}}))).unwrap();
+    assert!(!login.poll().unwrap());
+    let request = outgoing.try_recv().unwrap();
+    assert_eq!(request["method"], "authenticate");
+    assert_eq!(request["params"]["methodId"], "chatgpt");
+    incoming.send(Ok(json!({"id":2,"result":{}}))).unwrap();
+    assert!(!login.poll().unwrap());
+    incoming.send(Ok(json!({"id":4,"result":{}}))).unwrap();
+    assert!(login.poll().unwrap());
+    assert!(outgoing.try_recv().is_err());
+}
+
+#[test]
+fn codex_login_rejects_api_only_and_cancelled_sign_in() {
+    use serde_json::json;
+    for auth in [false, true] {
+        let (transport, incoming, outgoing) = agent::Transport::simulated();
+        let mut login = CodexLogin { transport, authenticating: auth };
+        let reply = if auth { json!({"id":4,"error":{"message":"Cancelled"}}) }
+            else { json!({"id":1,"result":{"authMethods":[{"id":"openai-api-key"}]}}) };
+        incoming.send(Ok(reply)).unwrap();
+        assert!(login.poll().is_err());
+        assert!(outgoing.try_recv().is_err());
     }
 }
 
@@ -97,6 +174,71 @@ enum Pick {
 }
 
 impl App {
+    pub(crate) fn provider_workspace(&self) -> Option<&str> {
+        if self.send_target() != SendTarget::Local { return None; }
+        let id = &self.prefs.selected_acp_agent;
+        let agent = self.source_agent(id).ok()?;
+        Some(match id.as_str() {
+            "codex-acp" => "ChatGPT / Codex",
+            "grok-build" => "Grok Build",
+            _ => &agent.name,
+        })
+    }
+
+    pub(crate) fn choosing_workspace(&self) -> bool {
+        let store = &self.desktop.agent_store;
+        self.prefs.choose_workspace || store.chooser || store.wanted.is_some() || !store.login_error.is_empty()
+    }
+
+    pub(crate) fn start_with(&mut self, id: &'static str) {
+        let dir = self.agents_dir();
+        let store = &mut self.desktop.agent_store;
+        if store.wanted.is_some() { return; }
+        store.wanted = Some(id);
+        store.cancelled.remove(id);
+        store.login_error.clear();
+        store.errors.remove(id);
+        store.started_login = Some(std::time::Instant::now());
+        if !store.loading && !self.desktop.acp_agents.iter().any(|a| a.id == id && a.available && a.enabled)
+            && !store.list.iter().any(|a| a.id == id) {
+            store.refresh(&self.ctx, dir, true);
+        }
+        self.ctx.request_repaint();
+    }
+
+    pub(crate) fn cancel_provider_login(&mut self) {
+        let store = &mut self.desktop.agent_store;
+        if let Some(id) = store.wanted.take() && store.installing.contains(id) {
+            store.cancelled.insert(id.into());
+        }
+        store.login = None;
+        store.started_login = None;
+        store.login_error.clear();
+    }
+
+    fn advance_login(&mut self, id: &'static str) -> Result<bool, &'static str> {
+        let dir = self.agents_dir();
+        let store = &mut self.desktop.agent_store;
+        if store.started_login.is_some_and(|t| t.elapsed().as_secs() > 300) {
+            return Err("Sign-in timed out. Please try again.");
+        }
+        if let Some(login) = &mut store.login { return login.poll(); }
+        if let Some(agent) = self.desktop.acp_agents.iter().find(|a| a.id == id && a.enabled && a.available) {
+            if id != "codex-acp" { return Ok(true); }
+            if self.desktop.focus.quiet && !self.ctx.input(|i| i.focused) { return Ok(false); }
+            let transport = agent::Transport::acp(self.ctx.clone(), &self.folder, &agent.cmd, &agent.args, &agent.env)
+                .map_err(|_| "Codex could not start. Check its installation.")?;
+            store.login = Some(CodexLogin { transport, authenticating: false });
+        } else if store.errors.contains_key(id) {
+            return Err("Installation failed. Check your connection and try again.");
+        } else if let Some(agent) = store.list.iter().find(|a| a.id == id).cloned() {
+            store.install(&self.ctx, dir, agent);
+        } else if !store.loading {
+            return Err("Agent unavailable. Refresh the catalog and try again.");
+        }
+        Ok(false)
+    }
+
     pub(super) fn load_agent_icons(&mut self) {
         if !self.desktop.agent_store.started {
             let dir = self.agents_dir();
@@ -167,6 +309,7 @@ impl App {
 
     pub(super) fn poll_agents(&mut self) {
         self.poll_plugins();
+        self.pick_guest_agent();
         while let Ok(event) = self.desktop.agent_store.rx.try_recv() {
             let store = &mut self.desktop.agent_store;
             match event {
@@ -189,6 +332,12 @@ impl App {
                     match result {
                         Ok(agent) => {
                             self.notice = format!("{} is ready. Pick it under Local on Home.", agent.name);
+                            let onboarding = store.cancelled.remove(&id) || store.wanted.is_some();
+                            if !onboarding && self.guest() && self.prefs.selected_acp_agent.is_empty() {
+                                self.notice = format!("{} is ready. New sessions use it.", agent.name);
+                                self.prefs.selected_acp_agent = id.clone();
+                                self.set_send_target(SendTarget::Local);
+                            }
                             self.prefs.agents.insert(id, agent);
                             self.save_prefs();
                             self.sync_agents();
@@ -197,6 +346,19 @@ impl App {
                             store.errors.insert(id, error);
                         }
                     }
+                }
+            }
+        }
+        if let Some(id) = self.desktop.agent_store.wanted {
+            match self.advance_login(id) {
+                Ok(false) => self.ctx.request_repaint_after(std::time::Duration::from_millis(500)),
+                Ok(true) => {
+                    self.cancel_provider_login();
+                    self.enter_workspace(SendTarget::Local, id);
+                }
+                Err(message) => {
+                    self.cancel_provider_login();
+                    self.desktop.agent_store.login_error = message.into();
                 }
             }
         }
@@ -217,6 +379,7 @@ impl App {
         let mut found = false;
         let mut target = None;
         let third_party = self.third_party_agent();
+        let guest = self.guest();
         for (value, title, about, icon) in [
             (
                 SendTarget::Cloud,
@@ -232,13 +395,15 @@ impl App {
             ),
             (SendTarget::Aicore, "aicore", "Use your own model", Icon::Sparkles),
         ] {
-            if !matches(title, about) {
+            if !matches(title, about) || guest && value != SendTarget::Aicore {
                 continue;
             }
             found = true;
             let (row, resp) = hover_row(ui, ROW);
             let selected = self.send_target() == value && !third_party;
-            art::icon_resp(ui, row.left_center() + vec2(29., 0.), icon, 26., theme::fg(), &resp);
+            if !settings_ui::paint_logo(ui, row.left_center() + vec2(29., 0.), 26., title) {
+                art::icon_resp(ui, row.left_center() + vec2(29., 0.), icon, 26., theme::fg(), &resp);
+            }
             labels(ui, row, title, about, theme::fg2(), 110.);
             if selected || resp.hovered() {
                 let (text, ink) = if selected {
@@ -374,13 +539,7 @@ impl App {
             return None;
         }
         let center = row.left_center() + vec2(29., 0.);
-        if let Some(icon) = store.icons.get(&agent.id) {
-            let r = Rect::from_center_size(center, Vec2::splat(26.));
-            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
-            ui.painter().image(icon.id(), r, uv, theme::fg());
-        } else {
-            snapicon::paint(ui.painter(), center, Icon::Bot, 22., theme::fg2(), 0.);
-        }
+        self.paint_agent(ui, center, 26., &agent.id, &agent.name);
         let (about, ink) = match store.errors.get(&agent.id) {
             Some(error) => (error.as_str(), theme::amber()),
             None if busy => ("Installing. This can take a minute.", theme::fg2()),

@@ -38,6 +38,8 @@ impl ToolOutput {
 
 pub struct ToolCtx {
     pub workspace: PathBuf,
+    /// Other folders of the workspace, reached by absolute path.
+    pub more: Vec<PathBuf>,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -115,6 +117,14 @@ pub fn resolve_in(root: &Path, p: &str) -> Result<PathBuf, ToolOutput> {
     }
 }
 
+/// The same for a workspace of several folders. Relative paths belong to the first one.
+pub fn resolve_among(root: &Path, more: &[PathBuf], p: &str) -> Result<PathBuf, ToolOutput> {
+    resolve_in(root, p).or_else(|refused| {
+        let whole = root.join(p);
+        more.iter().find_map(|dir| resolve_in(dir, &whole.to_string_lossy()).ok()).ok_or(refused)
+    })
+}
+
 /// Whether the deepest existing part of `path` is really inside `root`. A dangling link counts as
 /// existing and fails to resolve, so writing through it is refused.
 fn stays_in(root: &Path, path: &Path) -> bool {
@@ -166,7 +176,7 @@ impl Tool for ReadFile {
         Risk::Read
     }
     fn call(&self, input: &Value, ctx: &ToolCtx) -> ToolOutput {
-        let path = tri!(resolve_in(&ctx.workspace, tri!(str_arg(input, "path"))));
+        let path = tri!(resolve_among(&ctx.workspace, &ctx.more, tri!(str_arg(input, "path"))));
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => return ToolOutput::err(format!("cannot read {}: {e}", path.display())),
@@ -198,7 +208,7 @@ impl Tool for ListDir {
         Risk::Read
     }
     fn call(&self, input: &Value, ctx: &ToolCtx) -> ToolOutput {
-        let path = tri!(resolve_in(&ctx.workspace, input["path"].as_str().unwrap_or(".")));
+        let path = tri!(resolve_among(&ctx.workspace, &ctx.more, input["path"].as_str().unwrap_or(".")));
         let rd = match std::fs::read_dir(&path) {
             Ok(r) => r,
             Err(e) => return ToolOutput::err(format!("cannot list {}: {e}", path.display())),
@@ -229,7 +239,7 @@ impl Tool for WriteFile {
         Risk::Write
     }
     fn call(&self, input: &Value, ctx: &ToolCtx) -> ToolOutput {
-        let path = tri!(resolve_in(&ctx.workspace, tri!(str_arg(input, "path"))));
+        let path = tri!(resolve_among(&ctx.workspace, &ctx.more, tri!(str_arg(input, "path"))));
         let content = tri!(str_arg(input, "content"));
         if let Some(parent) = path.parent() {
             if let Err(e) = std::fs::create_dir_all(parent) {
@@ -258,7 +268,7 @@ impl Tool for EditFile {
         Risk::Write
     }
     fn call(&self, input: &Value, ctx: &ToolCtx) -> ToolOutput {
-        let path = tri!(resolve_in(&ctx.workspace, tri!(str_arg(input, "path"))));
+        let path = tri!(resolve_among(&ctx.workspace, &ctx.more, tri!(str_arg(input, "path"))));
         let (old, new) = (tri!(str_arg(input, "old_string")), tri!(str_arg(input, "new_string")));
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
@@ -419,7 +429,7 @@ mod tests {
     use super::*;
 
     fn ctx(dir: &Path) -> ToolCtx {
-        ToolCtx { workspace: dir.to_path_buf(), cancel: Arc::new(AtomicBool::new(false)) }
+        ToolCtx { workspace: dir.to_path_buf(), more: Vec::new(), cancel: Arc::new(AtomicBool::new(false)) }
     }
 
     #[test]
@@ -469,6 +479,22 @@ mod tests {
         let r = run_shell(command, &std::env::temp_dir(), Duration::from_secs(1), &AtomicBool::new(false));
         assert!(r.is_error);
         assert!(start.elapsed() < Duration::from_secs(8), "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn other_folders_are_reached_by_their_whole_path() {
+        let dir = std::env::temp_dir().join(format!("aicore-more-{}", std::process::id()));
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("f.txt"), "x").unwrap();
+        }
+        let more = [b.clone()];
+        let at = |p: &Path| resolve_among(&a, &more, &p.join("f.txt").to_string_lossy());
+        assert!(at(&a).is_ok() && at(&b).is_ok() && at(&c).is_err());
+        assert_eq!(resolve_among(&a, &more, "f.txt").ok(), Some(a.join("f.txt")));
+        assert!(resolve_among(&a, &more, "../b/f.txt").is_ok() && resolve_among(&a, &more, "../c/f.txt").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -3,6 +3,14 @@ use super::{App, Backend, Chat, FollowUp, Selection, Transport, View, short};
 use crate::{model_picker::SendTarget, workspaces::Remote};
 use std::path::PathBuf;
 
+/// What the built-in agent can put into its answers.
+const SHOWS: &str = "\
+Your answers are shown as Markdown in the Revin app. When it helps the user, you can show:
+- Diagrams: a ```mermaid block.
+- Charts: a ```chart block with one JSON object in the shape of Chart.js: type (bar, line, area, pie, doughnut, \
+scatter), title, unit, data.labels and data.datasets. Use numbers you have, never invented ones.
+- Pictures, GIFs, videos and sound from this computer: ![caption](path), alone on its line. The path can start at the workspace.";
+
 impl App {
     pub fn send_target(&self) -> SendTarget {
         if self.aicore_mode {
@@ -43,11 +51,23 @@ impl App {
         id: Option<String>,
         title: String,
     ) -> Result<(Chat, Transport), String> {
+        let backend = match (self.leader_at(&self.folder), &backend) {
+            (Some(leader), Backend::Local | Backend::Acp { .. }) => {
+                if id.is_some() && leader.source.is_empty() != matches!(backend, Backend::Local) {
+                    return Err("This session belongs to another source. Open it from Leadership.".into());
+                }
+                self.leader_backend(leader)?
+            }
+            _ => backend,
+        };
         let mut chat = Chat::new(backend, id, title);
-        if matches!(chat.backend, Backend::Local)
+        if matches!(chat.backend, Backend::Local | Backend::Cloud)
             && let Some(import) = chat.id.as_deref().and_then(crate::import::recall)
         {
             chat.show_import(import, true);
+        }
+        if matches!(chat.backend, Backend::Local | Backend::Aicore | Backend::Acp { .. }) {
+            chat.folders = self.session_folders(chat.id.as_deref());
         }
         let ctx = self.ctx.clone();
         let transport = match &chat.backend {
@@ -66,7 +86,8 @@ impl App {
                     }
                     Transport::connect_cloud(ctx, org_id)
                 } else {
-                    chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
+                    chat.servers.extend(self.prefs.desktop.memory_servers(&self.folder));
+                    self.dress_leader(&mut chat, &self.folder);
                     let model = chat.id.is_none().then_some(chat.desired_model.as_str());
                     Transport::start(ctx, &self.folder, model)
                         .map_err(|e| format!("Could not start Devin: {e}"))?
@@ -75,11 +96,12 @@ impl App {
             Backend::Analysis(profile) => Transport::analysis(ctx, &self.folder, *profile)
                 .map_err(|e| format!("Could not start {}: {e}", profile.label()))?,
             Backend::Aicore => {
+                chat.model_source = Some(self.prefs.aicore.model_source());
                 let config = self.aicore_config(chat.id.as_deref());
                 chat.desired_mode = config.mode.id().into();
                 chat.desired_model = config.model.clone();
                 chat.servers = self.prefs.desktop.mcp_servers();
-                chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
+                chat.servers.extend(self.prefs.desktop.memory_servers(&self.folder));
                 Transport::aicore(ctx, config)
             }
             Backend::Remote(remote) => {
@@ -92,19 +114,24 @@ impl App {
             }
             Backend::Acp { name, cmd, args, env } => {
                 chat.servers = self.prefs.desktop.computer_server().into_iter().collect();
-                chat.servers.extend(self.prefs.desktop.memory_server(&self.folder));
+                chat.servers.extend(self.prefs.desktop.memory_servers(&self.folder));
                 chat.desired_mode = self.prefs.mode.clone();
                 chat.desired_model = self.prefs.model.clone();
                 Transport::acp(ctx, &self.folder, cmd, args, env)
                     .map_err(|e| format!("Could not start {name}: {e}"))?
             }
         };
+        if chat.is_third_party() {
+            self.dress_leader(&mut chat, &self.folder);
+        }
         Ok((chat, transport))
     }
 
     fn aicore_config(&self, id: Option<&str>) -> aicore::acp::AgentConfig {
         let mut config = self.prefs.aicore.agent_config();
         let mut system = aicore::engine::default_system_prompt(&self.folder);
+        system.push('\n');
+        system.push_str(SHOWS);
         system.push('\n');
         system.push_str(&self.prefs.desktop.instructions);
         if let Some(bot) = self
@@ -120,7 +147,7 @@ impl App {
         config
     }
 
-    fn activate_session(&mut self, chat: Chat, transport: Transport) {
+    pub(super) fn activate_session(&mut self, chat: Chat, transport: Transport) {
         self.transport = Some(transport);
         self.chat = chat;
         self.chatting = true;
@@ -131,13 +158,11 @@ impl App {
     pub fn start_session(&mut self, title: String, prompt: Option<String>) {
         let backend = if self.send_target() == SendTarget::Local
             && !self.prefs.selected_acp_agent.is_empty()
-            && let Some(a) = self
-                .desktop
-                .acp_agents
-                .iter()
-                .find(|a| a.id == self.prefs.selected_acp_agent && a.available)
-                .cloned()
         {
+            let a = match self.source_agent(&self.prefs.selected_acp_agent).cloned() {
+                Ok(agent) => agent,
+                Err(error) => { self.notice = error; return; }
+            };
             Backend::Acp {
                 name: a.name,
                 cmd: a.cmd,
@@ -189,7 +214,7 @@ impl App {
         if self.send_target() == SendTarget::Cloud {
             self.set_send_target(self.desktop.local_target.unwrap_or(SendTarget::Local));
         }
-        if !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
+        if !self.aicore_mode && self.prefs.selected_acp_agent.is_empty() && !self.auth.is_ready() {
             self.login();
             return;
         }

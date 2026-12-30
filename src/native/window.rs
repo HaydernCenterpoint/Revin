@@ -42,9 +42,9 @@ pub(crate) fn run() {
         .run(|cx| {
             gpui_kit::init(cx);
             let _ = cx.text_system().add_fonts(vec![
-                Cow::Borrowed(include_bytes!("../../assets/Inter-Regular.ttf")),
-                Cow::Borrowed(include_bytes!("../../assets/Inter-Medium.ttf")),
-                Cow::Borrowed(include_bytes!("../../assets/IBMPlexMono-Regular.ttf")),
+                Cow::Borrowed(include_bytes!("../../assets/Geist-Regular.ttf")),
+                Cow::Borrowed(include_bytes!("../../assets/Geist-SemiBold.ttf")),
+                Cow::Borrowed(include_bytes!("../../assets/GeistMono-Regular.ttf")),
                 Cow::Borrowed(include_bytes!("../../assets/devin-icons.ttf")),
             ]);
             cx.on_window_closed(|cx, _| {
@@ -201,11 +201,9 @@ fn modifiers(m: Modifiers) -> ui::Modifiers {
 impl Surface {
     /// Agents, queued prompts and alerts keep going while the window is minimized.
     fn work_hidden(&mut self, window: &Window) {
-        if !window.is_visible() {
-            self.output.ctx.input_mut(|input| input.focused = false);
-        }
+        self.output.ctx.input_mut(|input| input.focused = window.is_visible() && window.is_window_active());
         self.runtime.workspace.poll_background();
-        if self.output.ctx.take_attention() {
+        if self.output.ctx.take_attention() && !self.runtime.workspace.desktop.focus.quiet {
             window.request_attention();
         }
     }
@@ -646,7 +644,9 @@ impl Surface {
                     cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, bytes)));
                 }
                 Command::Open(s) => cx.open_url(&s),
-                Command::RequestUserAttention(_) => window.request_attention(),
+                Command::RequestUserAttention(_) => {
+                    if !self.runtime.workspace.desktop.focus.quiet { window.request_attention(); }
+                }
                 Command::Minimized(true) => window.minimize_window(),
                 Command::Maximized(value) if value != window.is_maximized() => window.zoom_window(),
                 Command::StartDrag => {
@@ -715,6 +715,15 @@ impl Render for Surface {
                 let result = request.run(cx).await;
                 let _ = weak.update(cx, |surface, cx| {
                     surface.runtime.workspace.finish_cloud_login(result);
+                    cx.notify();
+                });
+            }).detach();
+        }
+        if let Some(secret) = app.take_discord_secret() {
+            cx.spawn(async move |weak, cx| {
+                let result = secret.run(cx).await;
+                let _ = weak.update(cx, |surface, cx| {
+                    surface.runtime.workspace.finish_discord_secret(result);
                     cx.notify();
                 });
             }).detach();

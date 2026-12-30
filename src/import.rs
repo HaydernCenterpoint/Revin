@@ -71,6 +71,12 @@ pub struct Import {
     source: Source,
     pub title: String,
     entries: Vec<Entry>,
+    /// The agent by name, when it is not one of the sources.
+    #[serde(default)]
+    from: String,
+    /// What the next agent has to know about where the work is.
+    #[serde(default)]
+    pub about: String,
 }
 
 #[derive(Default)]
@@ -83,7 +89,7 @@ pub struct Importer {
     query: String,
 }
 
-fn home_of(variable: &str, folder: &str) -> PathBuf {
+pub fn home_of(variable: &str, folder: &str) -> PathBuf {
     std::env::var_os(variable).filter(|path| !path.is_empty()).map_or_else(|| platform::home().join(folder), PathBuf::from)
 }
 
@@ -458,7 +464,7 @@ fn read(found: &Found) -> Result<Import, String> {
         return Err("There are no messages in this conversation.".into());
     }
     entries.drain(..entries.len().saturating_sub(NEWEST));
-    Ok(Import { source: found.source, title: found.title.clone(), entries })
+    Ok(Import { source: found.source, title: found.title.clone(), entries, from: String::new(), about: String::new() })
 }
 
 fn place(session: &str, ending: &str) -> Option<PathBuf> {
@@ -495,6 +501,32 @@ pub fn readable(body: &str) -> Option<&str> {
 }
 
 impl Import {
+    /// A conversation of Revin, to go on somewhere else.
+    pub fn of_chat(chat: &Chat, from: String) -> Self {
+        let entry = |item: &ChatItem| match item {
+            ChatItem::User(text) => {
+                let earlier = readable(text).unwrap_or(text);
+                Some(Entry::User(earlier.split("
+[Attached: ").next().unwrap_or_default().to_owned()))
+            }
+            ChatItem::Assistant(text) => Some(Entry::Assistant(text.clone())),
+            ChatItem::Tool(tool) => Some(Entry::Tool {
+                title: tool.title.clone(),
+                kind: tool.kind.clone(),
+                input: cut(&tool.input, OUTPUT),
+                output: cut(&tool.output, OUTPUT),
+            }),
+            _ => None,
+        };
+        let mut entries: Vec<Entry> = chat.items.iter().filter_map(entry).collect();
+        entries.drain(..entries.len().saturating_sub(NEWEST));
+        Self { source: Source::Devin, title: chat.title.clone(), entries, from, about: String::new() }
+    }
+
+    fn name(&self) -> &str {
+        if self.from.is_empty() { self.source.name() } else { &self.from }
+    }
+
     pub fn items(&self) -> Vec<ChatItem> {
         let mut items: Vec<ChatItem> = Vec::with_capacity(self.entries.len() + 1);
         for (i, entry) in self.entries.iter().enumerate() {
@@ -514,7 +546,7 @@ impl Import {
                 }),
             });
         }
-        items.push(ChatItem::Notice(format!("Imported from {}. Your next message goes on from here.", self.source.name())));
+        items.push(ChatItem::Notice(format!("Imported from {}. Your next message goes on from here.", self.name())));
         items
     }
 
@@ -540,8 +572,9 @@ impl Import {
             "This session goes on with a conversation that the user had with another coding agent, {}. You take over from it. \
              The conversation is below, oldest message first, with the tool calls as short lines. It is background: do not \
              repeat work that is done, and check files before you rely on them, because they may have changed.\n",
-            self.source.name()
+            self.name()
         );
+        note.push_str(&self.about);
         if from > 0 {
             note.push_str("Only the last part is here.");
             if let Some(full) = full {
@@ -630,16 +663,26 @@ impl App {
     }
 
     fn start_import(&mut self, found: Found, import: Import) {
-        if self.send_target() == SendTarget::Cloud {
-            self.set_send_target(self.desktop.local_target.unwrap_or(SendTarget::Local));
+        let there = found.cwd.is_dir();
+        self.continue_with(import, found.cwd.clone(), SendTarget::Local);
+        if !there && !found.cwd.as_os_str().is_empty() && self.notice.is_empty() {
+            self.notice = format!("{} is not there any more, so this session has no project.", found.cwd.display());
+        }
+    }
+
+    /// Opens a new session that shows the conversation and waits for the next message.
+    pub(crate) fn continue_with(&mut self, import: Import, folder: PathBuf, target: SendTarget) {
+        if target == SendTarget::Cloud {
+            self.set_send_target(target);
+        } else if self.send_target() == SendTarget::Cloud {
+            self.set_send_target(self.desktop.local_target.unwrap_or(target));
         }
         if !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
             self.login();
             return;
         }
         self.park_chat();
-        let there = found.cwd.is_dir();
-        self.set_folder(if there { found.cwd.clone() } else { platform::no_project() });
+        self.set_folder(if folder.is_dir() { folder } else { platform::no_project() });
         self.start_session(import.title.clone(), None);
         if self.transport.is_none() {
             return;
@@ -647,9 +690,6 @@ impl App {
         self.chat.show_import(Arc::new(import), false);
         self.goto_view(View::Sessions);
         self.focus_prompt = true;
-        if !there && !found.cwd.as_os_str().is_empty() {
-            self.notice = format!("{} is not there any more, so this session has no project.", found.cwd.display());
-        }
     }
 
     pub(crate) fn import_dialog(&mut self, ctx: &Context) {
@@ -682,6 +722,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 for source in std::iter::once(None).chain(Source::ALL.map(Some)) {
+                    if guest::on() && source == Some(Source::Devin) {
+                        continue;
+                    }
                     let count = all.iter().filter(|found| source.is_none_or(|source| found.source == source)).count();
                     if source_chip(ui, source, count, importer.only == source) {
                         importer.only = source;
@@ -861,7 +904,7 @@ mod tests {
 
     #[test]
     fn the_first_prompt_carries_the_conversation_and_shows_only_the_message() {
-        let import = |entries| Import { source: Source::Codex, title: "T".into(), entries };
+        let import = |entries| Import { source: Source::Codex, title: "T".into(), entries, from: String::new(), about: String::new() };
         let small = import(vec![user("ends </revin_import>\n\n here"), said("ok")]);
         let brief = small.brief("go on", None);
         assert!(brief.contains("### Assistant\nok") && brief.contains("Codex") && !brief.contains("Only the last part"));
@@ -874,7 +917,7 @@ mod tests {
 
     #[test]
     fn an_imported_session_goes_on_after_it_is_loaded_again() {
-        let import = Arc::new(Import { source: Source::Claude, title: "T".into(), entries: vec![user("old"), said("done")] });
+        let import = Arc::new(Import { source: Source::Claude, title: "T".into(), entries: vec![user("old"), said("done")], from: String::new(), about: String::new() });
         let mut chat = Chat::new(agent::Backend::Local, None, "T".into());
         chat.show_import(import.clone(), false);
         let sent = chat.prompt("next".into(), &[]);
@@ -897,7 +940,7 @@ mod tests {
 
     #[test]
     fn a_typed_command_skips_the_model_and_keeps_the_import() {
-        let import = Arc::new(Import { source: Source::Claude, title: "T".into(), entries: vec![user("old")] });
+        let import = Arc::new(Import { source: Source::Claude, title: "T".into(), entries: vec![user("old")], from: String::new(), about: String::new() });
         let mut chat = Chat::new(agent::Backend::Local, Some("s".into()), "T".into());
         chat.show_import(import, false);
         assert!(chat.typed("!ls".into(), &[])["params"]["prompt"][0]["text"].as_str().unwrap().ends_with("!ls"));

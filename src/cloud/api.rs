@@ -111,7 +111,9 @@ impl Access {
         if !org.is_empty() && (!org.starts_with("org-") || !valid_id(org)) {
             return Err("Invalid Devin organization ID.".into());
         }
-        let user = identity["user_id"].as_str().filter(|id| valid_id(id))
+        let user = identity["user_id"].as_str()
+            // Accounts made with another service have a `|` in their id.
+            .filter(|id| id.split('|').all(valid_id))
             .ok_or("Missing Devin user ID.")?;
         Ok(Self {
             authorization,
@@ -133,6 +135,46 @@ impl Access {
         v3(&self.authorization, method, &path, body)
     }
 
+    /// Starts a session. `limit` is the most compute units it may use.
+    pub fn start_work(&self, title: &str, prompt: &str, repo: Option<&str>, limit: u32) -> Result<String, String> {
+        let mut body = serde_json::json!({ "title": title, "prompt": prompt, "max_acu_limit": limit.max(1), "tags": ["revin"] });
+        if let Some(repo) = repo {
+            body["repos"] = serde_json::json!([repo]);
+        }
+        let made = self.request("POST", "sessions", Some(&body))?;
+        made["session_id"].as_str().filter(|id| valid_id(id)).map(str::to_owned).ok_or_else(|| "Devin did not send the new session back.".into())
+    }
+
+    pub fn tell(&self, id: &str, message: &str) -> Result<(), String> {
+        self.request("POST", &format!("sessions/{id}/messages"), Some(&serde_json::json!({ "message": message }))).map(|_| ())
+    }
+
+    pub fn sleep(&self, id: &str) -> Result<(), String> {
+        self.request("POST", &format!("sessions/{id}/sleep"), None).map(|_| ())
+    }
+
+    /// What a session does now, with Devin's last message since `asked`.
+    pub fn look(&self, id: &str, asked: i64) -> Result<Progress, String> {
+        let session = self.request("GET", &format!("sessions/{id}"), None)?;
+        let mut out = Progress::of(&session);
+        if out.running {
+            return Ok(out);
+        }
+        let mut path = format!("sessions/{id}/messages?first=200");
+        for _ in 0..20 {
+            let page = self.request("GET", &path, None)?;
+            let said = page["items"].as_array().into_iter().flatten().filter(|item| {
+                item["source"] == "devin" && item["created_at"].as_i64().unwrap_or(0) >= asked
+            });
+            if let Some(text) = said.filter_map(|item| item["message"].as_str()).last() {
+                out.said = text.to_owned();
+            }
+            let Some(cursor) = page["end_cursor"].as_str().filter(|_| page["has_next_page"] == true) else { break };
+            path = format!("sessions/{id}/messages?first=200&after={}", crate::ws::percent_encode(cursor));
+        }
+        Ok(out)
+    }
+
     pub fn archive(&self, id: &str) -> Result<(), String> {
         if !valid_id(id) || !id.starts_with("devin-") {
             return Err("Invalid Devin session ID.".into());
@@ -143,7 +185,7 @@ impl Access {
 
     fn snapshot(self) -> Result<CloudSnapshot, String> {
         let mut snap = CloudSnapshot::default();
-        let query = format!("sessions?first=200&is_archived=false&user_ids={}", self.user);
+        let query = format!("sessions?first=200&is_archived=false&user_ids={}", crate::ws::percent_encode(&self.user));
         let mut path = query.clone();
         let mut cursors = std::collections::HashSet::new();
         loop {
@@ -167,6 +209,35 @@ impl Access {
         snap.billing.org_name = self.org.clone();
         snap.orgs.push(OrgInfo { name: self.org.clone(), org_id: self.org, ..Default::default() });
         Ok(snap)
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Progress {
+    pub running: bool,
+    pub failed: bool,
+    /// Something the user should know, such as a limit.
+    pub note: String,
+    pub said: String,
+    pub pull_request: String,
+}
+
+impl Progress {
+    fn of(session: &Value) -> Self {
+        let status = session["status"].as_str().unwrap_or_default();
+        let detail = session["status_detail"].as_str().unwrap_or_default();
+        let (running, failed, note) = match (status, detail) {
+            ("new" | "claimed" | "resuming", _) => (true, false, "Starting"),
+            (_, "finished" | "inactivity" | "user_request") => (false, false, ""),
+            (_, "waiting_for_user") => (false, false, "It has a question"),
+            (_, "waiting_for_approval") => (true, false, "Waits for your approval in Devin Cloud"),
+            ("running", _) => (true, false, ""),
+            ("exit", "") => (false, false, ""),
+            (_, "" | "error") => (false, true, "It stopped with an error"),
+            (_, other) => return Self { failed: true, note: format!("Devin Cloud stopped it: {}", other.replace('_', " ")), ..Default::default() },
+        };
+        let link = session["pull_requests"].as_array().and_then(|all| all.last()).and_then(|pr| pr["pr_url"].as_str());
+        Self { running, failed, note: note.into(), said: String::new(), pull_request: link.unwrap_or_default().into() }
     }
 }
 
@@ -220,8 +291,27 @@ mod tests {
         assert_eq!(access(&identity, "").unwrap().org, "org-default");
         assert_eq!(access(&identity, "org-other").unwrap().org, "org-other");
         assert!(access(&identity, "org-x/../bad").is_err());
+        identity["user_id"] = json!("github-oauth2|123");
+        assert!(access(&identity, "").is_ok());
+        identity["user_id"] = json!("a|&b");
+        assert!(access(&identity, "").is_err());
+        identity["user_id"] = json!("user-1");
+        identity["principal_type"] = json!("windsurf_session");
+        assert!(access(&identity, "").is_err());
         identity["principal_type"] = json!("service_user");
         assert!(access(&identity, "").is_err());
+    }
+
+    #[test]
+    fn cloud_work_ends_when_devin_stops() {
+        let of = |status: &str, detail: Value| Progress::of(&json!({"status": status, "status_detail": detail, "pull_requests": [{"pr_url": "https://github.com/a/b/pull/1"}]}));
+        assert!(of("new", Value::Null).running && of("running", json!("working")).running);
+        let done = of("running", json!("finished"));
+        assert!(!done.running && !done.failed && done.pull_request.ends_with("/1"));
+        assert_eq!(of("running", json!("waiting_for_user")).note, "It has a question");
+        let broke = of("suspended", json!("out_of_credits"));
+        assert!(broke.failed && broke.note.contains("out of credits"));
+        assert!(of("error", Value::Null).failed && !of("exit", Value::Null).failed);
     }
 
     #[test]

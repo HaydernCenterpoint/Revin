@@ -73,6 +73,12 @@ pub(super) struct Host {
 }
 
 impl Host {
+    /// A host without a window.
+    #[cfg(test)]
+    pub(super) fn detached() -> Self {
+        Self::new(mpsc::channel().1)
+    }
+
     fn new(rx: mpsc::Receiver<Command>) -> Self {
         Self {
             rx,
@@ -116,6 +122,13 @@ impl App {
         bot: bool,
     ) -> bool {
         let tab = self.chat.tab_id;
+        // Headless previews have no native text input layer.
+        #[cfg(test)]
+        if !self.draft.is_empty() && rect.is_positive() {
+            let painter = ui.painter().with_clip_rect(rect);
+            let lines = painter.layout(self.draft.clone(), crate::composer::Composer::font(), theme::fg(), rect.width());
+            painter.galley(rect.min, lines, theme::fg());
+        }
         self.native.focus |= self.focus_prompt && !bot;
         self.native.place(
             ui,

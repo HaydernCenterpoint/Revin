@@ -484,7 +484,7 @@ mod tests {
         let catalog = answer.map_or_else(catalog, |text| Catalog::parse(&serde_json::from_str(&text).unwrap()));
         let folder = PathBuf::from(std::env::var_os("CHAT_OUT").unwrap());
         let mut page = String::new();
-        let themes = [theme::ThemeId::DesktopDark, theme::ThemeId::DesktopLight, theme::ThemeId::WinterNight];
+        let themes = [theme::ThemeId::DesktopDark, theme::ThemeId::DesktopLight, theme::ThemeId::NewYear];
         for (i, id) in themes.into_iter().enumerate() {
             theme::set(id);
             for (j, (chat, work, open)) in

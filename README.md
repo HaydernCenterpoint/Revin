@@ -97,10 +97,12 @@ An editor, a terminal, search, Git changes and a browser open beside the chat.
 | | |
 | --- | --- |
 | **Projects** | Start a session in any project with one click, or chat with no project at all. |
-| **Pictures and videos** | Open them next to the chat (in your system's viewer on Linux). |
+| **Charts and diagrams** | `chart` blocks (Chart.js JSON) and Mermaid diagrams are drawn in the chat. |
+| **Pictures and videos** | Pictures and GIFs show in the chat. Videos and sound play next to it (in your system's viewer on Linux). |
 | **Use it from your phone** | Experimental. The Devin app on your phone can pass messages to Revin. See [below](#from-your-phone). |
-| **Dictation** | Use your operating system’s dictation in the prompt. |
+| **Dictation** | Speak into an editable draft with on-device Whisper, including in a ChatGPT / Codex workspace without Devin. |
 | **Tray otter** | On Windows, an otter in the tray types while agents work and asks when one needs you. |
+| **Focus mode** | On Windows, games and fullscreen apps silence Revin until you return. Use **More > Focus mode** to switch it on manually. |
 | **Less memory** | On Windows, sessions that are done go to sleep after 10 minutes and wake when you open them. |
 | **Duplicate a session** | Copy a conversation from an older message, even while the agent works. |
 | **Bots and automations** | Chat with local bots and schedule recurring Devin tasks through the v3 API. |
@@ -221,6 +223,46 @@ This is experimental. It uses Devin's [Local Hands](https://docs.devin.ai/work-w
 
 While it is connected, that Cloud session can run commands on your computer, with the permissions you choose there. Keep **Smart permissions** on.
 
+### Reviewing delegated work
+
+Open **Harness > Task sheet > Live jobs**, or click a task in Leadership.
+Select a row to see its report, workspace, recent transitions and retry count.
+The **Plan** tab is still a planning sheet; editing it never dispatches work.
+
+Tasks with declared files, detected edit or command activity, or isolated
+checkouts go through a local check and wait for review. Cloud results also
+wait for review. Dependencies only unblock on completion or acceptance.
+Missing prerequisites stay queued. **Recheck** examines tracked Git changes
+for whitespace errors and conflicts; it doesn't test functionality. Inspect
+untracked files yourself. **Request revision** sends work back through the
+scheduler and can use the helper's quota.
+
+Under **Leadership > Edit > Models**, enable **Separate Git worktrees** for
+clean repositories with a commit. Each helper gets a detached checkout.
+Review and integrate the changes into the original project yourself before
+choosing **Confirm integrated**. Revin doesn't merge or remove these trees.
+The optional **Run Rust tests in worktrees** runs `cargo test --locked --offline`
+in that checkout. Enable it only for trusted code: Cargo's offline flag does
+not sandbox build scripts or tests. During Focus mode, recheck after returning.
+
+Interrupted local tasks pause for inspection. **Resume** requeues work;
+check for side effects before resuming, especially without a saved session.
+Active cloud sessions with known IDs are polled again. A stalled label means
+no observed local activity for ten minutes, not that a process was killed.
+
+### Working without interruptions
+
+Under **App Settings > General > Notifications**, choose **Games & fullscreen**
+(Windows default), **Background** (whenever you leave Revin), or **Off**.
+Automatic focus ends when you switch back to Revin, not when a game changes
+screens. Use **Background** for windowed games that Revin doesn't recognize.
+
+Other sessions keep running while a request waits for your approval. Computer
+Use is unavailable during focus; a blocked desktop action may need a retry.
+When you return, **Review** opens the pending leader or Inbox. **Dismiss**
+clears only the recap. **Stay quiet** keeps focus on until you choose **End focus**.
+Revin doesn't control notifications from other programs.
+
 ### Continuing a task
 
 Open **Sessions** to resume a conversation. You can queue follow-ups while
@@ -268,7 +310,7 @@ for streaming responses and permission requests.
 
 - **Browser** uses WebView2 on Windows and WebKit on macOS. Linux opens links
   in the system browser and can attach a URL to a draft.
-- **Dictation** uses Windows voice typing or your system’s dictation shortcut.
+- **Dictation** uses local Whisper on supported Windows and Linux builds. Click the mic, download the model once if prompted, speak, then click the checkmark. Review the draft before sending. This is not ChatGPT Voice and does not use a subscription or API key. Other platforms use the system dictation shortcut.
 - **Voice** uses Windows speech for local calls. Text-to-speech uses Windows
   speech, `say` on macOS and eSpeak or Speech Dispatcher on Linux.
 - **Editor** supports UTF-8 files up to 2 MB and checks for external changes
@@ -298,10 +340,14 @@ Developed by [HaydernCenterpoint](https://github.com/HaydernCenterpoint) and
 Revin is an unofficial desktop client for Devin. The project is not affiliated with Cognition.
 
 File, folder and language icons come from [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) (MIT).
+Program logos come from [Simple Icons](https://simpleicons.org) (CC0) and flags from [circle-flags](https://github.com/HatScripts/circle-flags) (MIT). The logos belong to their owners.
 
-The icons of tool calls and their motion come from [lucide-animated](https://lucide-animated.com) (MIT) and [Lucide](https://lucide.dev) (ISC).
+Controls and tool calls use the Tonal 24px Collection, derived from Hugeicons Stroke Rounded
+([MIT](assets/TONAL-LICENSE)), with layered animations drawn by Revin.
 
 The music of the demo is played with recorded instruments from [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0).
+
+Diagrams are drawn with [mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer) (MIT).
 
 Many of the otters' games are inspired by [Clawd 400](https://github.com/khiqwq/clawd-400) by khiqwq. The drawings are Revin's own.
 

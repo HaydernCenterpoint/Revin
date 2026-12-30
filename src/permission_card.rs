@@ -43,6 +43,12 @@ impl Choices {
     }
 }
 
+/// The choice that allows or rejects this one time.
+pub(super) fn simple_answer(options: &Value, yes: bool) -> Option<String> {
+    let choices = Choices::of(options, false);
+    if yes { choices.allow.map(|(id, _)| id) } else { choices.reject }
+}
+
 /// "Yes, allow `grep` commands" reads as "Allow grep commands" on a button.
 fn plain(name: &str) -> String {
     let name = name.strip_prefix("Yes, ").unwrap_or(name).replace('`', "");

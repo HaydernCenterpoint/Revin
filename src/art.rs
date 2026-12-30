@@ -1,5 +1,6 @@
 use crate::{
     horizon::{self, hash},
+    motion,
     snapicon::{self, Icon},
     theme::{self, ThemeId},
 };
@@ -45,7 +46,7 @@ pub fn theme_wave(id: ThemeId, nx: f32, ny: f32, t: f32) -> (f32, f32) {
     let (center, main_w, accent_off, accent_w, pulse) = match id {
         ThemeId::DesktopLight | ThemeId::DesktopDark | ThemeId::FlexokiLight
         | ThemeId::TokyoNight | ThemeId::Tide | ThemeId::Transparent | ThemeId::LiquidGlass
-        | ThemeId::WinterNight | ThemeId::SnowDay => {
+        | ThemeId::NewYear | ThemeId::NewYearDawn => {
             // Rolling Cognition ocean tide swell.
             let c = 0.54 - 0.17 * (nx * 3.55 - 0.15 - t * 0.44).sin()
                 + 0.13 * (nx - 0.45)
@@ -265,8 +266,8 @@ impl Horizon {
             self.wallpaper.paint(ui, &path, painted, canvas);
             return painted;
         }
-        if theme::winter() {
-            self.winter(ui, painted, canvas);
+        if theme::new_year() {
+            self.harbor(ui, painted, canvas);
             return painted;
         }
         let horizon = theme::classic_horizon();
@@ -278,6 +279,7 @@ impl Horizon {
             id,
             ThemeId::DesktopLight
                 | ThemeId::DesktopDark
+                | ThemeId::Ember
                 | ThemeId::FlexokiLight
                 | ThemeId::TokyoNight
                 | ThemeId::Transparent
@@ -368,24 +370,29 @@ impl Horizon {
         painted
     }
 
-    fn winter(&mut self, ui: &Ui, painted: Rect, canvas: Rect) {
+    fn harbor(&mut self, ui: &Ui, painted: Rect, canvas: Rect) {
+        if theme::high_contrast() {
+            ui.painter().rect_filled(painted, 0, theme::bg());
+            return;
+        }
         let id = theme::current_id();
         let night = !theme::is_light();
         let scale = ui.ctx().pixels_per_point();
-        let size = crate::winter::size(canvas, scale);
+        let size = crate::new_year::size(canvas, scale);
         if self.grain.as_ref().is_none_or(|(_, current, tid, _)| *current != size || *tid != id) {
-            let image = crate::winter::scene(size, night);
-            let texture = ui.ctx().load_texture("winter", image, TextureOptions::NEAREST);
+            let image = crate::new_year::scene(size, night);
+            let texture = ui.ctx().load_texture("harbor", image, TextureOptions::NEAREST);
             self.grain = Some((texture, size, id, false));
-        }
-        if self.animated {
-            self.animation_time += ui.input(|i| i.stable_dt.min(0.1)) * self.speed;
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(83));
         }
         if let Some((texture, ..)) = &self.grain {
             ui.painter().image(texture.id(), painted, self.uv(painted), Color32::WHITE);
         }
-        crate::winter::weather(ui.painter(), canvas, painted, scale, self.animation_time, night);
+        let moving = self.animated && self.speed > 0. && crate::appearance::motion_scale() > 0.;
+        if moving && ui.input(|i| i.focused) {
+            self.animation_time += ui.input(|i| i.stable_dt.min(0.1)) * self.speed;
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(83));
+        }
+        crate::new_year::fireworks(ui.painter(), canvas, painted, if moving { self.animation_time } else { 0. }, night);
     }
 
     /// Drifting colored light behind Liquid Glass.
@@ -576,12 +583,6 @@ pub fn gauge_icon(p: &Painter, c: Pos2, color: Color32) {
     snapicon::paint(p, c, Icon::Gauge, 13., color, 0.);
 }
 
-pub fn arrow_up(p: &Painter, c: Pos2, color: Color32) {
-    let s = Stroke::new(1.8, color);
-    p.line_segment([c + vec2(0., 5.), c + vec2(0., -5.)], s);
-    p.add(Shape::line(vec![c + vec2(-4., -1.), c + vec2(0., -5.), c + vec2(4., -1.)], s));
-}
-
 /// The mark: an R of blocks whose leg breaks off. Runs of blocks as x, y, width and height on a
 /// grid of 5 by 7.
 const LOGO_BODY: [[u8; 4]; 4] = [[0, 0, 1, 7], [1, 0, 3, 1], [4, 1, 1, 2], [1, 3, 3, 1]];
@@ -629,6 +630,31 @@ pub fn revin_logo_sized(p: &Painter, c: Pos2, size: f32, color: Color32) {
     }
     for [x, y] in LOGO_LEG {
         p.rect_filled(grid(x, y, 1, 1), 0, logo_rust(color));
+    }
+}
+
+/// A single track fans out into parallel work and rejoins at review.
+pub fn switchyard(ui: &Ui, area: Rect, salt: &str) {
+    let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let at = |x: f32, y: f32| pos2(area.left() + x * area.width(), area.center().y + y * area.height());
+    let size = (area.height() / 46.).clamp(1., 2.6);
+    let t = motion::appear(ui.ctx(), ui.scope_id().with(salt), 0.52);
+    for lane in -2..=2 {
+        let y = lane as f32 * 0.185;
+        let ink = if lane == 0 { theme::primary() } else { theme::primary().gamma_multiply(0.4) };
+        let points = [at(0., 0.), at(0.14, 0.), at(0.35, y), at(0.67, y), at(0.86, 0.), at(1., 0.)];
+        for pair in points.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            let end = ((at(t, 0.).x - a.x) / (b.x - a.x)).clamp(0., 1.);
+            if end > 0. {
+                p.line_segment([a, a + (b - a) * end], Stroke::new(size, ink));
+            }
+        }
+        let x = 0.5 + lane as f32 * 0.055;
+        if t >= x {
+            p.circle_filled(at(x, y), size * 3.1, theme::solid_bg());
+            p.circle_stroke(at(x, y), size * 2.5, Stroke::new(size, ink));
+        }
     }
 }
 

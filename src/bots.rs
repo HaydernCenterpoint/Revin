@@ -39,8 +39,10 @@ impl LocalBot {
 impl App {
     pub fn local_bots(&mut self, ui: &mut Ui) {
         let mut open = None;
-        account::section(ui, "Local bots · aicore", |ui| {
-            ui.label("Bots send prompts and saved memory to your aicore provider. Settings and transcripts are saved in your local profile.");
+        account::section(ui, "Your bots", |ui| {
+            let about = "Bots send prompts and saved memory to your aicore provider. Settings and transcripts stay on this computer.";
+            ui.add_space(6.);
+            ui.add(Label::new(RichText::new(about).size(12.5).color(theme::fg2())).wrap());
             ui.horizontal(|ui| {
                 if ui.button("+ New bot").clicked() {
                     self.desktop.bot = LocalBot {
@@ -58,24 +60,17 @@ impl App {
                     continue;
                 }
                 ui.push_id(&bot.id, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(&bot.name);
-                        if bot.archived {
-                            if ui.button("Restore").clicked() {
-                                open = Some((bot.clone(), true));
-                            }
-                            if ui.button("Read history").clicked() {
-                                self.desktop.bot = bot.clone();
-                            }
-                        } else {
-                            if ui.button("Chat").clicked() {
-                                open = Some((bot.clone(), false));
-                            }
-                            if ui.button("Edit").clicked() {
-                                self.desktop.bot = bot.clone();
-                            }
-                        }
-                    })
+                    let slot = desktop::settings_row(ui, &format!("{} ", bot.name), &short(&bot.instructions, 90), 168.);
+                    let half = (slot.width() - 8.) / 2.;
+                    let first = rect(slot.min, half, slot.height());
+                    let second = first.translate(vec2(half + 8., 0.));
+                    let labels = if bot.archived { ["Restore", "History"] } else { ["Chat", "Edit"] };
+                    if ui.place(first, Button::new(RichText::new(labels[0]).size(13.))).clicked() {
+                        open = Some((bot.clone(), bot.archived));
+                    }
+                    if ui.place(second, Button::new(RichText::new(labels[1]).size(13.))).clicked() {
+                        self.desktop.bot = bot.clone();
+                    }
                 });
             }
         });

@@ -1,5 +1,5 @@
 use super::*;
-mod code;
+pub(crate) mod code;
 mod completion;
 mod inline;
 mod quick_open;

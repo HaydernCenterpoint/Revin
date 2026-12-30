@@ -26,6 +26,8 @@ pub struct Prefs {
     pub desktop: crate::desktop::Preferences,
     #[serde(default)]
     pub bots: Vec<crate::bots::LocalBot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_bots: Vec<crate::provider_bots::Profile>,
     #[serde(default)]
     pub done_ids: HashSet<String>,
     #[serde(default)]
@@ -58,6 +60,8 @@ pub struct Prefs {
     /// Use the app without a Devin account (aicore only).
     #[serde(default)]
     pub aicore_only: bool,
+    #[serde(default)]
+    pub choose_workspace: bool,
     /// Selected third-party ACP registry agent ID; empty uses Local / Cloud / aicore.
     #[serde(default)]
     pub selected_acp_agent: String,
@@ -70,6 +74,16 @@ pub struct Prefs {
     pub agents: std::collections::BTreeMap<String, crate::agent::market::Installed>,
     #[serde(default)]
     pub starred_agents: Vec<String>,
+    #[serde(default)]
+    pub leaders: Vec<crate::sessions::leaders::Leader>,
+    #[serde(default)]
+    pub groups: Vec<crate::sessions::groups::Group>,
+    /// Folders that sessions in a working directory get besides it.
+    #[serde(default)]
+    pub linked_folders: std::collections::BTreeMap<PathBuf, Vec<PathBuf>>,
+    /// The same for sessions that exist, by session ID.
+    #[serde(default)]
+    pub session_folders: std::collections::BTreeMap<String, Vec<PathBuf>>,
     /// Pictures picked here, by local bot id or cloud avatar URL: kind (0 cog, 1 icon, 2 image),
     /// shape and color.
     #[serde(default)]

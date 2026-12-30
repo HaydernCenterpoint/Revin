@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod account;
+mod action_rows;
 mod add_menu;
 mod agent;
 mod agents_settings;
@@ -9,7 +10,8 @@ mod appearance;
 mod analysis;
 mod art;
 mod attachments;
-#[cfg(test)]
+// Playback is only used by a test that listens to the speakers.
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod audio;
 mod automations;
 mod board;
@@ -19,7 +21,9 @@ mod bots_page;
 #[cfg_attr(target_os = "linux", path = "browser_linux.rs")]
 mod browser;
 mod byom;
+mod characters;
 mod chat;
+mod charts;
 mod chat_markdown;
 mod cloud;
 mod cogs;
@@ -29,13 +33,22 @@ mod composer;
 mod computer;
 mod dashboard;
 mod desktop;
+mod diagrams;
 mod directory;
 mod duplicate;
 mod editor;
 mod fileicon;
+mod focus_mode;
+mod folders;
 mod git;
 mod github;
+mod greeting;
+mod groups_page;
+mod guest;
+mod handoff;
 mod harness;
+mod harness_sheet;
+mod highlight;
 mod horizon;
 mod import;
 mod ide;
@@ -43,14 +56,20 @@ mod ide;
 mod ide_unix;
 #[cfg(windows)]
 mod ide_win;
+mod leader_desk;
+mod leader_form;
+mod leaders_page;
+mod links;
 mod mascot;
 mod media;
 mod memory;
 mod model_picker;
+mod provider_bots;
 mod motion;
 mod native;
 mod ui;
 mod pages;
+mod parts;
 mod permission_card;
 mod pictures;
 mod plugins;
@@ -61,12 +80,13 @@ mod quotes;
 mod requests;
 mod rail;
 mod sessions;
+mod settings_ui;
 mod slash_menu;
+mod speech;
 mod snapicon;
-// Generated SVG coordinates happen to include 3.14 and 6.28.
-#[allow(clippy::approx_constant)]
-mod snapicons_data;
+mod tonal_data;
 mod store;
+mod stream;
 mod setup;
 mod shortcuts;
 mod theme;
@@ -75,12 +95,12 @@ mod update;
 mod tokens;
 mod toolicon;
 mod translate;
-mod toolicon_data;
 mod toolrun;
 mod tray;
 mod tools_view;
 mod voice;
-mod winter;
+mod new_year;
+mod work_files;
 mod workspaces;
 mod ws;
 
@@ -104,6 +124,8 @@ pub enum View {
     Split,
     Browser,
     Bots,
+    Leaders,
+    Groups,
     Tools,
     Settings,
     Security,
@@ -250,11 +272,7 @@ fn hit(ui: &mut Ui, r: Rect, salt: &str) -> Response {
 /// Selection stays visible after the pointer leaves a row or tab.
 fn selection_fill(ui: &Ui, r: Rect, response: &Response, active: bool) {
     let t = motion::reveal(ui.ctx(), response.id.with("active"), active);
-    let fill = if theme::current_id() == theme::ThemeId::DesktopDark {
-        theme::tint(24)
-    } else {
-        theme::primary().gamma_multiply(if theme::is_light() { 0.10 } else { 0.16 })
-    };
+    let fill = theme::primary().gamma_multiply(if theme::is_light() { 0.10 } else { 0.13 });
     ui.painter()
         .rect_filled(r, 8, motion::hover_fill(ui.ctx(), response, 14));
     ui.painter().rect_filled(r, 8, fill.gamma_multiply(t));
@@ -358,7 +376,12 @@ fn composer_frame(ui: &Ui, r: Rect, radius: u8) {
         return;
     }
     if theme::desktop() {
+        p.rect_filled(r.translate(vec2(0., 3.)), radius, Color32::from_black_alpha(if theme::is_light() { 9 } else { 34 }));
         p.rect_filled(r, radius, theme::surface());
+        let line = r.bottom() - if r.width() < 540. { 43. } else { 48. };
+        if r.height() >= 84. {
+            p.hline((r.left() + 16.)..=(r.right() - 16.), line, Stroke::new(1., theme::border_subtle()));
+        }
         p.rect_stroke(r, radius, Stroke::new(1., theme::border()), StrokeKind::Inside);
         return;
     }
@@ -541,6 +564,73 @@ fn icon_tabs<T: Copy + PartialEq, const N: usize>(
         }
         start.x += widths[i];
     }
+    clicked
+}
+/// Flat tabs in `bar`, with a line along its bottom edge that slides below the open one. When the
+/// labels do not fit, only the open tab keeps its own. A count above zero follows its label.
+fn pane_tabs<T: Copy + PartialEq, const N: usize>(
+    ui: &Ui,
+    bar: Rect,
+    tabs: &[(T, snapicon::Icon, &str, usize); N],
+    selected: T,
+    salt: &str,
+) -> Option<T> {
+    let active = tabs.iter().position(|tab| tab.0 == selected)?;
+    let counts = tabs.map(|tab| if tab.3 > 99 { "99+".into() } else { tab.3.to_string() });
+    let badge = |i: usize| (text_width(ui, &counts[i], semi(10.5)) + 9.).max(16.);
+    let full: [f32; N] = std::array::from_fn(|i| {
+        let count = if tabs[i].3 == 0 { 0. } else { 6. + badge(i) };
+        text_width(ui, tabs[i].2, semi(12.5)) + 38. + count
+    });
+    let rest = (bar.width() - full[active]) / (N - 1).max(1) as f32;
+    let labeled: [bool; N] = if full.iter().sum::<f32>() <= bar.width() {
+        [true; N]
+    } else {
+        std::array::from_fn(|i| i == active && rest >= 26.)
+    };
+    let small = if labeled[active] { rest } else { bar.width() / N as f32 }.min(34.);
+    let widths: [f32; N] = std::array::from_fn(|i| if labeled[i] { full[i] } else { small });
+
+    let id = ui.scope_id().with(salt);
+    let mut left = bar.left();
+    let mut clicked = None;
+    for (i, &(value, icon, label, count)) in tabs.iter().enumerate() {
+        let r = rect(pos2(left, bar.center().y - 13.), widths[i], 26.);
+        left += widths[i];
+        let on = i == active;
+        let mut resp = segment_button(ui, r, id.with(i), label, on);
+        if !labeled[i] {
+            resp = resp.on_hover_text(label);
+        }
+        let ink = if on || resp.hovered() { theme::fg() } else { theme::sub() };
+        let center = if labeled[i] { r.left_center() + vec2(17., 0.) } else { r.center() };
+        art::icon_resp(ui, center, icon, 14., if on { theme::primary() } else { ink }, &resp);
+        let p = ui.painter();
+        if labeled[i] {
+            let font = if on { semi(12.5) } else { FontId::proportional(12.5) };
+            p.text(r.left_center() + vec2(29., 0.), Align2::LEFT_CENTER, label, font, ink);
+            if count > 0 {
+                let wide = badge(i);
+                let pill = rect(pos2(r.right() - 9. - wide, r.center().y - 8.), wide, 16.);
+                let (fill, ink) = if on {
+                    (theme::primary().gamma_multiply(0.2), theme::primary())
+                } else {
+                    (theme::tint(22), theme::fg2())
+                };
+                p.rect_filled(pill, 8, fill);
+                p.text(pill.center(), Align2::CENTER_CENTER, &counts[i], semi(10.5), ink);
+            }
+        } else if count > 0 {
+            p.circle_filled(center + vec2(7., -6.), 2.5, theme::primary());
+        }
+        if resp.clicked() && !on {
+            clicked = Some(value);
+        }
+    }
+    let start = motion::slide(ui.ctx(), id.with("line"), widths[..active].iter().sum());
+    let width = motion::slide(ui.ctx(), id.with("line_width"), widths[active]);
+    let line = rect(pos2(bar.left() + start + 8., bar.bottom() - 2.), (width - 16.).max(8.), 2.);
+    ui.painter().rect_filled(line, 1, theme::primary());
     clicked
 }
 /// Width of a mode or model picker label including its padding.
@@ -776,6 +866,10 @@ impl App {
     }
 
     pub fn open_tools(&mut self, tab: tools_view::ToolsTab) {
+        if self.guest() {
+            self.open_settings(Self::guest_tools(tab));
+            return;
+        }
         self.skill_filter.clear();
         self.tools_tab = tab.for_theme();
         self.goto_view(View::Tools);
@@ -800,7 +894,7 @@ impl App {
     /// Mic (dictation) and waveform (live voice call) buttons ending at right.
     /// Returns the left edge of the mic button.
     pub fn voice_buttons(&mut self, ui: &mut Ui, right: f32, y: f32) -> f32 {
-        if !cfg!(windows) || self.cloud_mode || self.chat.is_cloud() {
+        if !cfg!(windows) || self.cloud_mode || self.chat.is_cloud() || self.desktop.dictation.active() {
             return self.dictation_button(ui, right, y);
         }
         let p = ui.painter().clone();
@@ -812,7 +906,7 @@ impl App {
         let wave_tip = if in_call {
             "End voice call"
         } else {
-            "Start a voice call with Devin"
+            "Voice call using Windows speech. Spoken messages are sent automatically."
         };
         let wave = hit(ui, wave_r, "voice_wave").on_hover_text(wave_tip);
         if wave.clicked() {
@@ -838,7 +932,7 @@ impl App {
         if !cfg!(windows) || self.cloud_mode || self.chat.is_cloud() {
             return;
         }
-        if !self.aicore_mode && !self.auth.is_ready() {
+        if !self.aicore_mode && self.prefs.selected_acp_agent.is_empty() && !self.auth.is_ready() {
             self.login();
             return;
         }
@@ -926,8 +1020,11 @@ impl App {
         }
     }
 
+    /// Newer versions of Devin have the effort and the speed in the model, not as settings.
     pub fn thought_for(&self) -> String {
-        if !self.prefs.thought_level.is_empty() {
+        if self.hub.ready && self.hub.config.thought.choices.is_empty() {
+            String::new()
+        } else if !self.prefs.thought_level.is_empty() {
             self.prefs.thought_level.clone()
         } else {
             self.hub.config.thought.current.clone()
@@ -935,7 +1032,9 @@ impl App {
     }
 
     pub fn speed_for(&self) -> String {
-        if !self.prefs.speed.is_empty() {
+        if self.hub.ready && self.hub.config.speed.choices.is_empty() {
+            String::new()
+        } else if !self.prefs.speed.is_empty() {
             self.prefs.speed.clone()
         } else {
             self.hub.config.speed.current.clone()
@@ -1147,12 +1246,16 @@ impl App {
         if matches!(self.right_tab, RightTab::Explorer(_)) {
             self.right_tab = RightTab::Explorer(self.editor.mode);
         }
-        let tabs = RightTab::ALL.map(|tab| (tab, tab.icon(), tab.label(), tab.label()));
+        let changed = self.git.info.changed.len();
+        let tabs = RightTab::ALL.map(|tab| {
+            let count = if tab == RightTab::Explorer(editor::SidebarMode::Git) { changed } else { 0 };
+            (tab, tab.icon(), tab.label(), count)
+        });
         let bounds = Rect::from_min_max(
             bar.min + vec2(8., 0.),
             pos2(close_r.left() - 8., bar.bottom()),
         );
-        if let Some(tab) = icon_tabs(ui, bounds, Align::Min, &tabs, self.right_tab, "right_tabs") {
+        if let Some(tab) = pane_tabs(ui, bounds, &tabs, self.right_tab, "right_tabs") {
             self.right_tab = tab;
             if let RightTab::Explorer(mode) = tab {
                 self.set_explorer_mode(mode);
@@ -1497,7 +1600,7 @@ impl App {
             self.cloud_login.open();
             return;
         }
-        if run && !self.cloud_mode && !self.aicore_mode && !self.third_party_agent() && !self.auth.is_ready() {
+        if run && !self.cloud_mode && !self.aicore_mode && self.prefs.selected_acp_agent.is_empty() && !self.auth.is_ready() {
             self.login();
             return;
         }
@@ -1591,12 +1694,15 @@ impl App {
             for (view, label) in [
                 (View::Board, "Sessions"),
                 (View::Sessions, "Agents view"),
-                (View::Editor, "IDE view (Devin)"),
+                (View::Editor, guest::word("IDE view (Devin)", "Editor")),
                 (View::Split, "Split view"),
                 (View::Browser, "Browser"),
                 (View::Bots, "Bots"),
                 (View::Tools, "Tools & billing"),
             ] {
+                if guest::on() && guest::devin_view(view) {
+                    continue;
+                }
                 let selected = self.view == view
                     && (view != View::Editor || self.ide.engine == ide::IdeEngine::RsCode);
                 if ui.selectable_label(selected, label).clicked() {
@@ -1623,7 +1729,7 @@ impl App {
             if ui.button("Bots sidebar").clicked() {
                 self.open_bots_page();
             }
-            if ui.button("MCP servers and tools").clicked() {
+            if ui.button(guest::word("MCP servers and tools", "MCP servers")).clicked() {
                 self.open_tools(tools_view::ToolsTab::Mcp);
             }
             if ui.button("Open folder...").clicked() {
@@ -1632,7 +1738,7 @@ impl App {
             if ui.button("Refresh sessions").clicked() {
                 if self.hub.ready {
                     self.hub.refresh_sessions();
-                } else {
+                } else if !self.guest() {
                     self.hub.start(self.ctx.clone(), &self.folder);
                 }
                 self.cloud.refresh(self.ctx.clone());
@@ -1644,8 +1750,8 @@ impl App {
                 if ui.button("Sign out").clicked() {
                     self.log_out();
                 }
-            } else if ui.button("Sign in with Devin").clicked() {
-                self.login();
+            } else if ui.button("Sign in to Devin").clicked() {
+                self.end_guest();
             }
         });
         match action {
@@ -1788,11 +1894,13 @@ impl App {
     }
 
     fn session_list_ui(&mut self, ui: &mut Ui, r: Rect) {
-        let entries = self.matching_sessions();
+        let mut entries = self.matching_sessions();
+        entries.retain(|entry| !self.is_led(&entry.cwd));
         let mut list = child(ui, r, "sessions");
         list.spacing_mut().scroll.bar_outer_margin = 1.;
-        let mut open = None;
         scroll_column(&mut list, ScrollArea::vertical(), r.width() - 16., |ui| {
+            self.leader_list(ui);
+            self.group_list(ui);
             self.tab_list(ui);
             ui.spacing_mut().item_spacing.y = 1.;
             if entries.is_empty() && self.background.is_empty() {
@@ -1810,23 +1918,9 @@ impl App {
                 });
             }
             if let Some((entry, action)) = self.session_groups(ui, &entries) {
-                match action {
-                    board::SidebarAction::Open => open = Some(entry),
-                    board::SidebarAction::TogglePin => self.toggle_pin(entry.sel),
-                    board::SidebarAction::ToggleDone => self.toggle_done(entry.sel),
-                    board::SidebarAction::CopyLink => self.copy_entry_ref(&entry.sel),
-                    board::SidebarAction::Properties => {
-                        self.open_entry(entry);
-                        self.desktop.properties = true;
-                    }
-                    board::SidebarAction::Delete => self.delete_session(entry.sel),
-                    board::SidebarAction::NewHere => self.new_session_in(entry.cwd),
-                }
+                self.session_action(entry, action);
             }
         });
-        if let Some(e) = open {
-            self.open_entry(e);
-        }
     }
 
     fn history_target(&self, forward: bool) -> Option<usize> {
@@ -1956,8 +2050,10 @@ impl App {
             self.setup_screen(ui);
             return;
         }
-        self.poll_updates();
-        let signed_in = !self.cloud_login.is_open()
+        if !self.desktop.focus.quiet || ctx.input(|i| i.focused) {
+            self.poll_updates();
+        }
+        let signed_in = !self.cloud_login.is_open() && !self.choosing_workspace()
             && (cloud::api::configured() || self.auth.is_ready() || self.prefs.aicore_only);
         // The dashboard and its cards reveal their bars on hover.
         if self.view == View::Sessions && !self.chatting {
@@ -2007,6 +2103,10 @@ impl App {
             side.set_clip_rect(r);
             self.unified_sidebar(&mut side, r, side_t);
             area.min.x += sidebar_w;
+        }
+
+        if signed_in {
+            self.focus_strip(ui, &mut area);
         }
 
         // Each new screen fades in while rising into place.
@@ -2061,6 +2161,8 @@ impl App {
                     }
                 }
                 View::Bots => self.bots_screen(ui, area),
+                View::Leaders => self.leaders_screen(ui, area),
+                View::Groups => self.groups_screen(ui, area),
                 View::Tools => self.tools_screen(ui, area),
                 View::Settings => self.settings_screen(ui, area),
                 View::Security => self.security_screen(ui, area),
@@ -2126,6 +2228,8 @@ impl App {
         self.undo_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.import_dialog(&ctx);
+        self.handoff_dialog(&ctx);
+        self.provider_bot_dialog(&ctx);
         if let Some(path) = ctx.data_mut(|d| {
             std::mem::take(d.get_temp_mut_or_insert_with(Id::unique("local_link"), || None::<PathBuf>))
         }) {
@@ -2152,7 +2256,7 @@ impl App {
         }
         let error = self.desktop.session_error.as_ref().map(|(text, _)| text);
         let message = error.unwrap_or(&self.notice);
-        if !message.is_empty() {
+        if !message.is_empty() && (!self.desktop.focus.quiet || ctx.input(|i| i.focused)) {
             // Toasts rise and fade in each time the message changes.
             let t = motion::appear(&ctx, Id::unique(("notice", message)), motion::OPEN);
             let mut toast = ui.new_child(UiBuilder::new().id_salt("toast").max_rect(screen));
@@ -2200,6 +2304,10 @@ fn main() {
         memory::run();
         return;
     }
+    if sessions::discord::requested() {
+        sessions::discord::run();
+        return;
+    }
     if sessions::remote::requested() {
         sessions::remote::run();
         return;
@@ -2208,6 +2316,10 @@ fn main() {
         setup::uninstall();
         return;
     }
+    if characters::take_link() {
+        return;
+    }
+    characters::stay_open();
     native::run();
 }
 
@@ -2236,16 +2348,16 @@ fn font_definitions() -> FontDefinitions {
     // Position in the proportional family, so icons fall back from Segoe to the bundled font.
     for (name, font, position) in [
         (
-            "Inter",
+            "Geist",
             Some(FontData::from_static(include_bytes!(
-                "../assets/Inter-Regular.ttf"
+                "../assets/Geist-Regular.ttf"
             ))),
             Some(0),
         ),
         (
-            "InterMedium",
+            "GeistSemi",
             Some(FontData::from_static(include_bytes!(
-                "../assets/Inter-Medium.ttf"
+                "../assets/Geist-SemiBold.ttf"
             ))),
             None,
         ),
@@ -2276,7 +2388,7 @@ fn font_definitions() -> FontDefinitions {
     }
     // Semibold first, then the regular UI font, icons and the bundled fonts as fallbacks.
     semi_family.sort_by_key(|n| match n.as_str() {
-        "InterMedium" => 0,
+        "GeistSemi" => 0,
         "UISemi" => 1,
         "UI" => 2,
         _ => 3,
@@ -2286,11 +2398,11 @@ fn font_definitions() -> FontDefinitions {
         .families
         .insert(FontFamily::Name("semi".into()), semi_family);
     fonts.font_data.insert(
-        "Plex".into(),
-        FontData::from_static(include_bytes!("../assets/IBMPlexMono-Regular.ttf")).into(),
+        "GeistMono".into(),
+        FontData::from_static(include_bytes!("../assets/GeistMono-Regular.ttf")).into(),
     );
     let mut code_family = fonts.families[&FontFamily::Monospace].clone();
-    code_family.insert(0, "Plex".into());
+    code_family.insert(0, "GeistMono".into());
     fonts
         .families
         .insert(FontFamily::Monospace, code_family.clone());
@@ -2310,6 +2422,9 @@ fn workspace(ctx: &Context, host: native::Host) -> App {
         read_only: prefs_read_only,
         notice: prefs_notice,
     } = store::load_prefs(&prefs_path);
+    if !prefs_path.exists() && !setup::requested() {
+        prefs.choose_workspace = true;
+    }
     theme::set_high_contrast(
         prefs
             .desktop
@@ -2439,15 +2554,14 @@ fn split_tabs_stay_reachable_when_labels_no_longer_fit() {
         .families
         .insert(FontFamily::Name("semi".into()), family);
     ctx.set_fonts(fonts);
-    let tabs = RightTab::ALL.map(|tab| (tab, tab.icon(), tab.label(), tab.label()));
+    let tabs = RightTab::ALL.map(|tab| (tab, tab.icon(), tab.label(), 128));
     // Include the old 420 px breakpoint where the last tab disappeared.
     for pane_width in [260., 420., 480., 720.] {
         let bounds = rect(pos2(8., 0.), pane_width - 48., 36.);
         let mut output = ctx.run_ui(RawInput::default(), |ui| {
-            icon_tabs(
+            pane_tabs(
                 ui,
                 bounds,
-                Align::Min,
                 &tabs,
                 RightTab::Progress,
                 "right_tabs",

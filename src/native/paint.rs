@@ -309,7 +309,7 @@ impl Pass<'_> {
                     });
                 } else if matches!(&style.font_id.family,FontFamily::Name(n) if n.as_ref()=="semi")
                 {
-                    face.weight = FontWeight::MEDIUM;
+                    face.weight = FontWeight::SEMIBOLD;
                 }
                 let line_height = px(row.size.y * scale);
                 let run = TextRun {

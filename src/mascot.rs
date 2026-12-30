@@ -3,8 +3,12 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+mod face;
+mod portrait;
 mod snow;
 mod tricks;
+
+pub use face::{FaceMood, face, face_zoomed};
 
 use tricks::Trick;
 
@@ -70,17 +74,8 @@ pub enum Outfit {
 }
 
 impl Outfit {
-    pub const WINTER: [Self; 10] = [
-        Self::Beanie,
-        Self::Santa,
-        Self::Muffs,
-        Self::Parka,
-        Self::Skier,
-        Self::Elf,
-        Self::Reindeer,
-        Self::Snowman,
-        Self::Penguin,
-        Self::Trapper,
+    const PARTY: [Self; 7] = [
+        Self::Party, Self::Royal, Self::Wizard, Self::Party, Self::Coder, Self::Royal, Self::Hero,
     ];
 
     pub const ALL: [Self; 23] = [
@@ -656,6 +651,41 @@ fn draw_upright(
         }
     }
 
+    skull(&mut c, outfit, &pose, hx, hy, matches!(act, Act::Cheer | Act::Wave), frame);
+    for i in [0, 1] {
+        if front(i) {
+            arm(&mut c, i);
+        }
+    }
+    if matches!(act, Act::Held | Act::Swung) {
+        // The clothes stretch up to the hand that holds them.
+        let (px, py) = scruff(facing);
+        let root = (bx - facing * 5., 43. + b);
+        let (light, dark) = cloth.unwrap_or((FUR, FUR_DARK));
+        c.part(
+            |x, y| {
+                let (dx, dy) = (px - root.0, py - root.1);
+                let t = ((x - root.0) * dx + (y - root.1) * dy) / (dx * dx + dy * dy);
+                let away = (x - root.0 - dx * t).hypot(y - root.1 - dy * t);
+                (0. ..1.).contains(&t) && away < 4.6 - 3.4 * t
+            },
+            |x, y| if (x + y) as i32 % 4 == 0 { dark } else { light },
+        );
+    }
+    if act == Act::Throw && frame < 6 {
+        let hand = pose.arms[usize::from(facing > 0.)];
+        c.part(|x, y| ellipse(x, y, bx + hand.0, hand.1 + b - 2., 2.6, 2.6), |_, _| WHITE);
+    }
+    extras(&mut c, act, frame);
+    if let Act::Trick(trick) = act {
+        tricks::props(&mut c, trick, frame, facing, &pose);
+    }
+    c
+}
+
+/// The head with everything on it.
+fn skull(c: &mut Canvas, outfit: Outfit, pose: &Pose, hx: f32, hy: f32, blushes: bool, frame: u64) {
+    let turn = pose.turn;
     for side in [-1., 1.] {
         // The ear on the far side moves in.
         let (ex, ey) = (hx + side * 14.5 - turn * 2., hy - 6.5);
@@ -722,9 +752,9 @@ fn draw_upright(
             }
         }
         if !patch {
-            eye(&mut c, &pose, side, gx, gy);
+            eye(c, pose, side, gx, gy);
         }
-        if matches!(act, Act::Cheer | Act::Wave) && outfit != Outfit::Ninja {
+        if blushes && outfit != Outfit::Ninja {
             let blush = fx + side * 11.5 - 1.;
             c.put(blush, hy + 6., PINK);
             c.put(blush + 1., hy + 6., PINK);
@@ -745,6 +775,9 @@ fn draw_upright(
             &["#...##...#", ".########.", "..#pppp#..", "...####..."],
             &["....##....", "...#..#..."],
             &["....##....", ".##.##.##.", "#..#..#..#"],
+            // Two more for talking.
+            &["....##....", "...#pp#...", "...#pp#...", "....##...."],
+            &["....##....", ".########.", "..######.."],
         ][pose.mouth];
         c.rows(fx - 5., hy + 6., mouth, |m| match m {
             '#' => Some(LINE),
@@ -753,36 +786,7 @@ fn draw_upright(
         });
     }
 
-    hat(&mut c, outfit, hx, hy, fx, frame);
-    for i in [0, 1] {
-        if front(i) {
-            arm(&mut c, i);
-        }
-    }
-    if matches!(act, Act::Held | Act::Swung) {
-        // The clothes stretch up to the hand that holds them.
-        let (px, py) = scruff(facing);
-        let root = (bx - facing * 5., 43. + b);
-        let (light, dark) = cloth.unwrap_or((FUR, FUR_DARK));
-        c.part(
-            |x, y| {
-                let (dx, dy) = (px - root.0, py - root.1);
-                let t = ((x - root.0) * dx + (y - root.1) * dy) / (dx * dx + dy * dy);
-                let away = (x - root.0 - dx * t).hypot(y - root.1 - dy * t);
-                (0. ..1.).contains(&t) && away < 4.6 - 3.4 * t
-            },
-            |x, y| if (x + y) as i32 % 4 == 0 { dark } else { light },
-        );
-    }
-    if act == Act::Throw && frame < 6 {
-        let hand = pose.arms[usize::from(facing > 0.)];
-        c.part(|x, y| ellipse(x, y, bx + hand.0, hand.1 + b - 2., 2.6, 2.6), |_, _| WHITE);
-    }
-    extras(&mut c, act, frame);
-    if let Act::Trick(trick) = act {
-        tricks::props(&mut c, trick, frame, facing, &pose);
-    }
-    c
+    hat(c, outfit, hx, hy, fx, frame);
 }
 
 fn eye(c: &mut Canvas, pose: &Pose, side: f32, gx: f32, gy: f32) {
@@ -1375,17 +1379,27 @@ pub struct Crew {
     pub on: bool,
     pub count: f32,
     pub outfits: Vec<Outfit>,
-    /// Winter clothes and snowballs from December to February and in the winter themes.
+    /// Special outfits only while a New Year palette is selected.
     pub season: bool,
 }
 
 impl Crew {
-    fn winter(&self) -> bool {
-        self.season && (theme::winter() || winter::season())
+    fn celebrating(&self) -> bool {
+        self.season && theme::new_year()
     }
 
     fn wearing(&self) -> &[Outfit] {
-        if self.winter() { &Outfit::WINTER } else { &self.outfits }
+        if self.celebrating() {
+            &Outfit::PARTY
+        } else if self.outfits == Outfit::ALL {
+            // Keep festive costumes available to custom wardrobes, not in the default rotation.
+            const REGULAR: &[Outfit] = &[Outfit::Classic, Outfit::Coder, Outfit::Bucket, Outfit::Wizard,
+                Outfit::Chef, Outfit::Detective, Outfit::Hero, Outfit::Ninja, Outfit::Pirate,
+                Outfit::Builder, Outfit::Astronaut, Outfit::Royal, Outfit::Party];
+            REGULAR
+        } else {
+            &self.outfits
+        }
     }
 }
 
@@ -1694,7 +1708,7 @@ struct Stage {
     balls: Vec<Ball>,
     man: Option<snow::Snowman>,
     man_look: Option<(TextureHandle, (u32, u64, u64))>,
-    snowy: bool,
+    celebrating: bool,
     mood: Mood,
     active: f64,
     pointer: Option<Pos2>,
@@ -1782,7 +1796,7 @@ pub fn show(
     let mut stage = ctx.data(|d| d.get_temp::<Option<Stage>>(key)).flatten();
     if stage.as_ref().is_none_or(|stage| stage.wanted != *wanted
             || stage.crew.iter().filter(|actor| actor.helper.is_none()).count() != count
-            || stage.snowy != wanted.winter()) {
+            || stage.celebrating != wanted.celebrating()) {
         let mut seed = chrono::Utc::now().timestamp_millis() as u64 | 1;
         let start = dice(&mut seed) as usize;
         let crew: Vec<Actor> = (0..count)
@@ -1812,7 +1826,7 @@ pub fn show(
             balls: Vec::new(),
             man: None,
             man_look: None,
-            snowy: wanted.winter(),
+            celebrating: wanted.celebrating(),
             mood,
             active: now,
             pointer,
@@ -1876,7 +1890,7 @@ pub fn show(
         stage.tick += 1;
         advance(&mut stage.crew, mood, stage.tick, width, &mut stage.seed);
         tricks::together(&mut stage.crew, mood, stage.tick, &mut stage.seed);
-        if stage.snowy {
+        if !stage.celebrating && wanted.outfits == [Outfit::Snowman] {
             snow::play(&mut stage.crew, &mut stage.man, mood, stage.tick, width, &mut stage.seed);
         }
         snowballs(&mut stage.crew, &mut stage.balls, stage.tick);
@@ -2050,6 +2064,22 @@ fn still(mood: usize) -> Canvas {
     }
 }
 
+/// The top of an otter as a square.
+fn head(art: &Canvas, side: usize) -> image::RgbaImage {
+    let solid = |x: usize, y: usize| art.0[y * W + x].is_some();
+    let rows: Vec<usize> = (0..H).filter(|y| (0..W).filter(|x| solid(*x, *y)).count() > 8).collect();
+    let top = rows.first().copied().unwrap_or(0).min(H - side);
+    let columns: Vec<usize> = (0..W).filter(|x| (top..top + side / 2).any(|y| solid(*x, y))).collect();
+    let middle = (columns.first().copied().unwrap_or(0) + columns.last().copied().unwrap_or(W)) / 2;
+    let left = middle.saturating_sub(side / 2).min(W - side);
+    image::RgbaImage::from_fn(side as u32, side as u32, |x, y| {
+        match art.0[(top + y as usize) * W + left + x as usize] {
+            Some([r, g, b]) => image::Rgba([r, g, b, 255]),
+            None => image::Rgba([0; 4]),
+        }
+    })
+}
+
 /// The head of an otter for the tray, 32 by 32: 0 is calm, 1 works, 2 has a question.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn badge(mood: usize, frame: usize) -> image::RgbaImage {
@@ -2059,18 +2089,7 @@ pub fn badge(mood: usize, frame: usize) -> image::RgbaImage {
         2 => draw(Outfit::Classic, Act::Stand, 4 + frame as u64, 1., (0., 0.)),
         _ => draw(Outfit::Beanie, Act::Stand, 5, 1., (0., 0.)),
     };
-    let solid = |x: usize, y: usize| art.0[y * W + x].is_some();
-    let rows: Vec<usize> = (0..H).filter(|y| (0..W).filter(|x| solid(*x, *y)).count() > 8).collect();
-    let top = rows.first().copied().unwrap_or(0).min(H - SIDE);
-    let columns: Vec<usize> = (0..W).filter(|x| (top..top + SIDE / 2).any(|y| solid(*x, y))).collect();
-    let middle = (columns.first().copied().unwrap_or(0) + columns.last().copied().unwrap_or(W)) / 2;
-    let left = middle.saturating_sub(SIDE / 2).min(W - SIDE);
-    let mut image = image::RgbaImage::from_fn(SIDE as u32, SIDE as u32, |x, y| {
-        match art.0[(top + y as usize) * W + left + x as usize] {
-            Some([r, g, b]) => image::Rgba([r, g, b, 255]),
-            None => image::Rgba([0; 4]),
-        }
-    });
+    let mut image = head(&art, SIDE);
     let mark = match mood {
         1 => Some([84, 160, 255]),
         2 if frame % 2 == 0 => Some([255, 176, 32]),

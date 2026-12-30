@@ -25,16 +25,18 @@ pub enum ThemeId {
     DevinDark,
     Transparent,
     LiquidGlass,
-    WinterNight,
-    SnowDay,
+    #[serde(alias = "winter_night")]
+    NewYear,
+    #[serde(alias = "snow_day")]
+    NewYearDawn,
 }
 
 impl ThemeId {
     pub const ALL: [ThemeId; 19] = [
         ThemeId::DesktopLight,
         ThemeId::DesktopDark,
-        ThemeId::WinterNight,
-        ThemeId::SnowDay,
+        ThemeId::NewYear,
+        ThemeId::NewYearDawn,
         ThemeId::Transparent,
         ThemeId::LiquidGlass,
         ThemeId::FlexokiLight,
@@ -71,8 +73,8 @@ impl ThemeId {
             ThemeId::TokyoNight => 14,
             ThemeId::Transparent => 15,
             ThemeId::LiquidGlass => 16,
-            ThemeId::WinterNight => 17,
-            ThemeId::SnowDay => 18,
+            ThemeId::NewYear => 17,
+            ThemeId::NewYearDawn => 18,
         }
     }
 
@@ -185,19 +187,22 @@ pub const PALETTES: [Palette; ThemeId::ALL.len()] = [
         rgb(255, 255, 255),
         rgb(13, 27, 42),
     ),
-    make(
+    Palette {
+        chrome: rgb(19, 20, 23),
+        ..make(
         ThemeId::Ember,
         "Ember",
-        "Dashboards & dev tools",
+        "Graphite and apricot",
         false,
         false,
-        rgb(20, 14, 11),
-        rgb(34, 24, 19),
-        rgb(255, 106, 26),
-        rgb(255, 196, 107),
-        rgb(20, 14, 11),
-        rgb(251, 241, 232),
-    ),
+        rgb(25, 26, 29),
+        rgb(35, 37, 41),
+        rgb(244, 162, 97),
+        rgb(244, 162, 97),
+        rgb(31, 23, 17),
+        rgb(244, 244, 245),
+        )
+    },
     make(
         ThemeId::Moss,
         "Moss",
@@ -316,38 +321,38 @@ pub const PALETTES: [Palette; ThemeId::ALL.len()] = [
         rgb(236, 236, 236),
     ),
     Palette {
-        chrome: rgb(248, 248, 248),
-        surface_alt: rgb(245, 245, 245),
-        fg2: rgb(125, 125, 125),
+        chrome: rgb(237, 241, 241),
+        surface_alt: rgb(241, 244, 244),
+        fg2: rgb(72, 82, 83),
         ..make(
             ThemeId::DesktopLight,
             "Desktop Light",
-            "Neutral light",
+            "Porcelain and eucalyptus",
             true,
             false,
-            rgb(252, 252, 252),
+            rgb(246, 248, 248),
             rgb(255, 255, 255),
-            rgb(31, 91, 216),
-            rgb(40, 112, 245),
+            rgb(23, 109, 91),
+            rgb(23, 109, 91),
             rgb(255, 255, 255),
             rgb(25, 25, 25),
         )
     },
     Palette {
-        chrome: rgb(25, 25, 25),
-        fg2: rgb(142, 142, 142),
+        chrome: rgb(17, 21, 23),
+        fg2: rgb(188, 198, 199),
         ..make(
             ThemeId::DesktopDark,
             "Desktop Dark",
-            "Neutral dark",
+            "Slate and eucalyptus",
             false,
             false,
-            rgb(20, 20, 20),
-            rgb(31, 31, 31),
-            rgb(88, 150, 255),
-            rgb(127, 173, 255),
-            rgb(20, 20, 20),
-            rgb(232, 232, 232),
+            rgb(23, 27, 29),
+            rgb(33, 39, 42),
+            rgb(120, 204, 180),
+            rgb(120, 204, 180),
+            rgb(15, 31, 27),
+            rgb(236, 241, 241),
         )
     },
     // Adapted from longbridge/gpui-kit @ 813b630, themes/{flexoki,tokyonight}.json.
@@ -431,41 +436,41 @@ pub const PALETTES: [Palette; ThemeId::ALL.len()] = [
         )
     },
     Palette {
-        chrome: rgb(15, 23, 43),
-        surface_alt: rgb(36, 51, 84),
-        fg2: rgb(190, 206, 232),
-        sub: rgb(150, 170, 204),
+        chrome: rgb(16, 21, 34),
+        surface_alt: rgb(40, 47, 67),
+        fg2: rgb(213, 218, 232),
+        sub: rgb(166, 175, 199),
         ..make(
-            ThemeId::WinterNight,
-            "Winter Night",
-            "Aurora, pines & falling snow",
+            ThemeId::NewYear,
+            "New Year",
+            "Gold fireworks over a midnight harbor",
             false,
             false,
-            rgb(12, 19, 37),
-            rgb(24, 36, 63),
-            rgb(126, 186, 255),
-            rgb(112, 220, 190),
-            rgb(10, 18, 36),
-            rgb(238, 245, 255),
+            rgb(18, 24, 41),
+            rgb(28, 34, 52),
+            rgb(245, 201, 126),
+            rgb(235, 175, 100),
+            rgb(28, 23, 18),
+            rgb(251, 248, 240),
         )
     },
     Palette {
-        chrome: rgb(232, 240, 248),
-        surface_alt: rgb(240, 246, 252),
-        fg2: rgb(66, 86, 114),
-        sub: rgb(90, 110, 138),
+        chrome: rgb(246, 238, 226),
+        surface_alt: rgb(250, 242, 230),
+        fg2: rgb(82, 66, 58),
+        sub: rgb(106, 89, 79),
         ..make(
-            ThemeId::SnowDay,
-            "Snow Day",
-            "Fresh snow under a pale sun",
+            ThemeId::NewYearDawn,
+            "New Year Dawn",
+            "Champagne skies and copper lights",
             true,
             false,
-            rgb(236, 243, 250),
+            rgb(253, 246, 234),
+            rgb(255, 253, 248),
+            rgb(149, 65, 31),
+            rgb(170, 78, 37),
             rgb(255, 255, 255),
-            rgb(30, 94, 190),
-            rgb(38, 150, 190),
-            rgb(255, 255, 255),
-            rgb(20, 34, 56),
+            rgb(46, 35, 30),
         )
     },
 ];
@@ -493,19 +498,18 @@ pub fn set_horizon(choice: Option<bool>) {
 }
 
 pub fn classic_horizon() -> bool {
-    if WALLPAPER.load(Ordering::Relaxed) || winter() {
+    if WALLPAPER.load(Ordering::Relaxed) || new_year() {
         return false;
     }
     current().classic_horizon
         || match HORIZON.load(Ordering::Relaxed) {
-            0 => current_id() == ThemeId::DesktopDark,
+            0 => false,
             mode => mode == 1 && glass().is_none(),
         }
 }
 
-/// The winter themes bring their own scene and snow.
-pub fn winter() -> bool {
-    matches!(current_id(), ThemeId::WinterNight | ThemeId::SnowDay)
+pub fn new_year() -> bool {
+    matches!(current_id(), ThemeId::NewYear | ThemeId::NewYearDawn)
 }
 
 static ACTIVE_IDX: AtomicU8 = AtomicU8::new(0);
@@ -600,10 +604,6 @@ pub fn desktop_card() -> Color32 {
     // Menus and dialogs have to stay readable over anything.
     if glass().is_some() {
         with_alpha(current().surface, 240)
-    } else if current_id() == ThemeId::DesktopDark
-        && current().surface == PALETTES[ThemeId::DesktopDark.index()].surface
-    {
-        Color32::from_gray(37)
     } else {
         surface()
     }
@@ -749,6 +749,16 @@ pub fn rscode_theme_settings(id: ThemeId) -> (&'static str, serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seasonal_preferences_keep_their_brightness() {
+        for (old, new, light) in [("winter_night", "new_year", false), ("snow_day", "new_year_dawn", true)] {
+            let id: ThemeId = serde_json::from_value(old.into()).unwrap();
+            assert_eq!(id.palette().light, light);
+            assert_eq!(serde_json::to_value(id).unwrap(), new);
+            assert!(ThemeId::ALL.contains(&id));
+        }
+    }
 
     #[test]
     fn light_theme_secondary_text_meets_normal_text_contrast() {

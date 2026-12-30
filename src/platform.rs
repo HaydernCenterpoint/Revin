@@ -175,7 +175,7 @@ pub fn is_project(path: &std::path::Path) -> bool {
     });
     let program = env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir == path));
     let swarm = path.components().any(|part| part.as_os_str().to_string_lossy().starts_with("swarm-"));
-    let own = path == no_project() || path == home() || path.parent().is_none();
+    let own = path.starts_with(app_dir().join("leaders")) || path.starts_with(app_dir().join("groups")) || path == no_project() || path == home() || path.parent().is_none();
     !system && !swarm && !own && program != Some(true)
 }
 
@@ -232,6 +232,14 @@ pub fn open_devin_desktop() -> io::Result<()> {
         Command::new(devin_desktop_app())
     };
     background(&mut cmd).spawn().map(drop)
+}
+
+/// Shows a folder in the file manager. Never opens a file, which could be a program.
+pub fn open_folder(folder: &std::path::Path) {
+    if folder.is_dir() {
+        let tool = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let _ = Command::new(tool).arg(folder).spawn();
+    }
 }
 
 /// Opens a web page in the default browser.
@@ -419,6 +427,7 @@ pub fn run_in_terminal(
 pub fn notify(title: &str, body: &str, sound: bool) {
     #[cfg(windows)]
     let mut cmd = {
+        if crate::focus_mode::win::quiet() { return; }
         // The text travels in the environment, so it cannot become part of the script.
         const SCRIPT: &str = r#"
 [Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]>$null
@@ -429,11 +438,14 @@ $t=$x.GetElementsByTagName('text')
 $t.Item(0).AppendChild($x.CreateTextNode($env:DEVIN_TITLE))>$null
 $t.Item(1).AppendChild($x.CreateTextNode($env:DEVIN_BODY))>$null
 $id='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+$event=$null
+if ([Threading.EventWaitHandle]::TryOpenExisting($env:REVIN_FOCUS,[ref]$event)) { $event.Dispose(); exit }
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show([Windows.UI.Notifications.ToastNotification]::new($x))
 "#;
         let mut cmd = std::process::Command::new("powershell");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
             .env("DEVIN_TITLE", title)
+            .env("REVIN_FOCUS", crate::focus_mode::win::MARKER)
             .env("DEVIN_BODY", body)
             .env("DEVIN_SILENT", if sound { "false" } else { "true" });
         cmd

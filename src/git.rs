@@ -13,6 +13,8 @@ use std::{
 pub struct ChangedFile {
     pub status: String,
     pub path: String,
+    /// Lines added and removed since the last commit.
+    pub counts: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -34,6 +36,8 @@ pub struct DayCommit {
 pub struct RepoInfo {
     pub worktrees: Vec<(PathBuf, String)>,
     pub is_repo: bool,
+    /// The top folder of this worktree. Paths of changed files start here.
+    pub root: PathBuf,
     pub branch: String,
     pub remote: String,
     pub changed: Vec<ChangedFile>,
@@ -47,6 +51,7 @@ pub struct GitState {
     pub folder: PathBuf,
     pub loading: bool,
     rx: Option<Receiver<RepoInfo>>,
+    changes: Option<Receiver<(String, Vec<ChangedFile>)>>,
 }
 
 pub fn run_cmd(bin: &str, args: &[&str], dir: &Path) -> Option<String> {
@@ -73,7 +78,7 @@ pub fn parse_status(raw: &str) -> Vec<ChangedFile> {
                 .unwrap_or(rest)
                 .trim_matches('"')
                 .to_string();
-            Some(ChangedFile { status, path })
+            Some(ChangedFile { status, path, counts: None })
         })
         .collect()
 }
@@ -160,6 +165,42 @@ pub fn diff_file(folder: &Path, rel: &str) -> String {
     }
 }
 
+/// The changed files of a worktree with their line counts.
+fn changes(root: &Path) -> Vec<ChangedFile> {
+    /// New files have to be read to count them.
+    const MOST_READ: usize = 100;
+    const LARGEST: u64 = 512 * 1024;
+    let status = run_cmd("git", &["-c", "core.quotepath=off", "status", "--porcelain"], root);
+    let mut files = parse_status(&status.unwrap_or_default());
+    let counts = parse_counts(&run_cmd("git", &["diff", "--numstat", "-z", "HEAD"], root).unwrap_or_default());
+    let mut read = 0;
+    for file in &mut files {
+        file.counts = counts.get(&file.path).copied();
+        let path = root.join(&file.path);
+        if file.status == "??" && read < MOST_READ && fs::metadata(&path).is_ok_and(|data| data.is_file() && data.len() <= LARGEST) {
+            read += 1;
+            file.counts = fs::read_to_string(path).ok().map(|text| (text.lines().count(), 0));
+        }
+    }
+    files
+}
+
+/// `git diff --numstat -z`. A renamed file has its old and new name in fields of their own.
+fn parse_counts(raw: &str) -> HashMap<String, (usize, usize)> {
+    let mut out = HashMap::new();
+    let mut fields = raw.split('\0');
+    while let Some(field) = fields.next() {
+        let mut parts = field.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let path = if path.is_empty() { fields.nth(1).unwrap_or_default() } else { path };
+        // Binary files have dashes.
+        if let (Ok(added), Ok(removed)) = (added.parse(), removed.parse()) {
+            out.insert(path.to_owned(), (added, removed));
+        }
+    }
+    out
+}
+
 // Porcelain -z keeps spaces, quotes and newlines in paths intact.
 fn worktrees(raw: &str) -> Vec<(PathBuf, String)> {
     raw.split("\0\0")
@@ -185,7 +226,7 @@ impl GitState {
         self.folder = folder.to_path_buf();
         self.loading = true;
         let dir = folder.to_path_buf();
-        self.info.worktrees.clear();
+        self.changes = None;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
@@ -200,9 +241,8 @@ impl GitState {
                 if let Some(remote) = run_cmd("git", &["remote", "get-url", "origin"], &dir) {
                     info.remote = remote.trim().to_string();
                 }
-                if let Some(st) = run_cmd("git", &["status", "--porcelain"], &dir) {
-                    info.changed = parse_status(&st);
-                }
+                info.root = run_cmd("git", &["rev-parse", "--show-toplevel"], &dir).map_or_else(|| dir.clone(), |root| PathBuf::from(root.trim_end()));
+                info.changed = changes(&info.root);
                 if let Some(log) =
                     run_cmd("git", &["log", "-n", "10", "--format=%h%x1f%ar%x1f%s"], &dir)
                 {
@@ -226,7 +266,32 @@ impl GitState {
         });
     }
 
+    /// Only the branch and the changed files, which is quick enough while an agent works.
+    pub fn refresh_changes(&mut self, ctx: Context) {
+        if self.loading || self.changes.is_some() || !self.info.is_repo {
+            return;
+        }
+        let root = self.info.root.clone();
+        let (tx, rx) = mpsc::channel();
+        self.changes = Some(rx);
+        thread::spawn(move || {
+            let branch = run_cmd("git", &["rev-parse", "--abbrev-ref", "HEAD"], &root).unwrap_or_default();
+            let _ = tx.send((branch.trim().to_owned(), changes(&root)));
+            ctx.request_repaint();
+        });
+    }
+
     pub fn poll(&mut self) {
+        match self.changes.as_ref().map(Receiver::try_recv) {
+            Some(Ok((branch, changed))) => {
+                if !branch.is_empty() {
+                    self.info.branch = branch;
+                }
+                (self.info.changed, self.changes) = (changed, None);
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.changes = None,
+            _ => {}
+        }
         if let Some(rx) = &self.rx
             && let Ok(info) = rx.try_recv()
         {
@@ -261,6 +326,9 @@ mod tests {
         assert_eq!(st[0].path, "src/main.rs");
         assert_eq!(st[1].status, "??");
         assert_eq!(st[2].path, "new.rs");
+
+        let counts = parse_counts("3\t1\tsrc/a b.rs\0-\t-\tlogo.png\x002\t0\t\0old.rs\0new.rs\x007\t7\tđẹp.md\0");
+        assert_eq!((counts.len(), counts["src/a b.rs"], counts["new.rs"], counts["đẹp.md"]), (3, (3, 1), (2, 0), (7, 7)));
 
         let log = parse_log("a1b2c3d\x1f2 hours ago\x1fAdd git panel\n");
         assert_eq!(log.len(), 1);

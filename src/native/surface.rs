@@ -146,7 +146,7 @@ impl Surface {
                                 let output = self.output.clone();
                                 move |item, _, _| paste(item, &output)
                             })
-                            .aria_label(if *bot { "Message bot" } else { "Message Devin" }),
+                            .aria_label(if *bot { "Message bot" } else { crate::guest::word("Message Devin", "Message the agent") }),
                     )
                     .into_any_element(),
             };
@@ -288,11 +288,7 @@ pub(super) fn apply_theme_values(
         t.sidebar = color(p.chrome);
         t.sidebar_foreground = t.foreground;
         t.sidebar_border = t.border;
-        t.sidebar_accent = if theme_id == crate::theme::ThemeId::DesktopDark {
-            t.foreground.opacity(0.10)
-        } else {
-            t.primary.opacity(if p.light { 0.12 } else { 0.20 })
-        };
+        t.sidebar_accent = t.primary.opacity(if p.light { 0.10 } else { 0.13 });
         t.sidebar_accent_foreground = t.foreground;
         t.list_hover = t.foreground.opacity(0.06);
         t.list_active = t.sidebar_accent;

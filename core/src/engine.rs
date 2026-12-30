@@ -26,6 +26,8 @@ pub struct SessionConfig {
     pub max_tokens: u32,
     pub max_iterations: u32,
     pub workspace: PathBuf,
+    /// Other folders that file tools may use.
+    pub more: Vec<PathBuf>,
 }
 
 pub fn default_system_prompt(workspace: &std::path::Path) -> String {
@@ -230,7 +232,7 @@ impl Session {
                     }
                 };
                 match permitted {
-                    Ok(()) => tool.call(&input, &ToolCtx { workspace: self.cfg.workspace.clone(), cancel: self.cancel.clone() }),
+                    Ok(()) => tool.call(&input, &ToolCtx { workspace: self.cfg.workspace.clone(), more: self.cfg.more.clone(), cancel: self.cancel.clone() }),
                     Err(r) => ToolOutput::err(format!("Permission denied: {r}")),
                 }
             }
@@ -299,6 +301,7 @@ mod tests {
             max_tokens: 100,
             max_iterations: 5,
             workspace: std::env::temp_dir(),
+            more: Vec::new(),
         };
         (Session::new(Box::new(p), cfg, ToolRegistry::with_builtins(), mode), seen)
     }

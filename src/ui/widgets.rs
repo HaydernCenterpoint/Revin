@@ -652,7 +652,7 @@ impl Widget for Slider<'_> {
             Sense::click_and_drag(),
         );
         let r = resp.rect;
-        let track = r.left()..=r.left() + r.width() * 0.48;
+        let track = r.left() + 8.0..=(r.right() - 58.).max(r.left() + 24.);
         if (resp.clicked() || resp.dragged())
             && let Some(pos) = resp.interact_pointer_pos()
         {
@@ -662,19 +662,17 @@ impl Widget for Slider<'_> {
         }
         let p = ui.painter();
         let x = remap_clamp(*self.value, self.range, track.clone());
-        p.hline(
-            track.clone(),
-            r.center().y,
-            Stroke::new(3., theme::border()),
-        );
-        p.circle_filled(pos2(x, r.center().y), 6., theme::primary());
-        p.text(
-            pos2(*track.end() + 12., r.center().y),
-            Align2::LEFT_CENTER,
-            format!("{}  {:.2}", self.label, self.value),
-            FontId::proportional(13.),
-            theme::fg(),
-        );
+        let y = r.center().y;
+        let bar = |to: f32| Rect::from_min_max(pos2(*track.start(), y - 2.), pos2(to, y + 2.));
+        p.rect_filled(bar(*track.end()), 2, theme::tint(34));
+        p.rect_filled(bar(x), 2, theme::primary());
+        p.circle_filled(pos2(x, y), 8., theme::primary());
+        p.circle_filled(pos2(x, y), 5., Color32::WHITE);
+        let digits = if self.step >= 1. { 0 } else if self.step >= 0.1 { 1 } else { 2 };
+        let value = Rect::from_min_max(pos2(r.right() - 44., y - 13.), pos2(r.right(), y + 13.));
+        p.rect_filled(value, 7, theme::tint(12));
+        let label = format!("{}{:.digits$}", self.label, self.value);
+        p.text(value.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.5), theme::fg());
         resp
     }
 }

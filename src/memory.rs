@@ -736,7 +736,10 @@ impl App {
         account::section(ui, "All agents", |ui| {
             let about = "New sessions can look up earlier ones of every agent";
             app_settings::switch(ui, "Remember across agents", about, &mut on);
-            let note = "It covers Devin, Claude Code, Codex and Grok, and is kept on this computer. What an agent looks up goes to its model.";
+            let note = guest::word(
+                "It covers Devin, Claude Code, Codex and Grok, and is kept on this computer. What an agent looks up goes to its model.",
+                "It covers Claude Code, Codex and Grok, and is kept on this computer. What an agent looks up goes to its model.",
+            );
             ui.add(Label::new(RichText::new(note).size(12.5).color(theme::sub())).wrap());
         });
         if on != self.prefs.desktop.memory {
@@ -752,18 +755,24 @@ impl App {
         let busy = self.desktop.memory.work.is_some();
         let page = &mut self.desktop.memory;
         account::section(ui, "Sessions", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (agent, count) in &page.shown.counts {
-                    let (icon, _) = ui.allocate_exact_size(vec2(16., 18.), Sense::hover());
-                    model_picker::paint_brand(ui, icon.center(), 14., agent);
-                    ui.label(RichText::new(count.to_string()).size(13.).color(theme::fg()));
-                    ui.add_space(10.);
-                }
-                if busy {
+            ui.add_space(6.);
+            let counts = &page.shown.counts;
+            desktop::tile_grid(ui, counts.len(), 130., 54., |ui, i, r| {
+                let (agent, count) = &counts[i];
+                ui.painter().rect_filled(r, 10, theme::tint(8));
+                settings_ui::paint_app(ui, r.left_center() + vec2(24., 0.), 22., agent);
+                let at = r.left_center() + vec2(46., 0.);
+                centered_label(ui, at - vec2(0., 9.), &count.to_string(), semi(15.), theme::fg(), r.width() - 52.);
+                let mut name = agent.clone();
+                name[..1].make_ascii_uppercase();
+                centered_label(ui, at + vec2(0., 9.), &name, FontId::proportional(11.5), theme::sub(), r.width() - 52.);
+            });
+            if busy {
+                ui.horizontal(|ui| {
                     ui.add(Spinner::new().size(13.));
                     ui.label(RichText::new("Reading…").size(12.5).color(theme::sub()));
-                }
-            });
+                });
+            }
             if !page.shown.error.is_empty() {
                 ui.label(RichText::new(&page.shown.error).size(12.5).color(theme::red()));
             }
@@ -825,14 +834,16 @@ impl App {
                 });
             }
         });
+        self.parts_settings(ui);
         account::section(ui, "Outside Revin", |ui| {
             let about = "Claude Code and Codex in a terminal can use the same memory. Run one of these there once.";
             ui.add(Label::new(RichText::new(about).size(12.5).color(theme::sub())).wrap());
             let program = std::env::current_exe().unwrap_or_default().display().to_string();
+            let parts = parts::commands();
             for (name, command) in [
                 ("Claude Code", format!("claude mcp add --scope user revin-memory -- \"{program}\" {FLAG}")),
                 ("Codex", format!("codex mcp add revin-memory -- \"{program}\" {FLAG}")),
-            ] {
+            ].into_iter().chain(parts) {
                 let slot = desktop::settings_row(ui, name, &command, 64.);
                 if ui.place(slot, Button::new(RichText::new("Copy").size(13.))).clicked() {
                     ui.ctx().copy_text(command);

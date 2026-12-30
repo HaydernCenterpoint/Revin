@@ -8,6 +8,15 @@ pub struct Painter {
     pub(super) opacity: f32,
 }
 impl Painter {
+    pub(crate) fn context(&self) -> &Context {
+        &self.ctx
+    }
+
+    pub(crate) fn visible_ink(&self, bounds: Rect, ink: Color32) -> Option<Color32> {
+        let ink = ink.gamma_multiply(self.opacity);
+        (ink.a() > 0 && self.clip.intersects(bounds)).then_some(ink)
+    }
+
     pub fn pixels_per_point(&self) -> f32 {
         self.ctx.pixels_per_point()
     }

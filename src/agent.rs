@@ -14,6 +14,7 @@ mod aicore_tests;
 
 pub use auth::Auth;
 pub use catalog::{ModelCatalog, ModelEntry};
+pub(crate) use catalog::RefreshClock;
 pub use config::ConfigChoice;
 pub use conversation::{Backend, Chat, ChatItem, SlashCommand, ToolCallState};
 pub use hub::Hub;

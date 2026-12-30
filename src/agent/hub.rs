@@ -358,11 +358,7 @@ impl Hub {
         self.loading = true;
         let cwd_s = cwd.to_string_lossy().to_string();
         self.call(HubReq::Sessions, "session/list", json!({}));
-        self.call(
-            HubReq::Config,
-            "_cognition.ai/session/defaultConfigOptions",
-            json!({ "cwd": cwd_s }),
-        );
+        self.refresh_config();
         self.call(HubReq::Mcp, "_cognition.ai/mcp/listServers", json!({}));
         self.call(
             HubReq::Rules,
@@ -389,6 +385,16 @@ impl Hub {
             "_cognition.ai/subagents/list",
             json!({ "cwd": cwd_s }),
         );
+    }
+
+    pub fn refresh_config(&mut self) {
+        if self.ready {
+            self.call(
+                HubReq::Config,
+                "_cognition.ai/session/defaultConfigOptions",
+                json!({ "cwd": self.cwd.to_string_lossy() }),
+            );
+        }
     }
 
     pub fn refresh_sessions(&mut self) {

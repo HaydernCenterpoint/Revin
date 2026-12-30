@@ -267,7 +267,7 @@ impl App {
         let mut skills = Vec::new();
 
         if include_commands {
-            if !self.cloud_mode {
+            if !self.cloud_mode && !self.guest() {
                 let about = "Split a goal between free SWE models that work side by side";
                 commands.push(SlashEntry {
                     name: "swarm".into(),
@@ -278,6 +278,21 @@ impl App {
                     source_path: String::new(),
                     aliases: Vec::new(),
                     icon: "users".into(),
+                    is_skill: false,
+                    action: SlashAction::Insert,
+                });
+            }
+            if self.chatting && self.leader_at(&self.folder).is_some() {
+                let about = "Set a goal that this leader works toward and reports on";
+                commands.push(SlashEntry {
+                    name: "goal".into(),
+                    title: "goal".into(),
+                    detail: about.into(),
+                    description: about.into(),
+                    hint: "<goal>".into(),
+                    source_path: String::new(),
+                    aliases: Vec::new(),
+                    icon: "check".into(),
                     is_skill: false,
                     action: SlashAction::Insert,
                 });
@@ -335,7 +350,9 @@ impl App {
                         commands.push(from_acp(cmd));
                     }
                 } else {
-                    for &(name, desc, hint, icon, aliases) in LOCAL_STARTER_COMMANDS {
+                    // These are commands of the Devin CLI. Other agents report their own.
+                    let starters = if self.guest() { &[] } else { LOCAL_STARTER_COMMANDS };
+                    for &(name, desc, hint, icon, aliases) in starters {
                         commands.push(SlashEntry {
                             name: name.into(),
                             title: name.into(),

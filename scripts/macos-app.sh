@@ -18,6 +18,7 @@ cp "$root/assets/models/LICENSE" "$app/Contents/Resources/LICENSE-models.txt"
 cp "$root/assets/FLUENT-ICONS-LICENSE" "$app/Contents/Resources/LICENSE-fluent-icons.txt"
 cp "$root/assets/LUCIDE-ANIMATED-LICENSE" "$app/Contents/Resources/LICENSE-lucide-animated.txt"
 cp "$root/assets/MATERIAL-ICON-THEME-LICENSE" "$app/Contents/Resources/LICENSE-material-icon-theme.txt"
+cp "$root/assets/TONAL-LICENSE" "$app/Contents/Resources/LICENSE-tonal.txt"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

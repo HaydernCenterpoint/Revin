@@ -133,6 +133,10 @@ impl App {
         let left = content.max(menu.right() + 6.);
         if content > menu.right() {
             p.vline(content, bar.y_range(), Stroke::new(1., theme::border_subtle()));
+            if content - menu.right() > 108. {
+                art::revin_logo_sized(&p, pos2(content - 83., y), 19., theme::primary());
+                p.text(pos2(content - 67., y), Align2::LEFT_CENTER, "Revin", semi(15.), theme::fg());
+            }
         }
         self.history_buttons(ui, pos2(left + 34., y), "history");
         let mut end = bar.right() - caption - 6.;
@@ -155,6 +159,12 @@ impl App {
     fn window_tabs(&mut self, ui: &mut Ui, start: f32, end: f32, y: f32) {
         let (icon, heading) = match self.view {
             View::Bots => (Icon::Bot, self.active_bot_display().0),
+            View::Leaders => (Icon::Signpost, "Leadership".into()),
+            View::Groups => {
+                let open = self.desktop.groups.open.as_ref();
+                let group = self.prefs.groups.iter().find(|group| Some(&group.id) == open);
+                (Icon::Users, group.map_or_else(|| "Group chats".into(), |group| group.name.clone()))
+            }
             View::Browser => (Icon::Globe, "Browser".into()),
             View::Settings => (Icon::Settings, self.settings_tab.title().into()),
             View::Tools => (Icon::Sliders, "Customize".into()),
@@ -180,7 +190,8 @@ impl App {
             self.chat.tab_id = agent::Chat::next_tab_id();
         }
         let active_id = self.chat.tab_id;
-        let background: Vec<u64> = self.background.iter().map(|tab| tab.chat.tab_id).collect();
+        let rooms = self.group_tabs();
+        let background: Vec<u64> = self.background.iter().map(|tab| tab.chat.tab_id).filter(|tab| !rooms.contains(tab)).collect();
         let now = ui.input(|i| i.time);
         let mut strip = std::mem::take(&mut self.desktop.tab_strip);
         strip.update(active_id, &background, now);
@@ -226,6 +237,9 @@ impl App {
                 }
             });
             selection_fill(ui, bounds, &resp, active);
+            if active {
+                ui.painter().hline((bounds.left() + 9.)..=(bounds.right() - 9.), bounds.bottom() - 1., Stroke::new(2., theme::primary()));
+            }
             if !active && self.beside(id) && self.beside(active_id) {
                 // Tabs that share the screen carry the same mark.
                 ui.painter().hline(
@@ -476,6 +490,7 @@ impl App {
     }
 
     pub(super) fn open_editor_mode(&mut self, engine: ide::IdeEngine) {
+        let engine = if self.guest() { ide::IdeEngine::BuiltIn } else { engine };
         // The native editor shares tabs and unsaved buffers with Split.
         self.ide.engine = engine;
         self.ide.ai_open = engine == ide::IdeEngine::RsCode;
@@ -532,13 +547,13 @@ impl App {
                     theme::fg(),
                 );
                 if selected {
-                    snapicon::paint(
-                        ui.painter(),
+                    snapicon::paint_resp(
+                        ui,
                         r.right_center() - vec2(16., 0.),
                         Icon::Check,
                         9.,
                         theme::fg(),
-                        0.,
+                        &row,
                     );
                 } else if row.clicked() {
                     self.toggle_editor();
@@ -586,16 +601,16 @@ impl App {
     pub(super) fn sessions_header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let p = ui.painter().clone();
         let y = area.top() + 20.;
-        let title = rect(pos2(area.left() + 9., y - 15.), 150., 30.);
+        let title = rect(pos2(area.left() + 9., y - 15.), (area.width() - 134.).max(1.), 30.);
         if hit(ui, title, "all_sessions").clicked() {
             self.goto_view(View::Board);
         }
         p.text(
             title.left_center() + vec2(8., 0.),
             Align2::LEFT_CENTER,
-            "Sessions",
-            semi(13.),
-            theme::fg(),
+            "History",
+            semi(12.5),
+            theme::sub(),
         );
         for (index, (icon, label)) in [
             (Icon::Search, "Search sessions"),

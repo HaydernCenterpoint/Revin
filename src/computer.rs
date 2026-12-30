@@ -14,7 +14,6 @@ use std::{
     io::{BufRead, Write},
 };
 use windows_sys::Win32::UI::{
-    Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState},
     WindowsAndMessaging::{
         IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
     },
@@ -40,7 +39,7 @@ pub fn server(with_input: bool) -> Option<Value> {
 /// Terminals run anything they are given, password managers show secrets, and these system
 /// tools change security settings. Revin and Devin could approve their own requests.
 const BLOCKED: &[&str] = &[
-    "revin", "revin-old", "devin", "windsurf", "taskmgr", "regedit", "mmc", "systemsettings",
+    "revin", "superrevin", "revin-old", "devin", "windsurf", "taskmgr", "regedit", "mmc", "systemsettings",
     "securityhealthsystray", "sechealthui", "consent", "credentialuibroker", "lockapp", "logonui",
     "cmd", "powershell", "powershell_ise", "pwsh", "conhost", "openconsole", "windowsterminal",
     "wt", "bash", "mintty", "wsl", "alacritty", "wezterm-gui", "putty", "1password", "bitwarden",
@@ -100,10 +99,7 @@ fn describe(element: &AxElement) -> String {
 
 /// Whether a full-screen game, film or talk is running.
 fn full_screen() -> bool {
-    let mut state = 0;
-    // SAFETY: a plain out-parameter call.
-    let known = unsafe { SHQueryUserNotificationState(&mut state) } == 0;
-    known && [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&state)
+    crate::focus_mode::win::occupied()
 }
 
 /// A yes-or-no question on top of everything. "No" is the default, so a key typed into another
@@ -415,6 +411,10 @@ impl Server {
     }
 
     fn call(&mut self, name: &str, args: &Value) -> Value {
+        if full_screen() {
+            return json!({"isError": true, "content": [{"type": "text", "text":
+                "Computer Use is paused for focus or fullscreen. Do not retry until the user returns. Continue other work without desktop access."}]});
+        }
         let app = args["app"].as_str().unwrap_or_default();
         let text = match name {
             "list_apps" => Ok(self.apps()),

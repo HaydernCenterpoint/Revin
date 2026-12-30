@@ -388,7 +388,7 @@ impl App {
     }
 
     /// Runs one Devin CLI command at a time and reports its last line.
-    fn devin_task(&mut self, name: &str, args: Vec<String>, done: String) {
+    pub(super) fn devin_task(&mut self, name: &str, args: Vec<String>, done: String) {
         let store = &mut self.desktop.plugins;
         if store.busy.is_some() {
             self.notice = "Wait for the current change to finish.".into();

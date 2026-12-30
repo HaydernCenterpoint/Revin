@@ -294,7 +294,7 @@ impl App {
 
     /// A small card in the corner once a new version is found.
     pub(super) fn update_card(&mut self, ctx: &Context) {
-        if self.updates.available.is_none() || self.updates.hidden || self.view == View::Editor {
+        if self.desktop.focus.quiet || self.updates.available.is_none() || self.updates.hidden || self.view == View::Editor {
             return;
         }
         Area::new(Id::unique("update_card"))

@@ -4,7 +4,7 @@ use markdown::{
     ParseOptions,
     mdast::{AlignKind, Node, Table},
 };
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, path::{Path, PathBuf}, sync::Arc};
 
 fn document(ui: &Ui, body: &str) -> Option<Arc<Node>> {
     let key = Id::unique(("markdown", body));
@@ -59,7 +59,65 @@ pub(super) fn bubble_width(ui: &Ui, body: &str, max_width: f32) -> f32 {
     width.min(max_width)
 }
 
+/// Where paths in messages start from: the project of the session that is drawn next.
+pub(super) fn set_folder(ctx: &Context, folder: &Path) {
+    ctx.data_mut(|data| data.insert_temp(folder_id(), folder.to_owned()));
+}
+
+fn folder_id() -> Id {
+    Id::unique("markdown_folder")
+}
+
 pub(super) fn show(ui: &mut Ui, body: &str, color: Color32) {
+    show_parts(ui, body, color, None);
+}
+
+/// Text that is still being written. The last `fade` characters are coming in.
+pub(super) fn show_live(ui: &mut Ui, body: &str, color: Color32, fade: usize) {
+    show_parts(ui, body, color, Some(fade));
+}
+
+fn show_parts(ui: &mut Ui, body: &str, color: Color32, live: Option<usize>) {
+    /// Blocks this far outside the view are not drawn.
+    const MARGIN: f32 = 500.;
+    let parts = stream::segments(body);
+    let count = parts.len();
+    let gap = 3.;
+    let view = ui.clip_rect().expand(MARGIN);
+    let state = (ui.available_width().to_bits(), ui.pixels_per_point().to_bits(), text_size() as u32, appearance::revision());
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = gap;
+        for (i, part) in parts.into_iter().enumerate() {
+            let last = i + 1 == count;
+            let live = live.filter(|_| last);
+            // Long replies: far blocks only keep their place.
+            let known = Id::unique(("markdown_height", part, state));
+            if live.is_none()
+                && count > 6
+                && let Some(height) = ui.data(|data| data.get_temp::<f32>(known))
+            {
+                ui.data_mut(|data| data.insert_temp(known, height));
+                let top = ui.next_widget_position().y;
+                if top > view.bottom() || top + height < view.top() {
+                    ui.allocate_exact_size(vec2(1., height), Sense::hover());
+                    continue;
+                }
+            }
+            let top = ui.next_widget_position().y;
+            let drawn = ui.push_id(("part", i), |ui| match live {
+                Some(fade) => show_part(ui, &stream::mend(part), color, i == 0, fade, stream::in_fence(part)),
+                None => show_part(ui, part, color, i == 0, 0, false),
+            });
+            if live.is_none() && count > 6 {
+                let height = drawn.response.rect.bottom() - top;
+                ui.data_mut(|data| data.insert_temp(known, height));
+            }
+        }
+    });
+}
+
+/// `fade` characters at the end are new, and `open` says that the code at the end is not all here.
+fn show_part(ui: &mut Ui, body: &str, color: Color32, first: bool, fade: usize, open: bool) {
     let doc = document(ui, body);
     let Some(Node::Root(root)) = doc.as_deref() else {
         ui.add(
@@ -69,31 +127,87 @@ pub(super) fn show(ui: &mut Ui, body: &str, color: Color32) {
         );
         return;
     };
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 3.;
-        blocks(ui, &root.children, &body_style(color));
-    });
+    if !first && let Some(node) = root.children.first() {
+        ui.add_space(space_above(node));
+    }
+    blocks(ui, &root.children, &body_style(color), fade, open);
 }
 
-fn blocks(ui: &mut Ui, nodes: &[Node], style: &TextFormat) {
+/// Headings belong to what follows them, and figures need air.
+fn space_above(node: &Node) -> f32 {
+    match node {
+        Node::Heading(_) => 15.,
+        Node::Code(_) | Node::Table(_) | Node::ThematicBreak(_) => 9.,
+        _ => 7.,
+    }
+}
+
+/// The pictures and clips in a paragraph that has nothing else.
+fn only_media(ui: &Ui, nodes: &[Node]) -> Option<Vec<Media>> {
+    let folder = ui.data(|data| data.get_temp::<PathBuf>(folder_id()));
+    let folder = folder.as_deref();
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Text(text) if text.value.trim().is_empty() => {}
+            Node::Break(_) => {}
+            Node::Image(image) => match pictures::path_in(&image.url, folder).filter(|path| media::is_clip(path)) {
+                Some(path) => out.push(Media::Clip(path, image.alt.clone())),
+                None => {
+                    let key = Id::unique(("markdown_picture", &image.url, folder));
+                    let picture = ui.data_mut(|data| {
+                        data.get_temp_mut_or_insert_with(key, || pictures::Picture::in_message(&image.url, folder).map(Arc::new)).clone()
+                    });
+                    out.push(Media::Picture(picture?, image.alt.clone()));
+                }
+            },
+            // A link alone on its line to a clip on this computer.
+            Node::Link(link) if nodes.len() == 1 => {
+                let path = pictures::path_in(&link.url, folder).filter(|path| media::is_clip(path))?;
+                out.push(Media::Clip(path, node.to_string()));
+            }
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+enum Media {
+    Picture(Arc<pictures::Picture>, String),
+    Clip(PathBuf, String),
+}
+
+impl Media {
+    fn show(&self, ui: &mut Ui) {
+        match self {
+            Self::Picture(picture, alt) => {
+                pictures::show_within(ui, picture, vec2(560., 380.));
+                if !alt.is_empty() {
+                    ui.add_space(3.);
+                    ui.add(Label::new(RichText::new(alt).size(12.).color(theme::sub())).wrap());
+                }
+            }
+            Self::Clip(path, alt) => pictures::show_clip(ui, path, alt),
+        }
+    }
+}
+
+fn blocks(ui: &mut Ui, nodes: &[Node], style: &TextFormat, fade: usize, open: bool) {
+    let count = nodes.len();
     for (block, node) in nodes.iter().enumerate() {
+        let (fade, open) = if block + 1 == count { (fade, open) } else { (0, false) };
         if block > 0 {
-            ui.add_space(5.);
+            ui.add_space(space_above(node));
         }
         match node {
             Node::Paragraph(p) => {
-                if let [Node::Image(image)] = p.children.as_slice()
-                    && let Some(picture) = ui.data_mut(|data| {
-                        let key = Id::unique(("markdown_picture", &image.url));
-                        data.get_temp_mut_or_insert_with(key, || {
-                            pictures::Picture::from_url(&image.url).map(Arc::new)
-                        })
-                        .clone()
-                    })
-                {
-                    pictures::show(ui, &picture);
+                if let Some(all) = only_media(ui, &p.children) {
+                    for media in all {
+                        media.show(ui);
+                        ui.add_space(4.);
+                    }
                 } else {
-                    inline(ui, &p.children, style)
+                    inline(ui, &p.children, style, fade)
                 }
             }
             Node::Heading(h) => {
@@ -104,11 +218,17 @@ fn blocks(ui: &mut Ui, nodes: &[Node], style: &TextFormat) {
                     _ => 15.,
                 });
                 heading.line_height = Some(heading.font_id.size + 6.);
-                inline(ui, &h.children, &heading);
+                inline(ui, &h.children, &heading, fade);
             }
             Node::List(list) => {
+                let items = list.children.len();
+                let loose = list.spread;
                 for (index, item) in list.children.iter().enumerate() {
+                    let (fade, open) = if index + 1 == items { (fade, open) } else { (0, false) };
                     let Node::ListItem(item) = item else { continue };
+                    if index > 0 {
+                        ui.add_space(if loose { 6. } else { 2. });
+                    }
                     let marker = match (item.checked, list.start) {
                         (Some(true), _) => "[x]".to_owned(),
                         (Some(false), _) => "[ ]".to_owned(),
@@ -116,75 +236,147 @@ fn blocks(ui: &mut Ui, nodes: &[Node], style: &TextFormat) {
                         _ => "•".to_owned(),
                     };
                     ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.;
+                        ui.spacing_mut().item_spacing.x = 8.;
                         ui.label(
                             RichText::new(marker)
-                                .color(style.color)
+                                .color(theme::sub())
                                 .font(style.font_id.clone())
                                 .line_height(style.line_height),
                         );
-                        ui.vertical(|ui| blocks(ui, &item.children, style));
+                        ui.vertical(|ui| blocks(ui, &item.children, style, fade, open));
                     });
                 }
             }
             Node::Blockquote(q) => {
+                let mut style = style.clone();
+                style.color = style.color.gamma_multiply(0.78);
+                let style = &style;
                 let rect = Frame::new()
                     .inner_margin(Margin {
-                        left: 12,
+                        left: 14,
                         ..Default::default()
                     })
-                    .show(ui, |ui| blocks(ui, &q.children, style))
+                    .show(ui, |ui| blocks(ui, &q.children, style, fade, open))
                     .response
                     .rect;
                 ui.painter().line_segment(
                     [rect.left_top(), rect.left_bottom()],
-                    Stroke::new(3., theme::primary()),
+                    Stroke::new(2., theme::border()),
                 );
             }
             Node::Table(table) => show_table(ui, table, style),
-            Node::Code(code) => code_block(ui, code),
+            Node::Code(code) => code_block(ui, code, fade, open),
             Node::ThematicBreak(_) => {
                 ui.separator();
             }
-            _ => inline(ui, std::slice::from_ref(node), style),
+            _ => inline(ui, std::slice::from_ref(node), style, fade),
         }
     }
 }
 
-fn code_block(ui: &mut Ui, code: &markdown::mdast::Code) {
-    Frame::new()
-        .fill(theme::surface_alt())
+/// What a fenced block can be shown as besides its text.
+#[derive(Clone)]
+enum Figure {
+    Chart(Arc<charts::Chart>),
+    Drawing(Arc<pictures::Picture>, &'static str),
+}
+
+fn figure(ui: &Ui, language: &str, source: &str) -> Option<Figure> {
+    let chart = charts::is_chart(language);
+    let drawing = diagrams::is_diagram(language) || language.eq_ignore_ascii_case("svg");
+    if !chart && !drawing {
+        return None;
+    }
+    let key = Id::unique(("markdown_figure", language, source, theme::current_id(), theme::is_light(), appearance::revision()));
+    let figure = ui.data_mut(|data| {
+        data.get_temp_mut_or_insert_with(key, || {
+            if chart {
+                charts::parse(source).map(|chart| Figure::Chart(chart.into()))
+            } else if diagrams::is_diagram(language) {
+                Some(Figure::Drawing(pictures::Picture::mermaid(source).into(), "Diagram"))
+            } else {
+                Some(Figure::Drawing(pictures::Picture::svg(source).into(), "Drawing"))
+            }
+        })
+        .clone()
+    });
+    // What cannot be drawn is still readable as text.
+    figure.filter(|figure| !matches!(figure, Figure::Drawing(picture, _) if picture.failed()))
+}
+
+fn code_block(ui: &mut Ui, code: &markdown::mdast::Code, fade: usize, open: bool) {
+    let language = code.lang.as_deref().unwrap_or_default();
+    // Half a chart is no chart. It is drawn once its block is closed.
+    let figure = if open { None } else { figure(ui, language, &code.value) };
+    let id = ui.next_auto_id();
+    let as_text = id.with("as_text");
+    let mut source = figure.is_none() || ui.data(|data| data.get_temp(as_text)).unwrap_or(false);
+    let drawn = figure.is_some() && !source;
+    let card = Frame::new()
+        .fill(diagrams::ground())
         .stroke(Stroke::new(1., theme::border_subtle()))
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(12, 10))
+        .corner_radius(12)
+        .inner_margin(if drawn { Margin::symmetric(18, 14) } else { Margin::symmetric(16, 11) })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                if let Some(lang) = &code.lang {
-                    fileicon::show_language(ui, lang, 14.);
+            // Room for the buttons, which are drawn over the card.
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
+            let at = head.left_center();
+            let room = head.width() - 64.;
+            match &figure {
+                Some(Figure::Chart(chart)) => {
+                    let title = if chart.title.is_empty() { "Chart" } else { &chart.title };
+                    centered_label(ui, at, title, semi(14.5), theme::fg(), room);
                 }
-                ui.label(
-                    RichText::new(code.lang.as_deref().unwrap_or("code"))
-                        .size(11.5)
-                        .color(theme::sub()),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Copy").clicked() {
-                        ui.ctx().copy_text(code.value.clone());
+                Some(Figure::Drawing(_, name)) => {
+                    centered_label(ui, at, name, FontId::proportional(12.), theme::sub(), room);
+                }
+                None => {
+                    let icon = Rect::from_center_size(at + vec2(7., 0.), Vec2::splat(14.));
+                    let mut left = 0.;
+                    if !language.is_empty() {
+                        let mut slot = ui.new_child(UiBuilder::new().id_salt("language").max_rect(icon));
+                        fileicon::show_language(&mut slot, language, 14.);
+                        left = if slot.min_size().x > 0. { 21. } else { 0. };
                     }
-                });
-            });
-            ui.add(
-                Label::new(
-                    RichText::new(&code.value)
-                        .monospace()
-                        .size(appearance::code_text())
-                        .color(theme::fg()),
-                )
-                .wrap()
-                .selectable(true),
-            );
-        });
+                    let name = if language.is_empty() { "code" } else { language };
+                    centered_label(ui, at + vec2(left, 0.), name, FontId::proportional(12.), theme::sub(), room);
+                }
+            }
+            ui.add_space(if drawn { 6. } else { 3. });
+            match &figure {
+                Some(Figure::Chart(chart)) if !source => chart.show(ui),
+                Some(Figure::Drawing(picture, _)) if !source => {
+                    let most = vec2(ui.available_width(), 520.);
+                    pictures::show_plain(ui, picture, most);
+                }
+                _ => {
+                    let galley = highlight::layout(ui, id, &code.value, language, ui.available_width(), fade);
+                    ui.add(Label::new(galley).selectable(true));
+                }
+            }
+        })
+        .response
+        .rect;
+    // Quiet until the pointer is over the card.
+    let near = ui.rect_contains_pointer(card);
+    let shown = 0.4 + 0.6 * ui.ctx().animate_bool_with_time(id.with("near"), near, 0.14);
+    let mut bar = ui.new_child(UiBuilder::new().id_salt(id.with("bar")).max_rect(card));
+    bar.multiply_opacity(shown);
+    let slot = |nth: f32| rect(pos2(card.right() - 38. - nth * 29., card.top() + 8.), 26., 26.);
+    if chat::bubble_button(&mut bar, slot(0.), snapicon::Icon::Copy, "Copy", false).clicked() {
+        ui.ctx().copy_text(code.value.clone());
+    }
+    if figure.is_some() {
+        let (icon, tip) = if source { (snapicon::Icon::Eye, "Show the picture") } else { (snapicon::Icon::Code, "Show the data") };
+        if chat::bubble_button(&mut bar, slot(1.), icon, tip, false).clicked() {
+            source = !source;
+        }
+    }
+    ui.add_space(4.);
+    if figure.is_some() {
+        ui.data_mut(|data| data.insert_temp(as_text, source));
+    }
 }
 
 #[derive(Default)]
@@ -245,13 +437,16 @@ impl<'a> Paragraph<'a> {
     }
 }
 
-fn inline(ui: &mut Ui, nodes: &[Node], style: &TextFormat) {
+fn inline(ui: &mut Ui, nodes: &[Node], style: &TextFormat, fade: usize) {
     let mut paragraph = Paragraph::default();
     for node in nodes {
         paragraph.append(node, style.clone());
     }
     if paragraph.job.is_empty() {
         return;
+    }
+    if fade > 0 {
+        paragraph.job = highlight::fade_tail(paragraph.job, fade);
     }
     paragraph.job.wrap.max_width = ui.available_width().max(1.);
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(paragraph.job));
@@ -325,7 +520,7 @@ fn table_cell(
             ui.allocate_ui_with_layout(vec2(width - 16., 0.), Layout::top_down(align), |ui| {
                 ui.set_width(width - 16.);
                 if let Some(Node::TableCell(cell)) = cell {
-                    inline(ui, &cell.children, style);
+                    inline(ui, &cell.children, style, 0);
                 }
             });
         });
@@ -365,13 +560,13 @@ fn show_table(ui: &mut Ui, table: &Table, style: &TextFormat) {
                 style.font_id.clone()
             };
             let fill = if index == 0 {
-                theme::tint(19)
+                theme::tint(8)
             } else {
                 Color32::TRANSPARENT
             };
             let rect = Frame::new()
                 .fill(fill)
-                .inner_margin(Margin::symmetric(0, 5))
+                .inner_margin(Margin::symmetric(0, 7))
                 .show(ui, |ui| {
                     ui.horizontal_top(|ui| {
                         for (column, width) in widths.iter().enumerate() {
@@ -387,11 +582,10 @@ fn show_table(ui: &mut Ui, table: &Table, style: &TextFormat) {
                 })
                 .response
                 .rect;
-            ui.painter().hline(
-                rect.x_range(),
-                rect.bottom(),
-                Stroke::new(1., theme::border()),
-            );
+            if index + 1 < table.children.len() {
+                let ink = if index == 0 { theme::border() } else { theme::border_subtle() };
+                ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1., ink));
+            }
         }
     };
     if minimum > available {
@@ -446,6 +640,41 @@ mod tests {
         );
         ctx.set_fonts(fonts);
         ctx
+    }
+
+    #[test]
+    fn long_replies_keep_their_height_and_draw_only_what_is_near() {
+        let ctx = context();
+        let body: String = (0..200).map(|i| format!("Paragraph {i} with a few words.\n\n")).collect();
+        let frame = |scroll: f32| {
+            let mut height = 0.;
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                let area = rect(pos2(0., -scroll), 400., 600.);
+                let mut ui = ui.new_child(UiBuilder::new().id_salt("list").max_rect(area));
+                show(&mut ui, &body, Color32::BLACK);
+                height = ui.min_size().y;
+            });
+            output.textures_delta.clear();
+            (height, output.shapes.iter().filter(|s| matches!(s.shape, Shape::Text(_))).count())
+        };
+        let (height, all) = frame(0.);
+        assert!(height > 4000. && all > 0);
+        let (again, near) = frame(0.);
+        assert!((again - height).abs() < 0.5, "{again} {height}");
+        assert!(near < 80, "{near}");
+        let far = frame(3000.).0;
+        assert!((far - height).abs() < 0.5, "{far} {height}");
+    }
+
+    #[test]
+    fn a_stream_is_drawn_at_every_length() {
+        let ctx = Context::default();
+        ctx.set_fonts(crate::font_definitions());
+        let body = "## Kết quả\n\nĐã **xong** `a.rs`, xem [đây](https://a.b).\n\n1. một\n2. hai\n\n```rust\nfn a() -> u8 { 1 }\n```\n\n```chart\n{\"type\":\"bar\",\"data\":[1,2]}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![x](out/a.mp4)\n";
+        for (end, _) in body.char_indices().chain([(body.len(), ' ')]) {
+            let mut output = ctx.run_ui(RawInput::default(), |ui| show_live(ui, &body[..end], Color32::BLACK, 9));
+            output.textures_delta.clear();
+        }
     }
 
     #[test]

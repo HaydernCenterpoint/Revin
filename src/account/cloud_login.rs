@@ -183,7 +183,9 @@ impl App {
                 self.cloud = Default::default();
                 self.cloud.refresh(self.ctx.clone());
                 self.prefs.cloud.remember_login = saved;
-                if !restored {
+                if !restored && self.choosing_workspace() {
+                    self.enter_workspace(SendTarget::Cloud, "");
+                } else if !restored {
                     self.set_send_target(SendTarget::Cloud);
                 }
                 if let Some(message) = warning {

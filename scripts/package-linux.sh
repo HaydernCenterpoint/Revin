@@ -15,6 +15,7 @@ licenses() {
     cp "$root/assets/FLUENT-ICONS-LICENSE" "$1/LICENSE-fluent-icons.txt"
     cp "$root/assets/LUCIDE-ANIMATED-LICENSE" "$1/LICENSE-lucide-animated.txt"
     cp "$root/assets/MATERIAL-ICON-THEME-LICENSE" "$1/LICENSE-material-icon-theme.txt"
+    cp "$root/assets/TONAL-LICENSE" "$1/LICENSE-tonal.txt"
     chmod 644 "$1"/LICENSE-*
 }
 

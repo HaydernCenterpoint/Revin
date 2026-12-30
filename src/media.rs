@@ -45,6 +45,15 @@ pub fn is_media(path: &Path) -> bool {
     kind(path).is_some()
 }
 
+pub fn is_sound(path: &Path) -> bool {
+    kind(path).is_some_and(|kind| kind.starts_with("audio"))
+}
+
+/// A video or a sound.
+pub fn is_clip(path: &Path) -> bool {
+    kind(path).is_some_and(|kind| !kind.starts_with("image"))
+}
+
 type Shared = Arc<Mutex<Vec<(String, PathBuf)>>>;
 
 pub struct Player {

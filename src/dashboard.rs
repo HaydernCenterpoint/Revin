@@ -103,8 +103,8 @@ impl HomeGrid {
         [usage, usage_most]: [f32; 2],
     ) -> Self {
         let margin = if available < 544. { 20. } else { 32. };
-        let width = (available - 2. * margin).clamp(0., 700.);
-        let split = width >= 620. && recent + changes > 0. && usage > 0.;
+        let width = (available - 2. * margin).clamp(0., 808.);
+        let split = available >= 768. && recent + changes > 0. && usage > 0.;
         let work_w = if split { (width - GAP) * 0.55 } else { width };
         let mut work = pos2(0., 0.);
         let recent = Self::section(&mut work, work_w, recent);
@@ -148,10 +148,100 @@ struct PrLine {
     diff: Option<String>,
 }
 
+/// What was used today, this week and so on, above one bar for each of the last 30 days.
+fn token_overview(ui: &mut Ui, tokens: &tokens::Tokens, agent: Option<&str>) {
+    if tokens.is_empty() {
+        return;
+    }
+    let today = Local::now().date_naive();
+    let end = today + Days::new(1);
+    let daily = tokens.daily(agent, today - Days::new(29)..end);
+    let last = |days: usize| daily.iter().rev().take(days).map(|(_, count)| count.total()).sum::<u64>();
+    let all = tokens::sum(&tokens.models_of(agent, None)).total();
+    card_frame().inner_margin(16).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
+        let step = row.width() / 4.;
+        let periods = [("Today", last(1)), ("Last 7 days", last(7)), ("Last 30 days", last(30)), ("All time", all)];
+        for (i, (label, total)) in periods.into_iter().enumerate() {
+            let at = row.left_top() + vec2(i as f32 * step, 0.);
+            text_fit(ui, at, label, 12., theme::sub(), step - 8.);
+            ui.painter().text(at + vec2(0., 18.), Align2::LEFT_TOP, tokens::short_number(total), semi(19.), theme::fg());
+        }
+        ui.add_space(10.);
+        let (chart, response) = ui.allocate_exact_size(vec2(ui.available_width(), 72.), Sense::hover());
+        let most = daily.iter().map(|(_, count)| count.total()).max().unwrap_or(0).max(1);
+        let step = chart.width() / daily.len() as f32;
+        let mut tip = None;
+        for (i, (day, count)) in daily.iter().enumerate() {
+            let left = chart.left() + i as f32 * step;
+            let height = (chart.height() * (count.total() as f64 / most as f64) as f32).max(2.);
+            let bar = rect(pos2(left, chart.bottom() - height), (step - 3.).max(1.), height);
+            let fill = if count.total() == 0 { theme::border() } else { theme::primary() };
+            ui.painter().rect_filled(bar, 2, fill);
+            if response.hover_pos().is_some_and(|at| (left..left + step).contains(&at.x)) {
+                let total = tokens::short_number(count.total());
+                tip = Some(format!("{}: {total} tokens, {} replies", day.format("%b %-d"), count.replies));
+            }
+        }
+        if let Some(tip) = tip {
+            response.on_hover_text(tip);
+        }
+    });
+}
+
 impl App {
+    fn home_columns(&mut self, ui: &Ui, area: Rect) -> (Rect, Option<Rect>) {
+        if area.width() < 1024. {
+            return (area, None);
+        }
+        let default = (area.width() * 0.18 + 33.).clamp(233., 305.);
+        let limit = (area.width() - 600.).min(540.);
+        let mut width = self.prefs.desktop.team_width.unwrap_or(default).clamp(224., limit);
+        let drag = divider(ui, "home_team_divider", area.right() - width, area)
+            .on_hover_text("Drag to resize the team panel. Double-click to reset.");
+        if drag.dragged() && let Some(pointer) = drag.interact_pointer_pos() {
+            width = (area.right() - pointer.x).clamp(224., limit);
+            self.prefs.desktop.team_width = Some(width);
+        }
+        if drag.double_clicked() {
+            width = default;
+            self.prefs.desktop.team_width = None;
+        }
+        if drag.drag_stopped() || drag.double_clicked() {
+            self.save_prefs();
+        }
+        let x = area.right() - width;
+        paint_divider(ui, &drag, x, area);
+        let grip = Rect::from_center_size(pos2(x, area.center().y), vec2(4., 40.));
+        ui.painter().rect_filled(grip, 2, if drag.hovered() || drag.dragged() { theme::primary() } else { theme::sub() });
+        let main = Rect::from_min_max(area.min, pos2(x, area.bottom()));
+        let panel = Rect::from_min_max(pos2(x, area.top()), area.max).shrink(HOME_EDGE);
+        (main, Some(panel))
+    }
+
     pub fn home(&mut self, ui: &mut Ui, area: Rect) {
         self.art.background(ui, area);
+        let (mut area, mut team_column) = self.home_columns(ui, area);
+        if theme::new_year() && self.art.picture.is_none() && !theme::high_contrast() {
+            if let Some(column) = &mut team_column {
+                let edge = area.top() + area.height() * 0.46;
+                column.max.y = edge;
+                new_year::clock(ui, pos2(column.center().x, edge + 17.));
+            } else if area.height() >= 460. {
+                area.max.y -= area.height() * if area.width() < 420. { 0.48 } else { 0.39 };
+                new_year::clock(ui, pos2(area.left() + 103., area.bottom() + 17.));
+            }
+        }
+        let people = if self.guest() { 0 } else { self.prefs.leaders.len().min(5) };
+        let side = team_column.is_some();
+        let available = area.width();
+        let header = if available >= 540. { 86. } else { 62. };
         let mut entries = self.entries();
+        let dock_min = 141. + people as f32 * 52.;
+        let room = team_column.map_or(area.height() - 2. * HOME_EDGE - 56., |r| r.height()) - dock_min;
+        let heights = self.team_list_heights(ui, room, people, entries.len());
+        let dock_h = dock_min + heights[0] + heights[1];
         let agents = self.agent_lines(&entries);
         if agents.len() <= harness::MAX_AGENTS {
             // The Agents card already lists these.
@@ -187,7 +277,7 @@ impl App {
         let fetching = self.github.loading || !self.github.error.is_empty();
         let lists = |[recent, changes]: [usize; 2]| {
             HomeGrid::new(
-                area.width(),
+                available,
                 list_height(entries.len(), recent, syncing),
                 list_height(lines.len(), changes, fetching),
                 usage,
@@ -230,7 +320,8 @@ impl App {
             .collect();
         let home_bots = if look.shows(HomeBlock::Bots) { home_bots } else { Vec::new() };
         let bots_extra = if home_bots.is_empty() { 0. } else { harness::BOTS_H + 16. };
-        let prompt_h = 52. + comp_h + harness::TRAY_H + 22. + agents_block;
+        let starters = if grid.width >= 488. { 52. } else { 0. };
+        let prompt_h = header + comp_h + harness::TRAY_H + 22. + starters + agents_block;
         // Shorter windows get shorter lists, so that everything shows without scrolling.
         if look.shows(HomeBlock::Cards) {
             let room = area.height() - activity_block - prompt_h - bots_extra - 2. * HOME_EDGE;
@@ -244,7 +335,7 @@ impl App {
         let block_h = activity_block
             + prompt_h
             + bots_extra
-            + if look.shows(HomeBlock::Cards) { grid.height } else { 0. };
+            + if look.shows(HomeBlock::Cards) && grid.height > 0. { grid.height + GAP } else { 0. };
         let cards_h = if grid.height > 0. { grid.height + 16. } else { 0. };
         let block_top = look.stack(|block| match block {
             HomeBlock::Activity => activity_block,
@@ -253,26 +344,36 @@ impl App {
             HomeBlock::Cards if look.shows(block) => cards_h,
             HomeBlock::Cards => 0.,
         });
-        let top_margin = if activity_h > 0. {
-            ((area.height() - block_h) * 0.35).clamp(HOME_EDGE, 40.)
-        } else {
-            ((area.height() - comp_h) * 0.5 - 52.)
-                .min(area.height() - block_h - 20.)
-                .max(16.)
-        };
+        let compact = Id::unique("home_team_expanded");
+        let expanded = ui.data(|d| d.get_temp::<bool>(compact)).unwrap_or(false);
+        let team_top = if side { 0. } else if expanded { 40. + dock_h } else { 40. };
+        let height = block_h + team_top;
+        let top_margin = ((area.height() - height) * 0.27).clamp(HOME_EDGE, 96.);
         let mut dashboard = child(ui, area, "dashboard");
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(&mut dashboard, |ui| {
                 let (content, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), top_margin + block_h + HOME_EDGE),
+                    vec2(ui.available_width(), top_margin + height + HOME_EDGE),
                     Sense::hover(),
                 );
-                let col_left = content.center().x - grid.width / 2.;
+                let col_left = area.center().x - grid.width / 2.;
+                if !side {
+                    let bar = rect(pos2(col_left, content.top() + top_margin), grid.width, 34.);
+                    let title = if self.guest() { "Workspace" } else { "Your team" };
+                    let toggle = ui.place(bar, Button::new(if expanded { format!("{title}  -") } else { format!("{title}  +") }));
+                    if toggle.clicked() {
+                        ui.data_mut(|d| d.insert_temp(compact, !expanded));
+                    }
+                    if expanded {
+                        self.workspace_dock(ui, rect(bar.left_bottom() + vec2(0., 6.), grid.width, dock_h), people, false, heights);
+                    }
+                }
+                let top_margin = top_margin + team_top;
                 let composer = rect(
                     pos2(
                         col_left,
-                        content.top() + top_margin + block_top(HomeBlock::Prompt) + 52.,
+                        content.top() + top_margin + block_top(HomeBlock::Prompt) + header,
                     ),
                     grid.width,
                     comp_h,
@@ -280,9 +381,6 @@ impl App {
                 self.home_header(ui, composer);
                 self.composer_tray(ui, composer);
                 self.composer(ui, composer);
-                if theme::winter() {
-                    winter::settle(ui, composer, 14.);
-                }
                 // Between the title and the Cloud and Local switch.
                 let crew = &self.prefs.desktop.look.mascots;
                 let mood = if self.background.iter().any(|tab| tab.chat.waiting) {
@@ -290,9 +388,15 @@ impl App {
                 } else {
                     mascot::Mood::Calm
                 };
-                let (left, right) = (composer.left() + 110., composer.right() - 140.);
-                mascot::show(ui, "home", left, right, composer.top(), mood, crew, None);
-                let agents_top = composer.bottom() + harness::TRAY_H + 22.;
+                let (left, right) = (composer.left() + 212., composer.right() - 160.);
+                if right > left {
+                    mascot::show(ui, "home", left, right, composer.top(), mood, crew, None);
+                }
+                let tray_end = composer.bottom() + harness::TRAY_H;
+                if starters > 0. {
+                    self.task_starters(ui, pos2(col_left, tray_end + 10.));
+                }
+                let agents_top = tray_end + 22. + starters;
                 if agents_h > 0. {
                     let r = rect(pos2(col_left, agents_top), grid.width, agents_h);
                     self.agents_card(ui, r, agents);
@@ -334,6 +438,14 @@ impl App {
                     });
                 }
             });
+        if let Some(column) = team_column {
+            let mut team = child(ui, column, "home_team");
+            team.shrink_clip_rect(column);
+            ScrollArea::vertical().id_salt("team_scroll").show(&mut team, |ui| {
+                let (dock, _) = ui.allocate_exact_size(vec2(ui.available_width(), dock_h), Sense::hover());
+                self.workspace_dock(ui, dock, people, true, heights);
+            });
+        }
     }
 
     /// Eased progress of something that starts animating `delay` seconds after the screen opened.
@@ -452,7 +564,7 @@ impl App {
             return;
         }
         let aicore_models = if self.aicore_mode {
-            self.prefs.aicore.model_choices()
+            self.model_probe.choices(&self.prefs.aicore)
         } else {
             Vec::new()
         };
@@ -501,6 +613,8 @@ impl App {
             if cloud { &[] } else { &self.hub.config.speed.choices },
             &speed_value,
             self.aicore_mode,
+            if self.aicore_mode { "Custom API" } else if cloud { "Devin Cloud" } else { "Devin Local" },
+            false,
         );
         if let Some(m) = outcome.model {
             self.remember_model(m, target);
@@ -526,8 +640,11 @@ impl App {
         folder_action: Option<model_picker::FolderAction>,
     ) {
         match folder_action {
-            Some(model_picker::FolderAction::Select(dir)) => self.set_folder(dir),
+            Some(model_picker::FolderAction::Select(dir)) => self.work_in(dir),
             Some(model_picker::FolderAction::Pick) => self.pick_folder(),
+            Some(model_picker::FolderAction::Add(dir)) => self.add_folders(vec![dir]),
+            Some(model_picker::FolderAction::Drop(dir)) => self.drop_folder(&dir),
+            Some(model_picker::FolderAction::PickMore) => self.pick_more_folders(),
             Some(model_picker::FolderAction::Workspaces) => self.desktop.workspaces.open = true,
             Some(model_picker::FolderAction::OpenEditor) => self.goto_view(View::Editor),
             None => {}
@@ -536,7 +653,11 @@ impl App {
 
     /// Draw a section and return the icon center aligned with its title.
     pub(super) fn card(&self, ui: &Ui, r: Rect, label: &str) -> Pos2 {
-        self.art.panel(ui, r, 12);
+        if theme::glass().is_some() || theme::classic_horizon() || self.prefs.desktop.look.wallpaper.is_some() || theme::new_year() {
+            self.art.panel(ui, r, 12);
+        } else {
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1., theme::border()));
+        }
         ui.painter().text(
             pos2(r.left() + 40., r.top() + 21.),
             Align2::LEFT_CENTER,
@@ -658,6 +779,9 @@ impl App {
     }
 
     pub(super) fn activity_card_height(&self, width: f32) -> f32 {
+        if self.github.login.is_empty() && self.cloud.snap.activity.is_none() && self.hub.sessions.is_empty() {
+            return 84.;
+        }
         let wide = width >= 480.;
         let base = if wide { 232. } else { 176. };
         let panel = if !self.desktop.activity_panel || self.github.login.is_empty() {
@@ -819,11 +943,11 @@ impl App {
         let segments = [
             (
                 ActivitySource::Devin,
-                "Devin",
+                guest::word("Devin", "Local"),
                 "act_src_devin",
                 2.,
                 52.,
-                "Show Devin sessions, PRs, and local activity",
+                guest::word("Show Devin sessions, PRs, and local activity", "Show your sessions and local activity"),
             ),
             (
                 ActivitySource::Github,
@@ -1923,7 +2047,7 @@ impl App {
                                 RichText::new(if source == ActivitySource::Github {
                                     "No GitHub activity recorded on this day."
                                 } else {
-                                    "No Devin activity recorded on this day."
+                                    guest::word("No Devin activity recorded on this day.", "No activity recorded on this day.")
                                 })
                                 .size(11.5)
                                 .color(theme::sub()),
@@ -2103,11 +2227,12 @@ impl App {
             .map(|day| format!(" since {}", day.format("%b %-d, %Y")))
             .unwrap_or_default();
         resp.on_hover_text(format!(
-            "{} new input, {} output, {} read from cache, in {} replies.\nCounts Devin sessions on this computer{since}.",
+            "{} new input, {} output, {} read from cache, in {} replies.\nCounts sessions of {agents} on this computer{since}.",
             tokens::short_number(sum.input),
             tokens::short_number(sum.output),
             tokens::short_number(sum.cached),
             sum.replies,
+            agents = tokens.agents().collect::<Vec<_>>().join(", "),
         ));
         let shown = tokens::short_number((total as f64 * t as f64) as u64);
         let at = pos2(left, r.top() + 60.);
@@ -2182,19 +2307,36 @@ impl App {
     /// Every model with its tokens, on the analytics page.
     pub(super) fn token_table(&mut self, ui: &mut Ui) {
         self.desktop.tokens.refresh(ui.ctx());
-        ui.label(RichText::new("Tokens by model").font(semi(15.)));
+        ui.label(RichText::new("Tokens").font(semi(15.)));
         let tokens = &self.desktop.tokens;
         let since = tokens.since().map(|day| format!(" since {}", day.format("%b %-d, %Y")));
         ui.label(
             RichText::new(format!(
-                "Devin sessions on this computer{}. Cloud sessions and other agents are not included.",
-                since.unwrap_or_default()
+                "{} on this computer{}. {}",
+                guest::word("Devin, Claude Code, Codex and aicore", "Claude Code, Codex and aicore"),
+                since.unwrap_or_default(),
+                guest::word("Cloud sessions are not included, and Grok keeps no count.", "Grok keeps no count."),
             ))
             .color(theme::fg2()),
         );
         ui.add_space(6.);
         let id = ui.scope_id().with("token_table_all");
         let mut overall = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+        let agent_id = id.with("agent");
+        let mut agent = ui.data(|data| data.get_temp::<Option<String>>(agent_id)).flatten();
+        ui.horizontal_wrapped(|ui| {
+            if tokens.agents().count() > 1 {
+                for name in std::iter::once(None).chain(tokens.agents().map(Some)) {
+                    if ui.selectable_label(agent.as_deref() == name, name.unwrap_or("All agents")).clicked() {
+                        agent = name.map(str::to_owned);
+                        ui.data_mut(|data| data.insert_temp(agent_id, agent.clone()));
+                    }
+                }
+            }
+        });
+        ui.add_space(6.);
+        token_overview(ui, tokens, agent.as_deref());
+        ui.add_space(10.);
         ui.horizontal(|ui| {
             for (value, label) in [(false, "This month"), (true, "Overall")] {
                 if ui.selectable_label(overall == value, label).clicked() {
@@ -2204,7 +2346,7 @@ impl App {
             }
         });
         ui.add_space(6.);
-        let models = tokens.models((!overall).then(|| self.this_month()));
+        let models = tokens.models_of(agent.as_deref(), (!overall).then(|| self.this_month()));
         let rows = tokens::ranked(&models, |id| self.model_name(id));
         card_frame().inner_margin(16).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2212,7 +2354,7 @@ impl App {
                 let note = if tokens.loading() {
                     "Counting tokens…"
                 } else if tokens.failed {
-                    "Devin's session history could not be read"
+                    "No session history could be read"
                 } else {
                     "No tokens yet"
                 };
@@ -2456,7 +2598,7 @@ fn dashboard_sections_collapse_and_reflow_without_overlap() {
             assert!(area.bottom() <= grid.height);
             assert!(sections[..i].iter().all(|other| !area.intersects(*other)));
         }
-        assert_eq!(grid.recent.top() == grid.usage.top(), available >= 684.);
+        assert_eq!(grid.recent.top() == grid.usage.top(), available >= 768.);
         let single = HomeGrid::new(available, 92., 0., [0.; 2]);
         assert_eq!(single.height, 92.);
         assert_eq!(single.recent.width(), single.width);

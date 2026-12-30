@@ -242,7 +242,7 @@ fn tail(text: &str) -> String {
 }
 
 impl Chat {
-    fn remote_name(&self) -> String {
+    pub(super) fn remote_name(&self) -> String {
         self.id.clone().unwrap_or_else(|| format!("tab-{}", self.tab_id))
     }
 
@@ -251,7 +251,7 @@ impl Chat {
         options.filter_map(|option| Some((option["optionId"].as_str()?, option["name"].as_str()?))).collect()
     }
 
-    fn remote_busy(&self) -> bool {
+    pub(super) fn remote_busy(&self) -> bool {
         self.permissions.is_empty()
             && (self.waiting || !self.pending.is_empty() || !self.queue.is_empty() && !self.queue_paused)
     }
@@ -297,6 +297,16 @@ impl Chat {
             .collect();
         let said = if said.is_empty() { "It finished without a message.".to_owned() } else { said.join("\n\n") };
         format!("[{name}] {}\n\n{}", self.title, tail(&said))
+    }
+
+    /// The approval it waits for, for the user in Discord.
+    pub(super) fn discord_question(&self) -> String {
+        let text = self.remote_answer();
+        let text = text.split_once("] ").map_or(text.as_str(), |(_, text)| text);
+        match text.rsplit_once("Ask the user which one, then run: ") {
+            Some((text, _)) => format!("{text}Reply to this message with the number."),
+            None => text.to_owned(),
+        }
     }
 
     fn remote_progress(&self) -> String {
@@ -448,13 +458,14 @@ impl App {
     }
 
     /// Opens a session in the background, so that nobody at the computer is interrupted.
-    fn remote_open(&mut self, backend: Backend, id: Option<String>, folder: PathBuf, title: String, prompt: String) -> Result<u64, String> {
+    pub(super) fn remote_open(&mut self, backend: Backend, id: Option<String>, folder: PathBuf, title: String, prompt: String) -> Result<u64, String> {
         if matches!(backend, Backend::Local) && !self.auth.is_ready() {
             return Err("Revin is not signed in to Devin.".into());
         }
-        let selected = id.clone().map(|id| match backend {
-            Backend::Aicore => Selection::Aicore(id),
-            _ => Selection::Remote(id),
+        let selected = id.clone().and_then(|id| match backend {
+            Backend::Acp { .. } => None,
+            Backend::Aicore => Some(Selection::Aicore(id)),
+            _ => Some(Selection::Remote(id)),
         });
         let own = std::mem::replace(&mut self.folder, folder.clone());
         let session = self.prepare_session(backend, id, title);
@@ -485,7 +496,7 @@ impl App {
         chats.find(|chat| !chat.is_cloud() && (chat.id.as_deref() == Some(name) || chat.remote_name() == name)).map(|chat| chat.tab_id)
     }
 
-    fn remote_request(&mut self, args: &[String]) -> Result<Reply, String> {
+    pub(super) fn remote_request(&mut self, args: &[String]) -> Result<Reply, String> {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let open = |app: &Self, name: &str| {
             app.remote_tab(name)
@@ -616,7 +627,7 @@ impl App {
     }
 }
 
-enum Reply {
+pub(super) enum Reply {
     Text(String),
     /// Once this tab is done.
     After(u64),

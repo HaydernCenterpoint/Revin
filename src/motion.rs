@@ -101,6 +101,11 @@ pub fn menu_stay_open<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui
     )
 }
 
+/// Like [`menu_end`], but stays open on clicks inside.
+pub fn menu_end_stay_open<R>(anchor: &Response, width: f32, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    menu_with(anchor, width, PopupCloseBehavior::CloseOnClickOutside, Some(RectAlign::BOTTOM_END), add)
+}
+
 /// Smooth 0..1 open/close progress using the shared cubic-out curve.
 pub fn reveal(ctx: &Context, id: Id, open: bool) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, open, OPEN, easing::cubic_out)

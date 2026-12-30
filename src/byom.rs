@@ -2,7 +2,7 @@
 //! aicore speaks the same Agent Client Protocol as `devin acp`, so the chat UI
 //! drives it through an ordinary `Transport`.
 
-use crate::agent::ConfigChoice;
+use crate::agent::{ConfigChoice, RefreshClock};
 use aicore::acp::AgentConfig;
 use aicore::provider::{self, ProviderConfig, ProviderKind};
 use aicore::PermissionMode;
@@ -47,7 +47,13 @@ impl Default for AicorePrefs {
     }
 }
 
+pub type ModelSource = (String, String, String);
+
 impl AicorePrefs {
+    pub fn model_source(&self) -> ModelSource {
+        (self.provider.clone(), self.base_url.clone(), self.api_key_env.clone())
+    }
+
     pub fn kind(&self) -> ProviderKind {
         ProviderKind::parse(&self.provider).unwrap_or(ProviderKind::Anthropic)
     }
@@ -127,20 +133,57 @@ impl AicorePrefs {
     }
 }
 
-/// Lists the provider's models on a background thread ("Test connection").
+/// Discovered models belong to one provider, not to the saved manual list.
 #[derive(Default)]
 pub struct ModelProbe {
+    source: Option<ModelSource>,
+    clock: RefreshClock,
     rx: Option<Receiver<Result<Vec<String>, String>>>,
     pub models: Vec<String>,
     pub status: String,
 }
 
 impl ModelProbe {
+    pub fn choices(&self, prefs: &AicorePrefs) -> Vec<ConfigChoice> {
+        let mut choices = prefs.model_choices();
+        if self.source.as_ref() == Some(&prefs.model_source()) {
+            let manual = choices.len();
+            for id in &self.models {
+                if !choices[..manual].iter().any(|m| m.value == *id) {
+                    choices.push(ConfigChoice { value: id.clone(), name: id.clone(), ..Default::default() });
+                }
+            }
+        }
+        choices
+    }
+
+    fn select_source(&mut self, prefs: &AicorePrefs) {
+        if let Some((provider, base, key)) = &self.source
+            && (*provider != prefs.provider || *base != prefs.base_url || *key != prefs.api_key_env)
+        {
+            // Drop the receiver too: a delayed response from the old endpoint must not win.
+            *self = Self::default();
+        }
+    }
+
+    pub fn update(&mut self, ctx: &Context, prefs: &AicorePrefs, active: bool) {
+        self.select_source(prefs);
+        self.poll();
+        if active && !self.busy() && self.clock.due(ctx) && !prefs.needs_key() {
+            self.start(ctx.clone(), prefs);
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.rx.is_some()
     }
 
     pub fn start(&mut self, ctx: Context, prefs: &AicorePrefs) {
+        self.select_source(prefs);
+        if self.busy() {
+            return;
+        }
+        self.source = Some(prefs.model_source());
         let cfg = prefs.provider_config();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -152,17 +195,28 @@ impl ModelProbe {
         });
     }
 
-    pub fn poll(&mut self) {
+    fn poll(&mut self) {
         let Some(rx) = &self.rx else { return };
-        if let Ok(r) = rx.try_recv() {
-            self.rx = None;
-            match r {
-                Ok(mut models) => {
-                    models.sort();
-                    self.status = format!("Connected · {} models", models.len());
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Model lookup stopped".into()),
+        };
+        self.rx = None;
+        match result {
+            Ok(mut models) => {
+                models.retain(|m| !m.trim().is_empty());
+                models.sort();
+                models.dedup();
+                self.clock.finish(!models.is_empty());
+                self.status = format!("Connected · {} models", models.len());
+                if !models.is_empty() {
                     self.models = models;
                 }
-                Err(e) => self.status = format!("Failed: {e}"),
+            }
+            Err(e) => {
+                self.clock.finish(false);
+                self.status = format!("Failed: {e}");
             }
         }
     }
@@ -210,6 +264,24 @@ pub fn iso(secs: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_preserves_manual_choices_and_isolates_providers() {
+        let mut prefs = AicorePrefs { model: "mine".into(), models: vec!["extra".into()], ..Default::default() };
+        let mut probe = ModelProbe { source: Some(prefs.model_source()), ..Default::default() };
+        for result in [Ok(vec!["extra".into(), "new".into(), "new".into()]), Err("offline".into())] {
+            let (tx, rx) = mpsc::channel();
+            probe.rx = Some(rx);
+            tx.send(result).unwrap();
+            probe.poll();
+            let ids: Vec<_> = probe.choices(&prefs).into_iter().map(|m| m.value).collect();
+            assert_eq!(ids, ["mine", "extra", "new"]);
+        }
+        prefs.base_url = "https://other.invalid".into();
+        probe.update(&Context::default(), &prefs, false);
+        assert!(probe.models.is_empty());
+        assert_eq!(probe.choices(&prefs).len(), 2);
+    }
 
     #[test]
     fn prefs_round_trip_and_defaults() {

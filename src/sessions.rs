@@ -1,7 +1,10 @@
 //! A live tab retains its transport, working directory, composer and permission queue.
 mod connection;
-mod dictation;
+pub(crate) mod dictation;
 pub(super) mod panes;
+pub(crate) mod discord;
+pub(crate) mod groups;
+pub(crate) mod leaders;
 pub(crate) mod swarm;
 mod queue;
 pub(super) mod sleep;
@@ -43,6 +46,10 @@ pub struct Tab {
 }
 
 impl Tab {
+    pub(super) fn works_in(&self, folder: &Path) -> bool {
+        self.chatting && self.folder.starts_with(folder)
+    }
+
     pub(super) fn title(&self) -> &str {
         match self.page {
             Page::Settings(tab) => tab.title(),
@@ -371,13 +378,13 @@ impl App {
         if changes.failed && self.transport.is_none() {
             self.end_call();
         }
-        if !self.chat.permissions.is_empty()
+        if !self.desktop.focus.quiet && !self.chat.permissions.is_empty()
             && (self.view == View::Editor
                 || self.view == View::Browser && !self.desktop.browser.split)
         {
             self.goto_view(View::Sessions);
         }
-        if changes.finished
+        if changes.finished && !self.desktop.focus.quiet
             && !changes.failed
             && !self.chat.stopped
             && self
@@ -394,6 +401,7 @@ impl App {
             self.speaker.speak(&voice::speakable(body));
         }
         let visible = matches!(self.view, View::Sessions | View::Split);
+        let members = self.member_tabs();
         updates.push((&self.chat, &mut self.selected, changes, visible));
         for tab in &mut self.background {
             tab.terminal.poll();
@@ -439,10 +447,12 @@ impl App {
             }
             let p = &self.prefs.desktop;
             let status = if changes.failed && p.show_errors {
-                self.desktop.session_error = Some((
-                    format!("Session error · {}", chat.title),
-                    std::time::Instant::now(),
-                ));
+                if !self.desktop.focus.quiet {
+                    self.desktop.session_error = Some((
+                        format!("Session error · {}", chat.title),
+                        std::time::Instant::now(),
+                    ));
+                }
                 "Error"
             } else if changes.permission && !chat.permissions.is_empty() && p.show_permissions {
                 if chat.permissions.first().is_some_and(requests::is_question) {
@@ -450,15 +460,20 @@ impl App {
                 } else {
                     "Needs permission"
                 }
-            } else if changes.finished && !changes.failed && !chat.stopped && p.show_finished {
+            } else if changes.finished && !changes.failed && !chat.stopped && p.show_finished && !members.contains(&chat.tab_id) {
                 "Finished"
             } else {
                 continue;
             };
-            if p.system_alerts && !self.ctx.input(|i| i.focused) {
+            let quiet = self.desktop.focus.quiet;
+            let background = !self.ctx.input(|i| i.focused);
+            if quiet {
+                self.desktop.focus.record(chat.tab_id, status);
+            }
+            if !quiet && p.system_alerts && background {
                 platform::notify(&chat.title, status, p.alert_sound);
             }
-            if p.flash_window && !self.ctx.input(|i| i.focused) {
+            if !quiet && p.flash_window && background {
                 self.ctx
                     .send_viewport_cmd(ViewportCommand::RequestUserAttention(
                         UserAttentionType::Informational,
@@ -470,7 +485,7 @@ impl App {
                     tab_id: chat.tab_id,
                     title: chat.title.clone(),
                     status,
-                    read,
+                    read: read && !quiet && !background,
                 },
             );
             self.desktop.alerts.truncate(100);
@@ -614,6 +629,7 @@ impl App {
     // Explicit window tabs also retain empty composers and the current settings/tools page.
     fn park_tab(&mut self, page: Option<Page>) {
         if page.is_some()
+            || self.desktop.dictation.owns_draft(self.chat.tab_id)
             || self.chatting
             || !self.draft.is_empty()
             || !self.attachments.is_empty()
@@ -881,7 +897,7 @@ impl App {
         }
     }
 
-    pub(super) fn jump_to_tab(&mut self, id: u64) {
+    pub(crate) fn jump_to_tab(&mut self, id: u64) {
         if self.chat.tab_id == id {
             self.goto_view(View::Sessions);
             self.mark_read();
@@ -902,8 +918,13 @@ impl App {
         let query = self.search.to_lowercase();
         let reply = self.chat.last_reply();
         let mut share = None;
+        let mut led = self.leader_tabs();
+        led.extend(self.group_tabs());
         for (i, tab) in self.background.iter().enumerate() {
             let chat = &tab.chat;
+            if tab.chatting && (led.contains(&chat.tab_id) && query.is_empty() || self.is_led(&tab.folder)) {
+                continue;
+            }
             if !query.is_empty()
                 && !tab.title().to_lowercase().contains(&query)
                 && !chat.matches_text(&query)
@@ -1255,6 +1276,7 @@ impl App {
                     for alert in d.alerts.iter_mut() {
                         let st_lower = alert.status.to_ascii_lowercase();
                         let is_need = st_lower.contains("permission")
+                            || st_lower.contains("question")
                             || st_lower.contains("wait")
                             || st_lower.contains("need");
                         if (d.inbox_filter == 1 && alert.read)

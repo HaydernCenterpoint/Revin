@@ -137,7 +137,9 @@ pub(super) fn shimmer(ui: &Ui, at: Pos2, text: &str, font: FontId, time: f64) ->
 }
 
 /// The steps on a rail. Titles stand out and the text below them stays quiet.
-pub(super) fn show(ui: &mut Ui, text: &str, live: bool) {
+///
+/// `fade` is set while the text is coming in, to the characters that are new.
+pub(super) fn show(ui: &mut Ui, text: &str, live: bool, fade: Option<usize>) {
     const RAIL: f32 = 10.;
     let steps = steps(text);
     let count = steps.len();
@@ -164,7 +166,10 @@ pub(super) fn show(ui: &mut Ui, text: &str, live: bool) {
                     );
                 }
                 if !step.body.is_empty() {
-                    chat_markdown::show(ui, step.body, theme::fg2());
+                    match fade.filter(|_| i + 1 == count) {
+                        Some(fade) => chat_markdown::show_live(ui, step.body, theme::fg2(), fade),
+                        None => chat_markdown::show(ui, step.body, theme::fg2()),
+                    }
                 }
             });
         });
@@ -186,8 +191,39 @@ pub(super) fn show(ui: &mut Ui, text: &str, live: bool) {
         } else {
             p.circle_stroke(dot, 3.4, Stroke::new(1.4, theme::accent().gamma_multiply(0.8)));
         }
-        ui.add_space(8.);
+        ui.add_space(11.);
     }
+}
+
+/// The end of a thought, a few lines high, while it is being written. It closes when the thought is
+/// over.
+pub(super) fn peek(ui: &mut Ui, id: Id, text: &str, live: bool, fade: usize) {
+    const TALL: f32 = 66.;
+    let open = ui.ctx().animate_bool_with_time(id.with("open"), live, 0.24);
+    if open <= 0. {
+        return;
+    }
+    let body = steps(text).last().map_or("", |step| step.body);
+    // Only the last lines are in view, so only they are laid out.
+    let mut from = body.len().saturating_sub(1200);
+    while !body.is_char_boundary(from) {
+        from += 1;
+    }
+    if from > 0 {
+        from += body[from..].find('\n').map_or(0, |at| at + 1);
+    }
+    let known = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.);
+    let tall = ui.ctx().animate_value_with_time(id.with("tall"), known.min(TALL), 0.16);
+    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall * open), Sense::hover());
+    let inner = slot.with_min_x(slot.left() + 30.);
+    let top = inner.bottom() - ui.ctx().animate_value_with_time(id.with("top"), known, 0.16);
+    let area = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width() - 8., 10_000.));
+    let mut lines = ui.new_child(UiBuilder::new().id_salt(id).max_rect(area));
+    lines.shrink_clip_rect(slot);
+    lines.multiply_opacity(open * 0.85);
+    chat_markdown::show_live(&mut lines, &body[from..], theme::sub(), fade);
+    let height = if body.is_empty() { 0. } else { lines.min_size().y + 4. };
+    ui.data_mut(|data| data.insert_temp(id, height));
 }
 
 #[cfg(test)]

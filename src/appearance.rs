@@ -40,8 +40,8 @@ pub enum HomeBlock {
 }
 
 const HOME: [HomeBlock; 4] = [
-    HomeBlock::Activity,
     HomeBlock::Prompt,
+    HomeBlock::Activity,
     HomeBlock::Bots,
     HomeBlock::Cards,
 ];
@@ -124,7 +124,7 @@ pub fn code_text() -> f32 {
 /// Family names for interface text and code.
 pub fn families() -> (String, String) {
     let set = FAMILIES.read().unwrap();
-    set.clone().unwrap_or(("Inter".into(), "IBM Plex Mono".into()))
+    set.clone().unwrap_or(("Geist".into(), "Geist Mono".into()))
 }
 
 /// Pills and circles keep their shape; other corners follow the setting.
@@ -211,8 +211,8 @@ impl Look {
             font.as_ref().map_or(other.to_owned(), |f| f.family.clone())
         };
         *FAMILIES.write().unwrap() = Some((
-            name(&self.ui_font, "Inter"),
-            name(&self.code_font, "IBM Plex Mono"),
+            name(&self.ui_font, "Geist"),
+            name(&self.code_font, "Geist Mono"),
         ));
         REVISION.fetch_add(1, Ordering::Relaxed);
     }
@@ -490,8 +490,8 @@ impl App {
                 slider(ui, "How many", "Narrow windows show fewer", &mut crew.count, (1., 6.), 1.);
                 app_settings::switch(
                     ui,
-                    "Dress for winter",
-                    "Warm clothes and snowball fights from December to February and in the winter themes",
+                    "New Year outfits",
+                    "Wear party hats and crowns in the New Year themes",
                     &mut crew.season,
                 );
                 ui.add_space(6.);
@@ -538,12 +538,12 @@ impl App {
         }
         let look = &mut self.prefs.desktop.look;
         for (title, about, default, mono, choice) in [
-            ("Interface font", "Menus, messages and titles", "Inter", false, &mut look.ui_font),
-            ("Code font", "Code, diffs, the editor and Devin IDE", "IBM Plex Mono", true, &mut look.code_font),
+            ("Interface font", "Menus, messages and titles", "Geist", false, &mut look.ui_font),
+            ("Code font", guest::word("Code, diffs, the editor and Devin IDE", "Code, diffs and the editor"), "Geist Mono", true, &mut look.code_font),
         ] {
             let slot = settings_row(ui, title, about, 230.);
             let label = choice.as_ref().map_or(default, |f| f.family.as_str());
-            let button = ui.place(slot, Button::new(format!("{}   ▾", short(label, 26))));
+            let button = settings_ui::select(ui, slot, title, None, label);
             if button.clicked() {
                 page.query.clear();
             }
@@ -601,7 +601,7 @@ impl App {
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Tiếng Việt, The quick brown fox 0123456789").size(chat_markdown::text_size()));
+                ui.label(RichText::new("The quick brown fox jumps over the lazy dog 0123456789").size(chat_markdown::text_size()));
                 ui.label(RichText::new("fn main() { let x = 0O1lI != \"=>\"; }").monospace().size(code_text()));
             });
     }

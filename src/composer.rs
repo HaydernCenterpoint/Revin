@@ -19,8 +19,8 @@ impl Composer {
         } else {
             Self {
                 inset: 13.,
-                radius: 20,
-                min_input: if home { 68. } else { 54. },
+                radius: 14,
+                min_input: if home { 82. } else { 54. },
             }
         }
     }
@@ -30,7 +30,7 @@ impl Composer {
         if running_cloud {
             Self {
                 inset: 13.,
-                radius: 20,
+                radius: 14,
                 min_input: 54.,
             }
         } else {
@@ -51,7 +51,7 @@ impl Composer {
         input + self.inset * 2. + 28. + if attached { 40. } else { 0. }
     }
 
-    fn font() -> FontId {
+    pub(super) fn font() -> FontId {
         FontId::proportional(14.)
     }
 
@@ -181,16 +181,16 @@ impl App {
         let steers = self.chat.supports_steering && !self.prefs.desktop.queue;
         let queue_hint = running_cloud && !steers && !self.chat.stopped;
         let hint = match (desktop, home) {
-            (false, true) => "What should Devin work on?",
-            (false, false) => "Ask Devin a follow-up",
+            (false, true) => guest::word("What should Devin work on?", "What should the agent work on?"),
+            (false, false) => guest::word("Ask Devin a follow-up", "Ask a follow-up"),
             (true, true) if self.send_target() == SendTarget::Cloud => {
                 "Describe a task. Devin works on it in the cloud."
             }
-            (true, true) => "Describe a task for this computer.",
+            (true, true) => "Ask a question, describe a change, or drop a file here",
             _ if !self.chat.waiting && self.chat.supports_shell => "Ask a question or give direction, or run a !command",
             _ if !self.chat.waiting => "Ask a question or give direction",
             _ if !steers && !self.chat.stopped => "Send to the queue",
-            _ => "Guide Devin while it works",
+            _ => guest::word("Guide Devin while it works", "Guide the agent while it works"),
         };
         let enter_send = {
             let prompt_hint = if queue_hint { "Send to the queue (Ctrl+Enter)" } else { hint };
@@ -247,7 +247,7 @@ mod tests {
                 assert_eq!(cloud.toolbar_top(rect(Pos2::ZERO, width, 108.)), 67.);
             }
             for (width, home, height) in
-                [(351., false, 90.), (700., false, 108.), (700., true, 122.)]
+                [(351., false, 90.), (700., false, 108.), (700., true, 136.)]
             {
                 let layout = Composer::new(width, home);
                 assert_eq!(layout.height(ui, width, "", false, 0.), height);

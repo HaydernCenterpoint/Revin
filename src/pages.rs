@@ -30,19 +30,15 @@ fn input_box(ui: &mut Ui, r: Rect, text: &mut String, hint: &str) {
     );
 }
 
-fn page_header(ui: &mut Ui, area: Rect, icon: Icon, title: &str, badge: Option<&str>, subtitle: &str) -> Rect {
+pub(super) fn page_header(ui: &mut Ui, area: Rect, icon: Icon, title: &str, badge: Option<&str>, subtitle: &str) -> Rect {
     let bar = rect(area.min, area.width(), 74.);
-    let ic_c = pos2(bar.left() + 34., bar.top() + 30.);
-    ui.painter().circle_filled(
-        ic_c,
-        15.,
-        theme::primary().gamma_multiply(if theme::is_light() { 0.12 } else { 0.22 }),
-    );
-    snapicon::paint(ui.painter(), ic_c, icon, 15., theme::primary(), 0.);
-    let title_pos = pos2(bar.left() + 58., bar.top() + 26.);
-    ui.painter().text(title_pos, Align2::LEFT_CENTER, title, semi(19.), theme::fg());
+    let ic_c = pos2(bar.left() + 40., bar.center().y);
+    ui.painter().rect_filled(Rect::from_center_size(ic_c, Vec2::splat(40.)), 11, theme::primary().gamma_multiply(0.12));
+    snapicon::paint(ui.painter(), ic_c, icon, 20., theme::primary(), 0.);
+    let title_pos = pos2(bar.left() + 73., bar.center().y - if subtitle.is_empty() { 0. } else { 10. });
+    ui.painter().text(title_pos, Align2::LEFT_CENTER, title, semi(22.), theme::fg());
     if let Some(b) = badge {
-        let tw = text_width(ui, title, semi(19.));
+        let tw = text_width(ui, title, semi(22.));
         let bw = text_width(ui, b, semi(10.5)) + 14.;
         let br = rect(pos2(title_pos.x + tw + 10., title_pos.y - 9.), bw, 18.);
         ui.painter().rect_filled(br, 99, theme::green().gamma_multiply(0.18));
@@ -50,11 +46,11 @@ fn page_header(ui: &mut Ui, area: Rect, icon: Icon, title: &str, badge: Option<&
     }
     text_fit(
         ui,
-        pos2(bar.left() + 58., bar.top() + 41.),
+        pos2(title_pos.x, bar.top() + 42.),
         subtitle,
         12.5,
         theme::fg2(),
-        (bar.width() - 320.).max(160.),
+        (bar.width() - 350.).max(80.),
     );
     ui.painter().line_segment(
         [bar.left_bottom(), bar.right_bottom()],
@@ -210,7 +206,7 @@ impl App {
             Icon::GitPr,
             "Review",
             None,
-            "Pull requests from GitHub and Devin Cloud",
+            guest::word("Pull requests from GitHub and Devin Cloud", "Pull requests from GitHub"),
         );
 
         let mut all_prs: Vec<cloud::CloudPr> = Vec::new();
@@ -393,7 +389,7 @@ impl App {
                     if !pr.url.is_empty() && ui.add(Button::new(RichText::new("Open on GitHub").color(theme::on_primary())).fill(theme::primary()).corner_radius(7)).clicked() {
                         cloud::open_url(&pr.url);
                     }
-                    if !pr.url.is_empty() && ui.add(Button::new("Start Devin review").corner_radius(7)).clicked() {
+                    if !pr.url.is_empty() && ui.add(Button::new(guest::word("Start Devin review", "Start review")).corner_radius(7)).clicked() {
                         start_pr_review = Some(pr.clone());
                     }
                     if !pr.url.is_empty() && ui.add(Button::new("Copy link").corner_radius(7)).clicked() {

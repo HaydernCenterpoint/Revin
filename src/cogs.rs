@@ -290,17 +290,9 @@ pub fn icon_png(icon: snapicon::Icon, color: usize) -> Option<Vec<u8>> {
     let radius = side * 0.48;
     let c = COLORS[color % COLORS.len()];
     let ink = [c.r() as f32, c.g() as f32, c.b() as f32];
-    let scale = radius * 1.05 * 1.18 / 24.;
-    let place = |p: [f32; 2]| vec2(p[0] - 12., p[1] - 12.) * scale;
-    let (lines, dots) = snapicon::geometry(icon);
-    let segments: Vec<(Vec2, Vec2)> = lines
-        .iter()
-        .flat_map(|(points, closed)| {
-            let end = if *closed { points.first() } else { None };
-            let ends = points.iter().skip(1).chain(end);
-            points.iter().zip(ends).map(|(a, b)| (place(*a), place(*b)))
-        })
-        .collect();
+    let glyph = snapicon::raster(icon, (radius * 1.23) as u32, Color32::WHITE, 0.)?;
+    let width = glyph.resolution()[0] as u32;
+    let start = (PIXELS - width) / 2;
     let image = image::RgbaImage::from_fn(PIXELS, PIXELS, |x, y| {
         let at = vec2(x as f32 + 0.5, y as f32 + 0.5) - Vec2::splat(side * 0.5);
         let mut p = image::Rgba([0; 4]);
@@ -308,17 +300,10 @@ pub fn icon_png(icon: snapicon::Icon, color: usize) -> Option<Vec<u8>> {
         // A dark disc keeps the icon legible on any background.
         blend(&mut p, ink.map(|v| 24. + v * 0.22), coverage(rim));
         blend(&mut p, ink, 0.65 * coverage((rim + 4.).abs() - 4.));
-        let mut d = f32::MAX;
-        for &(a, b) in &segments {
-            let ab = b - a;
-            let t = ((at - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0., 1.);
-            d = d.min((at - a - ab * t).length());
+        if (start..start + width).contains(&x) && (start..start + width).contains(&y) {
+            let index = ((y - start) * width + x - start) as usize;
+            blend(&mut p, ink, glyph.pixels()[index].a() as f32 / 255.);
         }
-        let mut line = d - scale * 0.86;
-        for &(pos, r) in &dots {
-            line = line.min((at - place(pos)).length() - r * scale);
-        }
-        blend(&mut p, ink, coverage(line));
         p
     });
     encode(image)

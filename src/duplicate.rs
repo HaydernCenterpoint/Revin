@@ -82,7 +82,7 @@ impl Chat {
 }
 
 /// A checkout of the last commit for one copy. Returns the folder that matches `folder` in it.
-fn checkout(folder: &Path, name: &str) -> Result<PathBuf, String> {
+pub(super) fn checkout(folder: &Path, name: &str) -> Result<PathBuf, String> {
     let prefix = sessions::swarm::git(folder, &["rev-parse", "--show-prefix"])?;
     let root = workspaces::local_worktree(folder.to_owned(), name.to_owned())?;
     Ok(root.join(prefix))

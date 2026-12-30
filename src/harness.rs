@@ -6,6 +6,21 @@ use model_picker::SendTarget;
 use snapicon::Icon;
 
 const ROW: f32 = 46.;
+const GROUP_ROW: f32 = 38.;
+
+fn list_space(room: f32, groups: f32, history: f32) -> [f32; 2] {
+    // Share overflow equally, but never reserve empty rows for a short list.
+    let half = room / 2.;
+    [groups.min(room - history.min(half)), history.min(room - groups.min(half))]
+}
+
+#[test]
+fn team_dropdowns_fit_their_contents_before_splitting() {
+    assert_eq!(list_space(600., 38., 0.), [38., 0.]);
+    assert_eq!(list_space(600., 38., 900.), [38., 562.]);
+    assert_eq!(list_space(600., 900., 900.), [300., 300.]);
+    assert_eq!(list_space(600., 900., 0.), [600., 0.]);
+}
 /// Height of the strip under the Home composer that says where a task runs.
 pub(super) const TRAY_H: f32 = 42.;
 pub(super) const BOTS_H: f32 = 100.;
@@ -205,27 +220,200 @@ impl App {
         }
     }
 
-    pub(super) fn home_header(&mut self, ui: &mut Ui, composer: Rect) {
-        let y = composer.top() - 32.;
-        art::revin_logo_sized(
-            ui.painter(),
-            pos2(composer.left() + 11., y),
-            22.,
-            theme::fg(),
+    pub(super) fn task_starters(&mut self, ui: &mut Ui, origin: Pos2) {
+        let mut x = origin.x;
+        for (icon, label, prompt) in [
+            (Icon::BookOpen, "Explain project", "Explain this project's structure, entry points and how to run it locally."),
+            (Icon::GitBranch, "Review changes", "Review the current changes for regressions and missing tests. Cite the relevant files."),
+            (Icon::Bug, "Find a bug", "Help me diagnose this issue. Here is what I expected and what happened instead: "),
+        ] {
+            let width = text_width(ui, label, semi(13.)) + 46.;
+            let r = rect(pos2(x, origin.y), width, 44.);
+            let resp = hit(ui, r, label).on_hover_text(prompt);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+            let chip = r.shrink2(vec2(0., 5.));
+            ui.painter().rect_filled(chip, 9, theme::tint(7));
+            ui.painter().rect_filled(chip, 9, motion::hover_fill(ui.ctx(), &resp, 16));
+            focus_outline(ui.painter(), chip, 9, &resp);
+            art::icon_resp(ui, r.left_center() + vec2(17., 0.), icon, 15., theme::primary(), &resp);
+            ui.painter().text(r.left_center() + vec2(33., 0.), Align2::LEFT_CENTER, label, semi(13.), theme::fg2());
+            if resp.clicked() {
+                if !self.draft.is_empty() && !self.draft.ends_with('\n') { self.draft.push('\n'); }
+                self.draft.push_str(prompt);
+                self.focus_prompt = true;
+                ui.ctx().request_repaint();
+            }
+            x += width + 8.;
+        }
+    }
+
+    pub(super) fn team_list_heights(&self, ui: &Ui, room: f32, people: usize, sessions: usize) -> [f32; 2] {
+        let [groups, history] = self.desktop.team_lists;
+        let wanted = list_space(
+            room.max(184.),
+            if groups && people > 0 { self.prefs.groups.len() as f32 * GROUP_ROW } else { 0. },
+            if history { sessions.max(1) as f32 * ROW } else { 0. },
         );
+        std::array::from_fn(|i| ui.ctx().animate_value_with_time(Id::unique(("team_height", i)), wanted[i], motion::OPEN))
+    }
+
+    pub(super) fn workspace_dock(&mut self, ui: &mut Ui, area: Rect, people: usize, side: bool, heights: [f32; 2]) {
+        let p = ui.painter().clone();
+        if !side {
+            p.hline(area.x_range(), area.top(), Stroke::new(1., theme::border()));
+        }
+        let mut y = area.top() + 20.;
+        let title = if self.guest() { "Workspace" } else { "Your team" };
+        p.text(pos2(area.left() + 10., y), Align2::LEFT_CENTER, title, semi(15.), theme::fg());
+        if !self.guest() {
+            let more = rect(pos2(area.right() - 72., y - 15.), 72., 30.);
+            let resp = hit(ui, more, "manage_team");
+            p.rect_filled(more, 7, motion::hover_fill(ui.ctx(), &resp, 14));
+            p.text(more.center(), Align2::CENTER_CENTER, "Manage", semi(12.), theme::primary());
+            if resp.clicked() { self.goto_view(View::Leaders); }
+        }
+        y += 20.;
+        let mut open = None;
+        for (i, leader) in self.prefs.leaders.iter().take(people).enumerate() {
+            let t = motion::appear_after(ui.ctx(), Id::unique(("dock", &leader.id)), i as f32 * 0.04, 0.24);
+            let row = rect(pos2(area.left(), y), area.width(), 50.);
+            let resp = hit(ui, row, &format!("dock_{}", leader.id)).on_hover_text(format!("Chat with {}", leader.name));
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &leader.name));
+            p.rect_filled(row, 10, motion::hover_fill(ui.ctx(), &resp, 14));
+            focus_outline(&p, row, 10, &resp);
+            let at = row.left_center() + vec2(27., 0.);
+            leaders_page::paint_face(ui, leader, at, 17. + motion::hover(ui.ctx(), &resp), self.leader_mood(&leader.id));
+            let text = at + vec2(28. + 6. * (1. - t), 0.);
+            let model = self.leader_model_label(leader);
+            centered_label(ui, text - vec2(0., 9.), &leader.name, semi(14.), theme::fg().gamma_multiply(t), row.width() - 68.);
+            centered_label(ui, text + vec2(0., 10.), model, FontId::proportional(12.), theme::sub().gamma_multiply(t), row.width() - 68.);
+            if resp.clicked() { open = Some(leader.id.clone()); }
+            y += 52.;
+        }
+        if let Some(id) = open { self.open_leader(&id, false); }
+        y += 9.;
+        p.hline(area.x_range(), y, Stroke::new(1., theme::border_subtle()));
+        let first = if self.guest() { (Icon::Code, "Open editor") }
+            else if people == 0 { (Icon::Plus, "Create a leader") }
+            else { (Icon::Users, "Group chats") };
+        let mut expanded = self.desktop.team_lists;
+        if people == 0 { expanded[0] = false; }
+        for (i, (icon, label)) in [first, (Icon::History, "History sessions")].into_iter().enumerate() {
+            let row = rect(pos2(area.left(), y + 4.), area.width(), 44.);
+            let has_action = i == 1 || people > 0;
+            let mut toggle = row;
+            if has_action {
+                toggle.max.x -= 32.;
+                let action = Rect::from_center_size(row.right_center() - vec2(15., 0.), Vec2::splat(28.));
+                let (glyph, hint) = if i == 0 { (Icon::Plus, "New group chat") } else { (Icon::ExternalLink, "Open sessions board") };
+                let button = hit(ui, action, hint).on_hover_text(hint);
+                button.widget_info(|| WidgetInfo::labeled(Role::Button, true, hint));
+                art::icon_resp(ui, action.center(), glyph, if i == 0 { 16. } else { 13. }, theme::fg2(), &button);
+                if button.clicked() {
+                    if i == 0 { self.new_group(); } else { self.goto_view(View::Board); }
+                }
+            }
+            let resp = hit(ui, toggle, label);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+            art::icon_resp(ui, row.left_center() + vec2(18., 0.), icon, 16., theme::fg2(), &resp);
+            centered_label(ui, row.left_center() + vec2(36., 0.), label, semi(13.), theme::fg(), toggle.width() - 60.);
+            let turn = ui.ctx().animate_bool_with_time(resp.id.with("turn"), expanded[i], motion::OPEN);
+            let angle = turn * std::f32::consts::FRAC_PI_2;
+            art::chevron(&p, toggle.right_center() - vec2(12., 0.), vec2(angle.cos(), angle.sin()), theme::sub());
+            if resp.clicked() {
+                if i == 0 && self.guest() {
+                    self.toggle_editor();
+                } else if i == 0 && people == 0 {
+                    self.new_leader();
+                    self.goto_view(View::Leaders);
+                } else if i == 0 && self.prefs.groups.is_empty() {
+                    self.new_group();
+                } else {
+                    self.desktop.team_lists[i] = !expanded[i];
+                    ui.ctx().request_repaint();
+                }
+            }
+            y += 44.;
+            let list_h = heights[i];
+            if list_h >= 1. {
+                let bounds = rect(row.left_bottom(), row.width(), list_h);
+                self.team_list(ui, bounds, i == 0);
+                y += list_h;
+                if i == 0 { p.hline(area.x_range(), bounds.bottom(), Stroke::new(1., theme::border_subtle())); }
+            }
+        }
+    }
+
+    fn team_list(&mut self, ui: &mut Ui, bounds: Rect, groups: bool) {
+        let key = if groups { "dock_groups" } else { "dock_sessions" };
+        let mut list = child(ui, bounds, key);
+        list.shrink_clip_rect(bounds);
+        list.spacing_mut().item_spacing.y = 0.;
+        let scroll = ScrollArea::vertical().id_salt(key).auto_shrink([false, false]);
+        if groups {
+            let mut open = None;
+            scroll.show_rows(&mut list, GROUP_ROW, self.prefs.groups.len(), |ui, visible| {
+                for index in visible {
+                    let group = &self.prefs.groups[index];
+                    let (r, response) = hover_row(ui, GROUP_ROW);
+                    let at = r.left_center();
+                    for (i, leader) in self.prefs.leaders.iter().filter(|l| group.members.contains(&l.id)).take(2).enumerate() {
+                        leaders_page::paint_face(ui, leader, at + vec2(16. + i as f32 * 10., 0.), 10., self.group_mood(&group.id, &leader.id));
+                    }
+                    centered_label(ui, at + vec2(44., 0.), &group.name, FontId::proportional(13.), theme::fg2(), r.width() - 52.);
+                    if response.on_hover_text(&group.name).clicked() { open = Some(group.id.clone()); }
+                }
+            });
+            if let Some(id) = open { self.open_group(&id); }
+        } else {
+            let entries = self.entries();
+            let mut open = None;
+            if entries.is_empty() {
+                centered_label(&list, bounds.left_center() + vec2(36., 0.), "No sessions yet", FontId::proportional(12.), theme::sub(), bounds.width() - 44.);
+                return;
+            }
+            scroll.show_rows(&mut list, ROW, entries.len(), |ui, visible| {
+                for index in visible {
+                    let entry = &entries[index];
+                    if row(ui, entry, self.selected.as_ref() == Some(&entry.sel), ROW) {
+                        open = Some(entry.clone());
+                    }
+                }
+            });
+            if let Some(entry) = open { self.open_entry(entry); }
+        }
+    }
+
+    pub(super) fn home_header(&mut self, ui: &mut Ui, composer: Rect) {
+        let wide = composer.width() >= 476.;
+        let y = composer.top() - if wide { 44. } else { 35. };
         let title = if matches!(self.selected, Some(Selection::Draft(_))) {
             "Draft"
         } else {
-            "Revin"
+            "New session"
         };
-        ui.painter().text(
-            pos2(composer.left() + 28., y),
-            Align2::LEFT_CENTER,
-            title,
-            semi(21.),
-            theme::fg(),
-        );
-        self.target_switch(ui, pos2(composer.right(), y));
+        let room = composer.width() - if self.guest() { 0. } else { 152. };
+        if let Some(provider) = self.provider_workspace().filter(|_| title == "New session" && room >= 160.) {
+            let size = if wide { 27. } else { 20. };
+            self.paint_agent(ui, pos2(composer.left() + size / 2., y), size, &self.prefs.selected_acp_agent, provider);
+            let title = if self.prefs.selected_acp_agent == "codex-acp" { "ChatGPT" } else { provider };
+            centered_label(ui, pos2(composer.left() + size + 10., y), title, semi(if wide { 22. } else { 17. }), theme::fg(), (room - size - 10.).min(175.));
+        } else if room >= 116. {
+            centered_label(ui, pos2(composer.left(), y), title, semi(if wide { 29. } else { 18. }), theme::fg(), room);
+        } else {
+            art::revin_logo_sized(ui.painter(), pos2(composer.left() + 12., y), 23., theme::primary());
+        }
+        if wide {
+            if composer.width() >= 580. && !self.prefs.desktop.look.mascots.on {
+                art::switchyard(ui, rect(pos2(composer.left() + 216., y - 20.), composer.width() - 398., 40.), "task_tracks");
+            }
+            let project = model_picker::folder_name(&self.folder);
+            let caption = if self.cloud_mode && !self.aicore_mode { "Devin Cloud" } else { &project };
+            centered_label(ui, pos2(composer.left(), y + 25.), caption, FontId::monospace(12.), theme::sub(), room.min(206.));
+        }
+        if !self.guest() {
+            self.target_switch(ui, pos2(composer.right(), y));
+        }
     }
 
     /// Cloud or Local. The thumb glides and the rest of the composer follows on the same frame.
@@ -377,7 +565,7 @@ impl App {
     }
 
     fn local_tray(&mut self, ui: &mut Ui, x: &mut f32, end: f32, y: f32) {
-        let Some(place) = tray_button(ui, x, end, y, Icon::Monitor, "Local", true, "Where the agent works") else {
+        let Some(place) = tray_button(ui, x, end, y, Icon::Computer, "Local", true, "Where the agent works") else {
             return;
         };
         motion::menu(&place, 236., |ui| {
@@ -396,9 +584,11 @@ impl App {
         } else {
             format!("{} · {}", folder.display(), self.git.info.branch)
         };
-        let name = model_picker::folder_name(&folder);
+        let more = self.linked_folders();
+        let name = folders::label(&folder, more.len());
+        let tip = more.iter().fold(tip, |tip, dir| format!("{tip}\n+ {}", dir.display()));
         if let Some(button) = tray_button(ui, x, end, y, Icon::Folder, &name, false, &tip) {
-            let action = model_picker::show_folder_menu(&button, &folder, &self.prefs.recent_folders);
+            let action = model_picker::show_folder_menu(&button, &folder, &more, &self.prefs.recent_folders);
             self.apply_folder_action(action);
         }
         let aicore = self.aicore_mode;
@@ -416,7 +606,7 @@ impl App {
             agents
                 .iter()
                 .find(|(id, _)| *id == picked)
-                .map_or("Devin Local", |(_, name)| name)
+                .map_or(if picked.is_empty() { "Devin Local" } else { "Agent unavailable" }, |(_, name)| name)
         };
         if !agents.is_empty() {
             self.load_agent_icons();
@@ -436,15 +626,17 @@ impl App {
         let shown = if aicore { "aicore" } else { &picked };
         paint(ui, logo_at, shown, current);
         let mut choice = None;
+        let guest = self.guest();
+        let mut add = false;
         motion::menu(&button, 236., |ui| {
-            let devin = !aicore && !agents.iter().any(|(id, _)| *id == picked);
+            let devin = !aicore && picked.is_empty();
             let row = |ui: &mut Ui, id: &str, name: &str, on: bool| {
                 let at = pos2(ui.max_rect().left() + 15., ui.cursor().top() + 15.);
                 let clicked = menu_row(ui, None, name, on);
                 paint(ui, at, id, name);
                 clicked
             };
-            if row(ui, "devin", "Devin Local", devin) {
+            if !guest && row(ui, "devin", "Devin Local", devin) {
                 choice = Some((SendTarget::Local, String::new()));
                 ui.close();
             }
@@ -458,7 +650,16 @@ impl App {
                 choice = Some((SendTarget::Aicore, picked.clone()));
                 ui.close();
             }
+            ui.separator();
+            if menu_row(ui, Icon::Plus, "Add an agent…", false) {
+                add = true;
+                ui.close();
+            }
         });
+        if add {
+            settings_ui::open_part(ui.ctx(), account::SettingsTab::Desktop, "Agents");
+            self.open_settings(account::SettingsTab::Desktop);
+        }
         if aicore && self.prefs.aicore.needs_key()
             && tray_button(ui, x, end, y, Icon::ShieldOff, "Add an API key", false, "aicore has no API key")
                 .is_some_and(|r| r.clicked())
@@ -550,7 +751,7 @@ impl App {
 
 /// A quiet button in the composer tray. Advances `x`, or returns `None` when it does not fit.
 #[allow(clippy::too_many_arguments)]
-fn tray_button(
+pub(super) fn tray_button(
     ui: &mut Ui,
     x: &mut f32,
     end: f32,
@@ -572,7 +773,7 @@ fn tray_button(
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let ink = theme::sub().lerp_to_gamma(theme::fg(), motion::hover(ui.ctx(), &resp));
     if let Some(icon) = icon.into() {
-        snapicon::paint(ui.painter(), pos2(r.left() + 15., y), icon, 14., ink, 0.);
+        art::icon_resp(ui, pos2(r.left() + 15., y), icon, 14., ink, &resp);
     }
     ui.painter().text(
         pos2(r.left() + 28., y),
@@ -591,7 +792,7 @@ fn menu_row(ui: &mut Ui, icon: impl Into<Option<Icon>>, label: &str, selected: b
     let (r, resp) = hover_row(ui, 30.);
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     if let Some(icon) = icon.into() {
-        snapicon::paint(ui.painter(), pos2(r.left() + 15., r.center().y), icon, 13.5, theme::fg2(), 0.);
+        art::icon_resp(ui, pos2(r.left() + 15., r.center().y), icon, 13.5, theme::fg2(), &resp);
     }
     centered_label(
         ui,
@@ -602,7 +803,7 @@ fn menu_row(ui: &mut Ui, icon: impl Into<Option<Icon>>, label: &str, selected: b
         r.width() - 60.,
     );
     if selected {
-        snapicon::paint(ui.painter(), pos2(r.right() - 14., r.center().y), Icon::Check, 12., theme::fg(), 0.);
+        art::icon_resp(ui, pos2(r.right() - 14., r.center().y), Icon::Check, 12., theme::fg(), &resp);
     }
     resp.clicked()
 }

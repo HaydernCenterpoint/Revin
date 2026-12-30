@@ -445,7 +445,7 @@ pub fn parse_bot_inbox(board_val: &Value, item_sessions_val: Option<&Value>) -> 
             status_label: labels.get(&status_id).cloned().unwrap_or_else(|| status_id.clone()),
             status_category: categories.get(&status_id).cloned().unwrap_or_default(),
             ticket_id,
-            title: t["title"].as_str().unwrap_or("Untitled").to_string(),
+            title: crate::import::plain_title(t["title"].as_str().unwrap_or("Untitled")).to_string(),
             status_id,
             priority: t["priority"].as_i64().unwrap_or(0),
             created_at: t["created_at"].as_str().unwrap_or_default().to_string(),
@@ -520,7 +520,7 @@ pub fn parse_session_info(v: &Value) -> Option<CloudSession> {
     Some(CloudSession {
         pinned: v["is_pinned"].as_bool().unwrap_or(false),
         id: id.to_string(),
-        title: v["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(id).to_string(),
+        title: v["title"].as_str().filter(|s| !s.is_empty()).map_or(id, crate::import::plain_title).to_string(),
         updated_at: v["updated_at"].as_str().or_else(|| v["created_at"].as_str()).unwrap_or_default().to_string(),
         done: v["is_done"].as_bool().unwrap_or_else(|| v["status"].as_str().is_some_and(|s| matches!(s, "done" | "finished" | "completed"))),
         acus: v["acu_usage"].as_f64().or_else(|| v["acus"].as_f64()).unwrap_or(0.),

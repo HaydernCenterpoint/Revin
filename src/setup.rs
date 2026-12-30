@@ -24,13 +24,17 @@ pub struct Setup {
 }
 
 pub const SIZE: [f32; 2] = [720., 440.];
-const FILES: [&str; 6] = [
+const FILES: [&str; 10] = [
     "Revin.exe",
     "WebView2Loader.dll",
     "LICENSE-models.txt",
     "LICENSE-freefall.txt",
     "LICENSE-lucide-animated.txt",
     "LICENSE-material-icon-theme.txt",
+    "LICENSE-tonal.txt",
+    "LICENSE.txt",
+    "Geist-OFL.txt",
+    "GeistMono-OFL.txt",
 ];
 const UNINSTALL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Revin";
 
@@ -151,7 +155,7 @@ fn install(desktop: bool, update: bool, report: impl Fn(f32, &'static str)) -> R
         if from.is_file() {
             place(&from, &target.join(name)).map_err(|e| format!("Could not copy {name}: {e}"))?;
         }
-        report(0.6 - i as f32 * 0.1, "Copying Revin");
+        report(0.6 - 0.5 * i as f32 / (FILES.len() - 1) as f32, "Copying Revin");
     }
     let exe = target.join(FILES[0]);
     if !update {
@@ -171,6 +175,10 @@ fn install(desktop: bool, update: bool, report: impl Fn(f32, &'static str)) -> R
         ("UninstallString", &remove),
     ] {
         run("reg", &["add", UNINSTALL, "/v", name, "/t", "REG_SZ", "/d", value, "/f"])?;
+    }
+    #[cfg(windows)]
+    for command in characters::register(&path) {
+        run("reg", &command.iter().map(String::as_str).collect::<Vec<_>>())?;
     }
     for name in ["NoModify", "NoRepair"] {
         run("reg", &["add", UNINSTALL, "/v", name, "/t", "REG_DWORD", "/d", "1", "/f"])?;
@@ -197,6 +205,7 @@ pub fn uninstall() {
             -ErrorAction SilentlyContinue}";
         let _ = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", LINKS]);
         let _ = run("reg", &["delete", UNINSTALL, "/f"]);
+        let _ = run("reg", &["delete", r"HKCU\Software\Classes\revin", "/f"]);
         // This program is still running, so a helper removes it a moment later. `rmdir` only
         // removes the folder when nothing else is in it.
         let dir = install_dir();

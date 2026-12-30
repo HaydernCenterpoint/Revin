@@ -1,5 +1,6 @@
 //! Native Devin Bots workspace: cloud bots, local aicore bots, inbox tickets and voice/chat composer.
 use super::*;
+use action_rows::Mark;
 use cogs::Mood;
 use agent::ChatItem;
 use bots::LocalBot;
@@ -716,33 +717,6 @@ fn group_bot_sessions(
     (groups, done)
 }
 
-fn paint_grid_icon(p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let gap = size * 0.16;
-    let cell = (size - gap) * 0.5;
-    let start = c - Vec2::splat(size * 0.5);
-    for row in 0..2 {
-        for col in 0..2 {
-            let pos = start + vec2(col as f32 * (cell + gap), row as f32 * (cell + gap));
-            p.rect_stroke(
-                Rect::from_min_size(pos, Vec2::splat(cell)),
-                1.4,
-                Stroke::new(1.2, color),
-                StrokeKind::Inside,
-            );
-        }
-    }
-}
-
-fn paint_star_icon(p: &Painter, c: Pos2, r: f32, color: Color32) {
-    let mut pts = Vec::with_capacity(10);
-    for i in 0..10 {
-        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.;
-        let rad = if i % 2 == 0 { r } else { r * 0.44 };
-        pts.push(c + vec2(angle.cos() * rad, angle.sin() * rad));
-    }
-    p.add(Shape::closed_line(pts, Stroke::new(1.2, color)));
-}
-
 pub(super) fn bot_accent(bot: Option<&cloud::Bot>) -> Color32 {
     bot.and_then(|b| cloud::extract_bot_accent_rgb(&b.avatar_url))
         .map(|[r, g, b]| Color32::from_rgb(r, g, b))
@@ -806,7 +780,7 @@ fn cog_caption(cog: usize, tab: u8) -> &'static str {
 }
 
 /// A picture cropped to a square of at most 512 pixels.
-fn square_png(path: &Path) -> Option<Vec<u8>> {
+pub(super) fn square_png(path: &Path) -> Option<Vec<u8>> {
     let image = image::load_from_memory(&fs::read(path).ok()?).ok()?;
     let side = image.width().min(image.height());
     let (x, y) = ((image.width() - side) / 2, (image.height() - side) / 2);
@@ -1244,13 +1218,28 @@ impl App {
                 art::revin_logo_sized(ui.painter(), center.center(), 44., theme::desktop_card());
                 self.bot_loading_preview(ui, center);
             } else {
-                ui.painter().text(center.center(), Align2::CENTER_CENTER,
-                    "Select or create a bot", semi(14.), theme::sub());
+                let width = (center.width() - 32.).clamp(180., 360.);
+                let start = center.center() - vec2(width / 2., 38.);
+                art::switchyard(ui, rect(start - vec2(0., 80.), width, 56.), "bot_tracks");
+                self.provider_start(ui, start, width);
             }
         } else {
             self.bot_chat_area(ui, center, area.width() < 520.);
         }
         self.bot_modals(ui, area);
+    }
+
+    fn bot_actions(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 2.;
+        if action_rows::row(ui, "new_profile", Mark::Symbol(Icon::Bot), "New provider bot", "Give a connected agent a role", false).clicked() {
+            self.edit_provider_bot(None);
+        }
+        if action_rows::row(ui, "connect", Mark::Symbol(Icon::Link), "Connect an agent", "Add Codex, Claude Code or Grok", false).clicked() {
+            self.connect_bot_agent();
+        }
+        if action_rows::row(ui, "local_bot", Mark::Symbol(Icon::Terminal), "Devin or local bot", "Start from a bot template", false).clicked() {
+            self.open_create_bot_wizard();
+        }
     }
 
     fn loading_bots(&self) -> bool {
@@ -1308,6 +1297,7 @@ impl App {
 
     fn bots_sidebar(&mut self, ui: &mut Ui, r: Rect, narrow: bool) {
         ui.painter().rect_filled(r, 0, theme::bg());
+        ui.painter().rect_filled(r, 0, theme::tint(4));
         ui.painter().line_segment(
             [r.right_top(), r.right_bottom()],
             Stroke::new(1., theme::border_subtle()),
@@ -1329,7 +1319,7 @@ impl App {
                 pos2(header.left() + 3., header.center().y),
                 Align2::LEFT_CENTER,
                 "Bots",
-                semi(14.),
+                semi(18.),
                 theme::fg(),
             );
         }
@@ -1342,34 +1332,32 @@ impl App {
         if gallery.hovered() {
             ui.painter().rect_filled(gallery_r, 6, theme::tint(14));
         }
-        paint_grid_icon(
-            ui.painter(),
-            gallery_r.center(),
-            11.5,
-            if gallery.hovered() { theme::fg() } else { theme::fg2() },
-        );
+        art::icon_resp(ui, gallery_r.center(), Icon::Grid, 13., theme::fg2(), &gallery);
         if gallery.clicked() {
             self.open_create_bot_wizard();
         }
         x -= 29.;
         let new_r = Rect::from_center_size(pos2(x, header.center().y), vec2(26., 26.));
-        if icon_button(ui, new_r, Icon::Plus, "New bot", "bots_new").clicked() {
-            self.open_create_bot_wizard();
-        }
+        let add = icon_button(ui, new_r, Icon::Plus, "New bot", "bots_new");
+        motion::menu(&add, 308., |ui| self.bot_actions(ui));
         let mut refresh = false;
         let mut toggle_settings = false;
         let mut manage_local = false;
-        motion::menu_stay_open(&more, 190., |ui| {
-            if ui.button("Refresh bots").clicked() {
+        motion::menu_stay_open(&more, 228., |ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            if action_rows::row(ui, "refresh", Mark::Symbol(Icon::Refresh), "Refresh bots", "", false).clicked() {
                 refresh = true;
                 ui.close();
             }
-            if ui.button("Bot settings").clicked() {
+            if action_rows::row(ui, "settings", Mark::Symbol(Icon::Settings), "Bot settings", "", false).clicked() {
                 toggle_settings = true;
                 ui.close();
             }
-            ui.checkbox(&mut self.bots_page.show_archived, "Show archived bots");
-            if ui.button("Manage local bots").clicked() {
+            if action_rows::row(ui, "archive", Mark::Symbol(Icon::History), "Archived bots", "", self.bots_page.show_archived).clicked() {
+                self.bots_page.show_archived ^= true;
+            }
+            ui.separator();
+            if action_rows::row(ui, "manage", Mark::Symbol(Icon::Sliders), "Manage local bots", "", false).clicked() {
                 manage_local = true;
                 ui.close();
             }
@@ -1391,6 +1379,9 @@ impl App {
         let mut body_ui = child(ui, body_r, "bots_sidebar_body");
         body_ui.spacing_mut().scroll.bar_outer_margin = 1.;
         scroll_column(&mut body_ui, ScrollArea::vertical(), body_r.width() - 16., |ui| {
+            if !self.bots_page.show_archived {
+                self.provider_bot_list(ui);
+            }
             if self.loading_bots() {
                 let fill = theme::desktop_card();
                 ui.spacing_mut().item_spacing.y = 6.;
@@ -1426,6 +1417,9 @@ impl App {
             let mut select_cloud: Option<String> = None;
             let mut select_local: Option<LocalBot> = None;
 
+            let has_bots = self.cloud.snap.bots.iter().any(|b| !b.hidden && b.archived == self.bots_page.show_archived)
+                || !self.bots_page.show_archived && !self.prefs.bots.is_empty();
+            if has_bots {
             let (dm_r, dm_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
             let dm_dir = chat::chevron_dir(ui, &dm_resp, self.bots_page.dm_expanded);
             if dm_resp.hovered() || !self.bots_page.dm_expanded {
@@ -1521,6 +1515,7 @@ impl App {
             }
 
             ui.add_space(14.);
+            }
             let mut ticket_action: Option<(String, String, String, &'static str, &'static str)> = None;
             let active_detail = self
                 .active_cloud_bot()
@@ -1748,7 +1743,7 @@ impl App {
             if !done_sessions.is_empty() {
             let (dr, dresp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
             ui.painter().rect_filled(dr, 7, motion::hover_fill(ui.ctx(), &dresp, 8));
-            paint_star_icon(ui.painter(), pos2(dr.left() + 13., dr.center().y), 5.6, theme::sub());
+            art::icon_resp(ui, pos2(dr.left() + 13., dr.center().y), Icon::Star, 13., theme::sub(), &dresp);
             let done_rect = ui.painter().text(
                 pos2(dr.left() + 27., dr.center().y),
                 Align2::LEFT_CENTER,
@@ -2139,6 +2134,7 @@ impl App {
                             if enter_t < 1. {
                                 ui.add_space((1. - enter_t) * 8.);
                             }
+                            let body = agent::Chat::prompt_text(body);
                             let max_w = (col_w * 0.66).max(120.);
                             let content_w = bubble.width(ui, body, max_w);
                             let outer_w = content_w + 28.;
@@ -2404,7 +2400,7 @@ impl App {
                                     {
                                         ui.add_space(6.);
                                         ui.set_max_width((col_w - 86.).max(160.));
-                                        thinking::show(ui, thought, true);
+                                        thinking::show(ui, thought, true, None);
                                     }
                                 });
                             });
@@ -2829,7 +2825,7 @@ impl App {
         if sending {
             ui.painter().rect_filled(Rect::from_center_size(send_r.center(), vec2(8., 8.)), 1.5, send_ink);
         } else {
-            art::arrow_up(ui.painter(), send_r.center(), send_ink);
+            art::icon_resp(ui, send_r.center(), Icon::Send, 16., send_ink, &send_resp);
         }
         let send_clicked = send_resp.clicked();
         if send_clicked {
@@ -2842,11 +2838,11 @@ impl App {
         if enter_send && can_send {
             self.send_bot_prompt();
         }
-        if cfg!(windows) && !self.chat.is_cloud() {
+        if cfg!(windows) && !self.chat.is_cloud() && !self.desktop.dictation.active() {
             x -= 32.;
             let voice_r = Rect::from_center_size(pos2(x, controls_y), vec2(26., 26.));
             let in_call = self.call.is_some() || self.want_call;
-            let voice = hit(ui, voice_r, "bot_voice").on_hover_text(if in_call { "End voice call" } else { "Start voice call" });
+            let voice = hit(ui, voice_r, "bot_voice").on_hover_text(if in_call { "End voice call" } else { "Windows speech call. Spoken messages are sent automatically." });
             art::icon_resp(ui, voice_r.center(), Icon::Waveform, 13.5, if in_call { theme::primary() } else { theme::fg2() }, &voice);
             if voice.clicked() {
                 if in_call {
@@ -3483,7 +3479,9 @@ impl App {
                     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
                 };
 
-                right_ui.label(RichText::new("Create a local bot").font(semi(20.)).color(theme::fg()));
+                right_ui.horizontal(|ui| {
+                    ui.label(RichText::new("Create a bot").font(semi(20.)).color(theme::fg()));
+                });
                 right_ui.add_space(4.);
                 right_ui.label(RichText::new("You can set this Bot's behavior after creating it").size(12.5).color(theme::sub()));
                 right_ui.add_space(14.);
@@ -3492,7 +3490,7 @@ impl App {
                 right_ui.add(
                     TextEdit::singleline(&mut self.bots_page.create_instructions)
                         .desired_width(f32::INFINITY)
-                        .hint_text("Local bot instructions"),
+                        .hint_text("What the bot should do"),
                 );
                 if !self.bots_page.create_error.is_empty() {
                     right_ui.add_space(4.);

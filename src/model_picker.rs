@@ -1,10 +1,8 @@
-//! Two-pane Devin model picker: searchable grouped list on the left (Adaptive, Fusion, Pinned,
-//! Recently Used, Recommended, All Models) and a live detail card on the right with Pin,
-//! Reasoning Effort, Fast Mode / Ultrafast switch, cost spectrum bar, and token pricing.
+//! Model families and tuning for a single connected source at a time.
 use super::*;
 use agent::{ConfigChoice, ModelEntry};
 
-// Dark icons from @lobehub/icons-static-png 2.13.0 (MIT, see assets/models/LICENSE).
+// First-party site marks and provenance: assets/models/official/SOURCES.md.
 #[derive(Clone, Copy)]
 struct Logo {
     key: &'static str,
@@ -15,7 +13,7 @@ macro_rules! logo {
     ($name:literal) => {
         Logo {
             key: $name,
-            bytes: include_bytes!(concat!("../assets/models/", $name, ".png")),
+            bytes: include_bytes!(concat!("../assets/models/official/", $name, ".png")),
         }
     };
 }
@@ -23,19 +21,22 @@ macro_rules! logo {
 impl Logo {
     fn paint(self, ui: &Ui, center: Pos2, size: f32) {
         let light = theme::is_light();
+        let logo = if light { self } else { match self.key {
+            "chatgpt" => logo!("chatgpt-dark"),
+            "devin" => logo!("devin-dark"),
+            "cohere" => logo!("cohere-dark"),
+            _ => self,
+        }};
         let key = Id::unique(("model-logo", self.key, light));
         let texture = ui.ctx().data(|data| data.get_temp::<TextureHandle>(key));
         let texture = match texture {
             Some(texture) => texture,
             None => {
-                let Ok(image) = image::load_from_memory(self.bytes) else {
+                let Ok(image) = image::load_from_memory(logo.bytes) else {
                     return;
                 };
                 let size = [image.width() as usize, image.height() as usize];
-                let mut image = image.to_rgba8();
-                if light {
-                    darken_white(&mut image);
-                }
+                let image = image.to_rgba8();
                 let pixels = ColorImage::from_rgba_unmultiplied(size, &image);
                 let texture = ui
                     .ctx()
@@ -51,20 +52,6 @@ impl Logo {
             Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
             Color32::WHITE,
         );
-    }
-}
-
-/// The white parts of a logo that is mostly white would vanish on a light theme.
-fn darken_white(image: &mut image::RgbaImage) {
-    let white = |p: &image::Rgba<u8>| p.0[..3].iter().all(|part| *part > 200);
-    let solid = || image.pixels().filter(|p| p.0[3] > 128);
-    if solid().filter(|p| white(p)).count() * 3 < solid().count() * 2 {
-        return;
-    }
-    for pixel in image.pixels_mut() {
-        if white(pixel) {
-            pixel.0[..3].copy_from_slice(&[24, 25, 29]);
-        }
     }
 }
 
@@ -85,7 +72,7 @@ pub fn paint_brand(ui: &Ui, center: Pos2, size: f32, name: &str) {
     }
 }
 
-struct Brand {
+pub(super) struct Brand {
     provider: &'static str,
     model: Logo,
 }
@@ -95,16 +82,25 @@ fn identify(id: &str, name: &str, family: &str) -> Option<Brand> {
         let lower = field.to_ascii_lowercase();
         for token in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
             let (provider, model) = match token {
-                "claude" | "anthropic" | "sonnet" | "opus" | "haiku" => ("Anthropic", logo!("claude")),
-                "openai" | "gpt" | "chatgpt" | "codex" | "o1" | "o3" | "o4" => ("OpenAI", logo!("openai")),
+                "claude" | "anthropic" | "sonnet" | "opus" | "haiku" | "fable" => ("Anthropic", logo!("claude")),
+                "openai" | "gpt" | "chatgpt" | "codex" | "o1" | "o3" | "o4" | "o3mini" => ("OpenAI", logo!("chatgpt")),
                 "gemini" | "gemma" | "google" | "antigravity" => ("Google", logo!("gemini")),
                 "grok" | "xai" => ("xAI", logo!("grok")),
-                "meta" | "llama" => ("Meta", logo!("meta")),
+                "meta" | "llama" | "muse" => ("Meta", logo!("meta")),
+                "nvidia" | "nemotron" => ("NVIDIA", logo!("nvidia")),
+                "amazon" | "ergo" | "nova" => ("Amazon", logo!("amazon")),
                 "mistral" | "mixtral" | "codestral" | "devstral" => ("Mistral AI", logo!("mistral")),
-                "devin" | "swe" | "cognition" | "fusion" => ("Cognition", logo!("devin")),
+                "devin" | "swe" | "cognition" | "fusion" | "adaptive" => ("Cognition", logo!("devin")),
                 "deepseek" => ("DeepSeek", logo!("deepseek")),
                 "kimi" | "moonshot" => ("Moonshot AI", logo!("kimi")),
-                "glm" | "zhipu" => ("Z.ai", logo!("zhipu")),
+                "glm" | "zhipu" | "zai" => ("Z.ai", logo!("zai")),
+                "minimax" => ("MiniMax", logo!("minimax")),
+                "perplexity" | "sonar" => ("Perplexity", logo!("perplexity")),
+                "codebuddy" => ("Tencent", logo!("codebuddy")),
+                "cohere" | "command" => ("Cohere", logo!("cohere")),
+                "ollama" => ("Ollama", logo!("ollama")),
+                "openrouter" => ("OpenRouter", logo!("openrouter")),
+                "cursor" => ("Cursor", logo!("cursor")),
                 _ if token.starts_with("qwen") => ("Alibaba", logo!("qwen")),
                 _ => continue,
             };
@@ -114,29 +110,15 @@ fn identify(id: &str, name: &str, family: &str) -> Option<Brand> {
     None
 }
 
-/// Top flagship families surfaced under "Recommended" in order.
-const RECOMMENDED: &[&str] = &[
-    "SWE-2.1",
-    "SWE-2",
-    "SWE-2 Flash",
-    "Claude Fable 5.2",
-    "Claude Opus 5.5",
-    "GPT-6.3 Astra",
-    "GPT-6.2 Astra",
-    "Claude Sonnet 5.5",
-    "Gemini 4 Carbon",
-    "Kimi K3.1 Pro",
-    "GLM-5.3",
-];
-
 #[derive(Default)]
 pub struct PickerState {
     pub query: String,
     pub free_only: bool,
     pub inspected: Option<String>,
     pub effort_open: bool,
-    /// How tall the detail card of a model is, once it was drawn.
-    heights: std::collections::HashMap<(String, bool), f32>,
+    provider: Option<&'static str>,
+    narrow_detail: bool,
+    source: String,
     was_open: bool,
 }
 
@@ -154,6 +136,7 @@ pub struct ModelVariant {
     pub value: String,
     pub name: String,
     pub default_effort: String,
+    pub fast: bool,
     pub priority: bool,
     pub thinking: bool,
     pub long_ctx: bool,
@@ -181,12 +164,31 @@ impl ModelGroup {
     pub fn default_variant(&self) -> &ModelVariant {
         self.variants
             .iter()
-            .find(|v| !v.priority && !v.thinking && !v.long_ctx)
+            .find(|v| !v.fast && !v.priority && !v.thinking && !v.long_ctx)
+            .or_else(|| self.variants.iter().find(|v| !v.fast && !v.priority && !v.long_ctx))
             .unwrap_or(&self.variants[0])
     }
 
     pub fn has_priority(&self) -> bool {
         self.variants.iter().any(|v| v.priority) && self.variants.iter().any(|v| !v.priority)
+    }
+
+    pub fn has_fast(&self) -> bool {
+        self.variants.iter().any(|v| v.fast) && self.variants.iter().any(|v| !v.fast)
+    }
+
+    /// The efforts that have a model of their own, from the lowest to the highest.
+    pub fn efforts(&self) -> Vec<ConfigChoice> {
+        const ORDER: [&str; 8] = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+        let mut all: Vec<ConfigChoice> = ORDER
+            .into_iter()
+            .filter(|effort| self.variants.iter().any(|v| v.default_effort == *effort))
+            .map(|effort| choice(effort, if effort.is_empty() { "Default" } else { title_case_effort(effort) }))
+            .collect();
+        if all.len() < 2 {
+            all.clear();
+        }
+        all
     }
 
     pub fn has_thinking_variant(&self) -> bool {
@@ -197,16 +199,18 @@ impl ModelGroup {
         self.variants.iter().any(|v| v.long_ctx) && self.variants.iter().any(|v| !v.long_ctx)
     }
 
-    /// The variant with these switches. Some models have one for every effort, so `effort` decides
-    /// between those that fit equally well.
-    pub fn resolve(&self, effort: &str, priority: bool, thinking: bool, long_ctx: bool) -> String {
+    /// The variant closest to `want`. Not every effort has every switch, so what was just picked
+    /// comes first: the effort with `keep_effort`, otherwise the switches.
+    pub fn resolve(&self, want: &ModelVariant, keep_effort: bool) -> String {
         self.variants
             .iter()
             .min_by_key(|v| {
-                let switches = usize::from(v.priority != priority)
-                    + usize::from(v.thinking != thinking)
-                    + usize::from(v.long_ctx != long_ctx);
-                (switches, !v.default_effort.eq_ignore_ascii_case(effort))
+                let switches = usize::from(v.fast != want.fast)
+                    + usize::from(v.priority != want.priority)
+                    + usize::from(v.thinking != want.thinking)
+                    + usize::from(v.long_ctx != want.long_ctx);
+                let effort = usize::from(!v.default_effort.eq_ignore_ascii_case(&want.default_effort));
+                if keep_effort { (effort, switches) } else { (switches, effort) }
             })
             .map(|v| v.value.clone())
             .unwrap_or_default()
@@ -220,7 +224,9 @@ pub fn clean_base_name(name: &str) -> String {
         let last = parts.last().copied().unwrap_or("");
         let is_suffix = matches!(
             last.to_ascii_lowercase().as_str(),
-            "low"
+            "no" | "none"
+                | "minimal"
+                | "low"
                 | "medium"
                 | "high"
                 | "xhigh"
@@ -254,6 +260,8 @@ fn infer_effort_from_id(id: &str, name: &str) -> String {
                 "high" => return "high".into(),
                 "medium" => return "medium".into(),
                 "low" => return "low".into(),
+                "minimal" => return "minimal".into(),
+                "none" => return "none".into(),
                 _ => {}
             }
         }
@@ -264,9 +272,14 @@ fn infer_effort_from_id(id: &str, name: &str) -> String {
 fn parse_variant(choice: &ConfigChoice) -> (String, ModelVariant) {
     let lower_id = choice.value.to_ascii_lowercase();
     let lower_name = choice.name.to_ascii_lowercase();
-    let priority = lower_id.ends_with("-priority")
-        || lower_id.contains("-priority-")
-        || lower_name.split_whitespace().any(|w| w == "priority");
+    // Some models call their fast variant "-priority" in the ID, so the name decides.
+    let fast = lower_id.ends_with("-fast")
+        || lower_id.ends_with("-lightning")
+        || lower_name.split_whitespace().any(|w| matches!(w, "fast" | "ultrafast"));
+    let priority = !fast
+        && (lower_id.ends_with("-priority")
+            || lower_id.contains("-priority-")
+            || lower_name.split_whitespace().any(|w| w == "priority"));
     let thinking = lower_id.contains("-thinking")
         || lower_name.split_whitespace().any(|w| w == "thinking");
     let long_ctx = lower_id.ends_with("-1m")
@@ -285,6 +298,7 @@ fn parse_variant(choice: &ConfigChoice) -> (String, ModelVariant) {
             value: choice.value.clone(),
             name: choice.name.clone(),
             default_effort,
+            fast,
             priority,
             thinking,
             long_ctx,
@@ -338,7 +352,8 @@ fn choice(value: &str, name: &str) -> ConfigChoice {
     }
 }
 
-/// Resolves the Thinking (thought_level) and Speed choices for a selected model.
+/// The effort and speed settings of an agent that has them apart from the model. Without such
+/// settings they are part of the model ID, and `ModelGroup` offers them.
 pub fn model_controls(
     model_id: &str,
     live_model: &str,
@@ -346,10 +361,10 @@ pub fn model_controls(
     live_speeds: &[ConfigChoice],
 ) -> (Vec<ConfigChoice>, Vec<ConfigChoice>) {
     let lower = model_id.to_ascii_lowercase();
-    if lower == "adaptive" || lower.is_empty() || lower.starts_with("fusion-") {
+    if live_thoughts.is_empty() || lower == "adaptive" || lower.is_empty() || lower.starts_with("fusion-") {
         return (Vec::new(), Vec::new());
     }
-    if !live_thoughts.is_empty() && model_id == live_model {
+    if model_id == live_model {
         return (live_thoughts.to_vec(), live_speeds.to_vec());
     }
     let is_swe2 =
@@ -361,8 +376,7 @@ pub fn model_controls(
             choice("high", "High"),
             choice("max", "Max"),
         ]
-    } else if !live_thoughts.is_empty()
-        && !is_swe21
+    } else if !is_swe21
         && !lower.contains("opus-5")
         && !lower.contains("gpt-6")
     {
@@ -389,6 +403,8 @@ pub fn model_controls(
 
 fn title_case_effort(v: &str) -> &str {
     match v {
+        "none" => "None",
+        "minimal" => "Minimal",
         "low" => "Low",
         "medium" => "Medium",
         "high" => "High",
@@ -450,79 +466,6 @@ fn catalog_entry<'a>(
         .or_else(|| fam.first().copied())
 }
 
-/// Maps a model's blended $/1M token price onto [0.04..0.95] along the green -> purple cost bar.
-pub fn cost_position(entry: Option<&ModelEntry>) -> f32 {
-    let Some(e) = entry else {
-        return 0.45;
-    };
-    if e.is_free {
-        return 0.04;
-    }
-    let blended = e.input_cost.unwrap_or(0.) + e.output_cost.unwrap_or(0.) * 0.25;
-    if blended <= 0.01 {
-        return 0.04;
-    }
-    let lo = 0.20_f64.ln();
-    let hi = 55.0_f64.ln();
-    (((blended.max(0.20).ln() - lo) / (hi - lo)) as f32).clamp(0.05, 0.95)
-}
-
-fn spectrum_color(t: f32) -> Color32 {
-    let stops: [(f32, [u8; 3]); 4] = [
-        (0.00, [45, 200, 110]),
-        (0.36, [225, 195, 65]),
-        (0.68, [238, 125, 58]),
-        (1.00, [168, 108, 245]),
-    ];
-    let t = t.clamp(0., 1.);
-    for w in stops.windows(2) {
-        let (t0, c0) = w[0];
-        let (t1, c1) = w[1];
-        if t <= t1 {
-            let f = ((t - t0) / (t1 - t0)).clamp(0., 1.);
-            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * f) as u8;
-            return Color32::from_rgb(mix(c0[0], c1[0]), mix(c0[1], c1[1]), mix(c0[2], c1[2]));
-        }
-    }
-    Color32::from_rgb(168, 108, 245)
-}
-
-/// Paints a smooth horizontal rainbow gradient mesh inside rect r.
-fn paint_spectrum_bar(p: &Painter, r: Rect) {
-    let segs = 24usize;
-    let mut mesh = Mesh::default();
-    for i in 0..=segs {
-        let frac = i as f32 / segs as f32;
-        let x = r.left() + r.width() * frac;
-        let col = spectrum_color(frac);
-        mesh.colored_vertex(pos2(x, r.top()), col);
-        mesh.colored_vertex(pos2(x, r.bottom()), col);
-        if i > 0 {
-            let b = (i as u32 - 1) * 2;
-            mesh.add_triangle(b, b + 1, b + 2);
-            mesh.add_triangle(b + 1, b + 3, b + 2);
-        }
-    }
-    p.add(mesh);
-    let rad = r.height() * 0.5;
-    p.circle_filled(pos2(r.left(), r.center().y), rad, spectrum_color(0.));
-    p.circle_filled(pos2(r.right(), r.center().y), rad, spectrum_color(1.));
-}
-
-/// Paints the mini cost-range pill on the right side of a left-list model row.
-fn paint_mini_cost(p: &Painter, r: Rect, pos: f32) {
-    p.rect_filled(r, r.height() * 0.5, theme::tint(20));
-    let start = (pos - 0.16).clamp(0., 0.72);
-    let end = (pos + 0.16).clamp(0.28, 1.0);
-    let seg = Rect::from_min_max(
-        pos2(r.left() + r.width() * start, r.top()),
-        pos2(r.left() + r.width() * end, r.bottom()),
-    );
-    p.rect_filled(seg, r.height() * 0.5, spectrum_color(pos));
-    let dot_x = r.left() + r.width() * pos.clamp(0.08, 0.92);
-    p.circle_filled(pos2(dot_x, r.center().y), 2.3, Color32::WHITE);
-}
-
 /// Smooth iOS-style pill toggle switch matching the Devin model detail card.
 pub(super) fn toggle_switch(ui: &mut Ui, id_salt: &str, on: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(38., 21.), Sense::click());
@@ -533,6 +476,10 @@ pub(super) fn toggle_switch(ui: &mut Ui, id_salt: &str, on: bool) -> Response {
     ui.painter()
         .circle_filled(pos2(thumb_x, r.center().y), 8.0, Color32::WHITE);
     resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn fast_label(variant: &ModelVariant) -> &'static str {
+    if variant.name.to_ascii_lowercase().contains("ultrafast") { "Ultrafast" } else { "Fast" }
 }
 
 /// Concise label for the composer model pill: base model name plus active thinking/speed.
@@ -563,13 +510,20 @@ pub fn button_label(
     }
     let base = clean_base_name(raw_name);
     let mut tags: Vec<&str> = Vec::new();
+    let (_, variant) = parse_variant(&choice(model_id, raw_name));
+    let named = raw_name != model_id;
     if !thought.is_empty() {
         tags.push(title_case_effort(thought));
+    } else if named && !variant.default_effort.is_empty() {
+        tags.push(title_case_effort(&variant.default_effort));
+    }
+    if speed.is_empty() && named && variant.fast {
+        tags.push(fast_label(&variant));
     }
     if !speed.is_empty() && speed != "standard" {
         tags.push(title_case_effort(speed));
     }
-    if model_id.ends_with("-priority") {
+    if variant.priority {
         tags.push("Priority");
     }
     if model_id.ends_with("-1m") {
@@ -839,6 +793,10 @@ pub fn cycle_mode(modes: &[ConfigChoice], current: &str) -> Option<String> {
 pub enum FolderAction {
     Pick,
     Select(PathBuf),
+    /// Work in this folder too.
+    Add(PathBuf),
+    Drop(PathBuf),
+    PickMore,
     Workspaces,
     OpenEditor,
 }
@@ -867,69 +825,6 @@ pub fn folder_name(path: &std::path::Path) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| path.display().to_string())
-}
-
-/// Places the folder picker right next to the mode button on wide composers, or beside the slash
-/// button on narrow composers, degrading to icon-only if space is tight.
-pub fn folder_rect(
-    composer: Rect,
-    mode_r: Rect,
-    right_limit: f32,
-    desired_w: f32,
-) -> (Rect, bool) {
-    let y = toolbar_y(composer);
-    let left = if extra_height(composer.width()) > 0. {
-        composer.left() + 70.
-    } else {
-        mode_r.right() + 4.
-    };
-    let avail = (right_limit - left - 6.).max(26.);
-    if avail < 64. {
-        (Rect::from_center_size(pos2(left + 13., y), vec2(26., 26.)), true)
-    } else {
-        let w = desired_w.min(avail).min(170.);
-        (rect(pos2(left, y - 13.), w, 26.), false)
-    }
-}
-
-pub fn folder_button_width(ui: &Ui, name: &str) -> f32 {
-    text_width(ui, name, FontId::proportional(13.5)).min(136.) + 34.
-}
-
-/// Renders the folder trigger button (leading Folder SnapIcon + folder basename) matching Devin.
-pub fn folder_button(
-    ui: &mut Ui,
-    r: Rect,
-    salt: &str,
-    folder: &std::path::Path,
-    branch: &str,
-    icon_only: bool,
-) -> Response {
-    let name = folder_name(folder);
-    let tip = if branch.is_empty() {
-        format!("{} (Working directory)", folder.display())
-    } else {
-        format!("{} (Working directory · {branch})", folder.display())
-    };
-    let resp = hit(ui, r, salt).on_hover_text(tip);
-    let color = if resp.hovered() { theme::fg() } else { theme::fg2() };
-    let icon_c = if icon_only {
-        r.center()
-    } else {
-        pos2(r.left() + 14., r.center().y)
-    };
-    snapicon::paint_resp(ui, icon_c, snapicon::Icon::Folder, 13.5, color, &resp);
-    if !icon_only {
-        centered_label(
-            ui,
-            pos2(r.left() + 28., r.center().y),
-            &name,
-            FontId::proportional(13.5),
-            color,
-            r.width() - 32.,
-        );
-    }
-    resp
 }
 
 fn folder_menu_row(
@@ -1015,14 +910,37 @@ fn folder_action_row(ui: &mut Ui, icon: snapicon::Icon, label: &str) -> Response
     resp
 }
 
-/// Folder dropdown matching the Devin app: Working directory, Recent folders, and styled actions.
+/// A folder with a small button at its end. Returns the row and whether the button was pressed.
+fn folder_row_with(ui: &mut Ui, path: &std::path::Path, icon: snapicon::Icon, tip: &str) -> (Response, bool) {
+    let full = ui.available_width();
+    let mut row = None;
+    let mut pressed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.;
+        ui.scope(|ui| {
+            ui.set_max_width(full - 34.);
+            row = Some(folder_menu_row(ui, path, false));
+        });
+        let (r, _) = ui.allocate_exact_size(vec2(32., 34.), Sense::hover());
+        let name = format!("{tip}: {}", folder_name(path));
+        let button = hit(ui, r, &name).on_hover_text(tip);
+        ui.painter().rect_filled(r, 7, motion::hover_fill(ui.ctx(), &button, 18));
+        art::icon_resp(ui, r.center(), icon, 13., theme::fg2(), &button);
+        pressed = button.clicked();
+    });
+    (row.unwrap(), pressed)
+}
+
+/// Folder dropdown: the working directory, the folders added to it, recent ones, and actions.
+/// Adding and removing keeps it open.
 pub fn show_folder_menu(
     anchor: &Response,
     current: &std::path::Path,
+    more: &[PathBuf],
     recent: &[PathBuf],
 ) -> Option<FolderAction> {
     let mut action = None;
-    motion::menu(anchor, 360., |ui| {
+    motion::menu_stay_open(anchor, 380., |ui| {
         section_header(ui, "Working directory");
         let _ = folder_menu_row(ui, current, true);
         let no_project = crate::platform::no_project();
@@ -1030,14 +948,25 @@ pub fn show_folder_menu(
             action = Some(FolderAction::Select(no_project));
             ui.close();
         }
+        if !more.is_empty() {
+            section_header(ui, "Also working in");
+            for dir in more {
+                if folder_row_with(ui, dir, snapicon::Icon::Close, "Remove from the session").1 {
+                    action = Some(FolderAction::Drop(dir.clone()));
+                }
+            }
+        }
 
-        let others: Vec<&PathBuf> = recent.iter().filter(|f| f.as_path() != current).collect();
+        let others: Vec<&PathBuf> = recent.iter().filter(|f| f.as_path() != current && !more.contains(f)).collect();
         if !others.is_empty() {
             ui.add_space(3.);
             ui.separator();
             section_header(ui, "Recent folders");
             for f in others {
-                if folder_menu_row(ui, f, false).clicked() {
+                let (row, add) = folder_row_with(ui, f, snapicon::Icon::Plus, "Work in this folder too");
+                if add {
+                    action = Some(FolderAction::Add(f.clone()));
+                } else if row.clicked() {
                     action = Some(FolderAction::Select(f.clone()));
                     ui.close();
                 }
@@ -1047,8 +976,12 @@ pub fn show_folder_menu(
         ui.add_space(3.);
         ui.separator();
         ui.add_space(2.);
-        if folder_action_row(ui, snapicon::Icon::Plus, "Choose folder...").clicked() {
+        if folder_action_row(ui, snapicon::Icon::Folder, "Choose folder...").clicked() {
             action = Some(FolderAction::Pick);
+            ui.close();
+        }
+        if folder_action_row(ui, snapicon::Icon::Plus, "Add more folders...").clicked() {
+            action = Some(FolderAction::PickMore);
             ui.close();
         }
         let ws_label = if cfg!(windows) {
@@ -1157,7 +1090,7 @@ pub fn send_split_button(
     if stop {
         p.rect_filled(Rect::from_center_size(center, vec2(9., 9.)), 2, ink);
     } else {
-        art::arrow_up(&p, center, ink);
+        art::icon_resp(ui, center, snapicon::Icon::Send, 16., ink, &main_resp);
     }
     art::chevron(&p, more_r.center() - vec2(1.5, 0.), Vec2::DOWN, ink);
     for response in [&main_resp, &more_resp] {
@@ -1409,7 +1342,7 @@ pub fn show_chat_send_menu(
             ui.add_space(3.);
             ui.separator();
             ui.add_space(2.);
-            let stop_label = if stopped { "Disconnect" } else { "Stop Devin" };
+            let stop_label = if stopped { "Disconnect" } else { guest::word("Stop Devin", "Stop the agent") };
             if send_menu_row(
                 ui,
                 snapicon::Icon::Close,
@@ -1641,102 +1574,220 @@ fn section_header(ui: &mut Ui, label: &str) {
     );
 }
 
-fn paint_left_model_row(
+fn maker(group: &ModelGroup) -> Option<Brand> {
+    identify(&group.variants[0].value, &group.base_name, "")
+}
+
+fn maker_name(group: &ModelGroup) -> &'static str {
+    maker(group).map_or("Other", |b| b.provider)
+}
+
+pub(super) fn entry_provider(entry: &ModelEntry) -> Option<Brand> {
+    identify(&entry.id, &entry.name, &entry.family)
+}
+
+pub(super) fn provider_name(entry: &ModelEntry) -> &'static str {
+    entry_provider(entry).map_or("Other", |b| b.provider)
+}
+
+pub(super) fn provider_bar(
+    ui: &mut Ui,
+    makers: impl Iterator<Item = Option<Brand>>,
+    selected: &mut Option<&'static str>,
+) {
+    let mut brands = Vec::new();
+    for brand in makers {
+        let name = brand.as_ref().map_or("Other", |b| b.provider);
+        if !brands.iter().any(|(n, _)| *n == name) {
+            brands.push((name, brand));
+        }
+    }
+    if selected.is_some_and(|s| !brands.iter().any(|(n, _)| *n == s)) {
+        *selected = None;
+    }
+    if brands.len() < 2 {
+        *selected = None;
+        return;
+    }
+    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
+    let page = ui.scope_id().with("provider_page");
+    let mut start = ui.data(|d| d.get_temp::<usize>(page)).unwrap_or(0);
+    let slots = ((bar.width() - 92.) / 34.).floor().max(1.) as usize;
+    let paging = brands.len() > slots;
+    start = start.min(brands.len().saturating_sub(slots));
+    let all = rect(bar.min, 40., 34.);
+    let reset = hit(ui, all, "all_providers");
+    if reset.clicked() {
+        *selected = None;
+        start = 0;
+    }
+    if selected.is_none() {
+        ui.painter().rect_filled(all, 7, theme::tint(15));
+    }
+    ui.painter()
+        .text(all.center(), Align2::CENTER_CENTER, "All", semi(12.), theme::fg());
+    if paging {
+        for (next, x) in [(false, bar.left() + 42.), (true, bar.right() - 22.)] {
+            let r = rect(pos2(x, bar.top()), 22., 34.);
+            let resp = hit(ui, r, if next { "More providers" } else { "Previous providers" });
+            if resp.clicked() {
+                start = if next {
+                    if start + slots >= brands.len() {
+                        0
+                    } else {
+                        (start + slots).min(brands.len() - slots)
+                    }
+                } else if start == 0 {
+                    brands.len() - slots
+                } else {
+                    start.saturating_sub(slots)
+                };
+            }
+            art::chevron(
+                ui.painter(),
+                r.center(),
+                if next { Vec2::X } else { -Vec2::X },
+                theme::sub(),
+            );
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(page, start));
+    for (i, (name, brand)) in brands.iter().skip(start).take(slots).enumerate() {
+        let r = rect(
+            bar.min + vec2(if paging { 65. } else { 44. } + i as f32 * 34., 0.),
+            33.,
+            34.,
+        );
+        let resp = hit(ui, r, name).on_hover_text(*name);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, *name));
+        if resp.clicked() {
+            *selected = if *selected == Some(*name) { None } else { Some(*name) };
+        }
+        if *selected == Some(*name) {
+            ui.painter().rect_filled(r, 7, theme::primary().gamma_multiply(0.15));
+            ui.painter()
+                .hline(r.shrink(6.).x_range(), r.bottom(), Stroke::new(2., theme::primary()));
+        }
+        if let Some(brand) = brand {
+            let icon = match *name {
+                "Anthropic" => logo!("anthropic"),
+                "Google" => logo!("google"),
+                "OpenAI" => logo!("openai"),
+                _ => brand.model,
+            };
+            icon.paint(ui, r.center(), 19.);
+        } else {
+            snapicon::paint(ui.painter(), r.center(), snapicon::Icon::Bot, 16., theme::sub(), 0.);
+        }
+    }
+}
+
+fn model_row(
     ui: &mut Ui,
     group: &ModelGroup,
-    is_current: bool,
-    is_inspected: bool,
-    effort_tag: &str,
+    current: bool,
+    inspected: bool,
+    effort: &str,
     cat: Option<&ModelEntry>,
-) -> Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
-    let fill = if is_inspected {
-        theme::tint(20)
-    } else if is_current {
-        theme::tint(12)
-    } else {
-        motion::hover_fill(ui.ctx(), &resp, 14)
-    };
-    ui.painter().rect_filled(r, 7, fill);
-
-    let first = &group.variants[0];
-    let center = pos2(r.left() + 17., r.center().y);
-    if group.base_name.eq_ignore_ascii_case("adaptive") {
-        snapicon::paint(ui.painter(), center, snapicon::Icon::Signpost, 13.5, theme::accent(), 0.);
-    } else if let Some(brand) = identify(&first.value, &group.base_name, "") {
-        brand.model.paint(ui, center, 18.);
-    } else {
-        art::glyph(ui.painter(), center, '\u{e99a}', 13.5, theme::sub());
-    }
-
-    let is_free = cat.is_some_and(|e| e.is_free);
-    let is_new = cat.is_some_and(|e| e.is_new);
-    let right_slot = if is_current {
-        26.
-    } else if is_free {
-        38.
-    } else {
-        44.
-    };
-    let new_slot = if is_new && !is_current { 34. } else { 0. };
-    let text_left = r.left() + 33.;
-    let text_limit = (r.right() - right_slot - new_slot - 8.).max(text_left + 40.);
-
-    let mut job = crate::ui::text::LayoutJob::default();
-    job.append(
-        &group.base_name,
-        0.,
-        TextFormat::simple(FontId::proportional(13.), theme::fg()),
+) -> (Response, bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
+    let settings = Rect::from_center_size(r.right_center() - vec2(17., 0.), vec2(32., 40.));
+    let resp = ui.interact(
+        Rect::from_min_max(r.min, settings.left_bottom() + vec2(0., 4.)),
+        ui.scope_id().with(("pick", &group.variants[0].value)),
+        Sense::click(),
     );
-    if !effort_tag.is_empty() && !group.is_fusion && !group.base_name.eq_ignore_ascii_case("adaptive")
-    {
-        job.append(
-            &format!(" {effort_tag}"),
-            0.,
-            TextFormat::simple(FontId::proportional(12.5), theme::sub()),
-        );
+    let tune = ui
+        .interact(settings, resp.id.with("tune"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    tune.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Model settings"));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &group.base_name));
+    let p = ui.painter();
+    let fill = if inspected {
+        theme::tint(18)
+    } else if current {
+        theme::primary().gamma_multiply(0.09)
+    } else {
+        motion::hover_fill(ui.ctx(), &resp, 12)
+    };
+    p.rect_filled(r, 8, fill);
+    focus_outline(p, r, 8, &resp);
+    focus_outline(p, settings, 7, &tune);
+    if current {
+        p.rect_filled(rect(r.left_center() - vec2(0., 11.), 3., 22.), 2, theme::primary());
     }
-    job.wrap = crate::ui::text::TextWrapping::truncate_at_width((text_limit - text_left).max(24.));
-    let galley = ui.painter().layout_job(job);
-    let text_right = text_left + galley.size().x;
-    ui.painter().galley(
-        pos2(text_left, r.center().y - galley.size().y * 0.5),
-        galley,
-        theme::fg(),
-    );
-
-    if is_new && !is_current {
-        ui.painter().text(
-            pos2((text_right + 6.).min(r.right() - right_slot - 28.), r.center().y),
-            Align2::LEFT_CENTER,
-            "New",
-            semi(11.5),
-            theme::primary(),
-        );
-    }
-
-    if is_current {
-        art::glyph(
-            ui.painter(),
-            pos2(r.right() - 14., r.center().y),
-            '\u{e73e}',
-            11.5,
+    if let Some(brand) = maker(group) {
+        brand.model.paint(ui, r.left_center() + vec2(21., 0.), 20.);
+    } else {
+        snapicon::paint(
+            p,
+            r.left_center() + vec2(21., 0.),
+            snapicon::Icon::Bot,
+            17.,
             theme::sub(),
+            0.,
         );
-    } else if is_free {
-        ui.painter().text(
-            pos2(r.right() - 8., r.center().y),
-            Align2::RIGHT_CENTER,
-            "Free",
-            FontId::proportional(12.),
-            theme::primary(),
-        );
-    } else {
-        let bar = Rect::from_center_size(pos2(r.right() - 24., r.center().y), vec2(34., 4.));
-        paint_mini_cost(ui.painter(), bar, cost_position(cat));
     }
-
-    resp.on_hover_cursor(CursorIcon::PointingHand)
+    let text = r.left_center() + vec2(41., 0.);
+    let price = cat.map_or("", |entry| {
+        if entry.is_free {
+            "Free"
+        } else {
+            entry.output_label.as_str()
+        }
+    });
+    let right = settings.left() - 4.;
+    let max = right - text.x;
+    centered_label(
+        ui,
+        text - vec2(0., 9.),
+        &group.base_name,
+        semi(13.5),
+        theme::fg(),
+        max - if current { 22. } else { 0. },
+    );
+    if current {
+        snapicon::paint(
+            p,
+            pos2(right - 7., text.y - 9.),
+            snapicon::Icon::Check,
+            13.,
+            theme::primary(),
+            0.,
+        );
+    }
+    let mut caption = maker_name(group).to_owned();
+    if !effort.is_empty() && !group.is_fusion {
+        caption.push_str(&format!("  /  {effort}"));
+    }
+    if cat.is_some_and(|e| e.is_new) {
+        caption.push_str("  /  New");
+    }
+    let price_font = FontId::monospace(11.5);
+    centered_label(
+        ui,
+        text + vec2(0., 10.),
+        &caption,
+        FontId::proportional(11.5),
+        theme::sub(),
+        max - text_width(ui, price, price_font.clone()) - 6.,
+    );
+    p.text(
+        pos2(right, text.y + 10.),
+        Align2::RIGHT_CENTER,
+        price,
+        price_font,
+        if price == "Free" { theme::green() } else { theme::fg2() },
+    );
+    art::icon_resp(
+        ui,
+        settings.center(),
+        snapicon::Icon::Sliders,
+        14.,
+        if inspected { theme::primary() } else { theme::sub() },
+        &tune,
+    );
+    (resp.on_hover_cursor(CursorIcon::PointingHand), tune.clicked())
 }
 
 /// The ids of the main model and the sidekick of a Fusion pair.
@@ -1757,7 +1808,12 @@ fn fusion_names(value: &str, name: &str) -> Option<[String; 2]> {
 
 /// The pair with this main model and sidekick, or the closest one that keeps `keep_lead`'s side.
 fn fusion_pair<'a>(group: &'a ModelGroup, lead: &str, sidekick: &str, keep_lead: bool) -> Option<&'a str> {
-    let pairs = || group.variants.iter().filter_map(|v| Some((v.value.as_str(), fusion_ids(&v.value)?)));
+    let pairs = || {
+        group
+            .variants
+            .iter()
+            .filter_map(|v| Some((v.value.as_str(), fusion_ids(&v.value)?)))
+    };
     pairs()
         .find(|(_, pair)| *pair == (lead, sidekick))
         .or_else(|| pairs().find(|(_, pair)| if keep_lead { pair.0 == lead } else { pair.1 == sidekick }))
@@ -1847,17 +1903,29 @@ fn paint_detail_card(
     current_speed: &str,
     pinned_models: &[String],
     catalog: &[ModelEntry],
-    current_cost_pos: f32,
+    external: bool,
     out: &mut PickerOutcome,
 ) {
     let is_current_group = group.contains(current_model);
     let active_var = group.active_variant(current_model);
     let model_id = active_var.value.as_str();
-    let (thoughts, speeds) = model_controls(model_id, live_model, live_thoughts, live_speeds);
+    let (mut thoughts, speeds) = if external {
+        if is_current_group {
+            (live_thoughts.to_vec(), live_speeds.to_vec())
+        } else {
+            (Vec::new(), Vec::new())
+        }
+    } else {
+        model_controls(model_id, live_model, live_thoughts, live_speeds)
+    };
+    let in_model = live_thoughts.is_empty() && !external;
+    if in_model {
+        thoughts = group.efforts();
+    }
 
     let effective_thought = if is_current_group && !current_thought.is_empty() {
         current_thought
-    } else if !active_var.default_effort.is_empty() {
+    } else if in_model || !active_var.default_effort.is_empty() {
         active_var.default_effort.as_str()
     } else {
         thoughts
@@ -1876,320 +1944,299 @@ fn paint_detail_card(
     let fast_on = fast_opt.is_some_and(|f| effective_speed.eq_ignore_ascii_case(&f.value));
 
     let cat = catalog_entry(catalog, group, model_id, effective_thought, effective_speed);
-    let is_pinned = pinned_models
-        .iter()
-        .any(|p| p.eq_ignore_ascii_case(&group.base_name));
+    let is_pinned = pinned_models.iter().any(|p| p.eq_ignore_ascii_case(&group.base_name));
 
-    card_style()
-        .inner_margin(Margin::symmetric(14, 12))
-        .show(ui, |ui| {
-            ui.set_width(286.);
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.), Sense::hover());
+    if let Some(brand) = maker(group) {
+        brand.model.paint(ui, head.left_center() + vec2(17., 0.), 30.);
+    } else {
+        paint_brand(ui, head.left_center() + vec2(17., 0.), 28., model_id);
+    }
+    let at = head.left_center() + vec2(44., 0.);
+    centered_label(
+        ui,
+        at - vec2(0., 10.),
+        &group.base_name,
+        semi(16.),
+        theme::fg(),
+        head.width() - 74.,
+    );
+    let mut subtitle = maker_name(group).to_owned();
+    if let Some(ctx) = cat.map(|c| c.context.as_str()).filter(|s| !s.is_empty()) {
+        subtitle.push_str(&format!("  /  {ctx}"));
+    }
+    centered_label(
+        ui,
+        at + vec2(0., 11.),
+        &subtitle,
+        FontId::proportional(12.),
+        theme::sub(),
+        head.width() - 70.,
+    );
+    let head_r = head;
+    let pin_r = Rect::from_center_size(pos2(head_r.right() - 10., head_r.center().y), vec2(24., 24.));
+    let pin_resp = hit(ui, pin_r, "model_pin").on_hover_text(if is_pinned { "Unpin model" } else { "Pin model" });
+    snapicon::paint_resp(
+        ui,
+        pin_r.center(),
+        snapicon::Icon::Pin,
+        13.,
+        if is_pinned { theme::primary() } else { theme::sub() },
+        &pin_resp,
+    );
+    if pin_resp.clicked() {
+        out.toggle_pin = Some(group.base_name.clone());
+    }
 
-            // Header: Model Name + Effort subtitle + Pin icon on the right.
-            let (head_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
-            let mut job = crate::ui::text::LayoutJob::default();
-            job.append(&group.base_name, 0., TextFormat::simple(semi(14.), theme::fg()));
-            if !effective_thought.is_empty() && !group.is_fusion {
-                let mut suffix = format!(" {}", title_case_effort(effective_thought));
-                if cat.is_some_and(|c| c.name.contains("Thinking")) || active_var.thinking {
-                    suffix.push_str(" Thinking");
-                }
-                job.append(&suffix, 0., TextFormat::simple(FontId::proportional(13.5), theme::sub()));
+    ui.separator();
+    ui.add_space(6.);
+    if external && !is_current_group {
+        ui.label(RichText::new("Select this model to load its agent settings.").color(theme::sub()));
+    }
+    // Controls section.
+    if group.base_name.eq_ignore_ascii_case("adaptive") {
+        ui.label(
+            RichText::new("Automatically chooses the right model, effort, and speed for each prompt.")
+                .size(12.5)
+                .color(theme::sub()),
+        );
+    } else if group.is_fusion {
+        if let Some(pair) = fusion_lists(ui, group, model_id, is_current_group) {
+            out.model = Some(pair);
+        }
+    } else {
+        let inline = (2..=4).contains(&thoughts.len())
+            && thoughts
+                .iter()
+                .all(|t| text_width(ui, &t.name, semi(12.5)) + 14. < ui.available_width() / thoughts.len() as f32);
+        let mut picked_effort = None;
+        if inline {
+            ui.label(RichText::new("Reasoning effort").font(semi(13.)));
+            let labels: Vec<_> = thoughts.iter().map(|t| t.name.as_str()).collect();
+            let active = thoughts
+                .iter()
+                .position(|t| t.value.eq_ignore_ascii_case(effective_thought));
+            if let Some(i) = leader_form::segments(ui, "model_effort", &labels, active) {
+                picked_effort = Some(thoughts[i].value.clone());
             }
-            job.wrap = crate::ui::text::TextWrapping::truncate_at_width((head_r.width() - 28.).max(60.));
-            let galley = ui.painter().layout_job(job);
-            ui.painter().galley(
-                pos2(head_r.left(), head_r.center().y - galley.size().y * 0.5),
-                galley,
+        } else if !thoughts.is_empty() {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+            ui.painter().rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 10));
+            ui.painter().text(
+                pos2(r.left() + 2., r.center().y),
+                Align2::LEFT_CENTER,
+                "Reasoning effort",
+                FontId::proportional(13.5),
                 theme::fg(),
             );
-
-            let pin_r = Rect::from_center_size(pos2(head_r.right() - 10., head_r.center().y), vec2(24., 24.));
-            let pin_resp = hit(ui, pin_r, "model_pin")
-                .on_hover_text(if is_pinned { "Unpin model" } else { "Pin model" });
-            snapicon::paint_resp(
-                ui,
-                pin_r.center(),
-                snapicon::Icon::Pin,
-                13.,
-                if is_pinned { theme::primary() } else { theme::sub() },
-                &pin_resp,
+            let cur_label = thoughts
+                .iter()
+                .find(|t| t.value.eq_ignore_ascii_case(effective_thought))
+                .map(|t| t.name.as_str())
+                .unwrap_or_else(|| title_case_effort(effective_thought));
+            ui.painter().text(
+                pos2(r.right() - 18., r.center().y),
+                Align2::RIGHT_CENTER,
+                cur_label,
+                FontId::proportional(13.),
+                theme::fg2(),
             );
-            if pin_resp.clicked() {
-                out.toggle_pin = Some(group.base_name.clone());
+            art::chevron(
+                ui.painter(),
+                pos2(r.right() - 8., r.center().y),
+                if state.effort_open { Vec2::UP } else { Vec2::DOWN },
+                theme::sub(),
+            );
+            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                state.effort_open = !state.effort_open;
             }
-
-            if let Some(ctx) = cat.map(|c| c.context.as_str()).filter(|s| !s.is_empty()) {
-                ui.label(RichText::new(ctx).size(12.).color(theme::sub()));
-            }
-            ui.add_space(10.);
-
-            // Controls section.
-            if group.base_name.eq_ignore_ascii_case("adaptive") {
-                ui.label(
-                    RichText::new("Automatically chooses the right model, effort, and speed for each prompt.")
-                        .size(12.5)
-                        .color(theme::sub()),
-                );
-            } else if group.is_fusion {
-                if let Some(pair) = fusion_lists(ui, group, model_id, is_current_group) {
-                    out.model = Some(pair);
-                }
+            picked_effort = effort_list(ui, &thoughts, effective_thought, state.effort_open);
+        }
+        if let Some(value) = picked_effort {
+            if in_model {
+                let want = ModelVariant {
+                    default_effort: value,
+                    ..active_var.clone()
+                };
+                out.model = Some(group.resolve(&want, true));
             } else {
-                // Row 1: Reasoning Effort (Medium ⌄ -> list that unfolds below)
-                if !thoughts.is_empty() {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-                    ui.painter()
-                        .rect_filled(r, 6, motion::hover_fill(ui.ctx(), &resp, 10));
-                    ui.painter().text(
-                        pos2(r.left() + 2., r.center().y),
-                        Align2::LEFT_CENTER,
-                        "Reasoning Effort",
-                        FontId::proportional(13.5),
-                        theme::fg(),
-                    );
-                    let cur_label = thoughts
-                        .iter()
-                        .find(|t| t.value.eq_ignore_ascii_case(effective_thought))
-                        .map(|t| t.name.as_str())
-                        .unwrap_or_else(|| title_case_effort(effective_thought));
-                    ui.painter().text(
-                        pos2(r.right() - 18., r.center().y),
-                        Align2::RIGHT_CENTER,
-                        cur_label,
-                        FontId::proportional(13.),
-                        theme::fg2(),
-                    );
-                    art::chevron(
-                        ui.painter(),
-                        pos2(r.right() - 8., r.center().y),
-                        if state.effort_open { Vec2::UP } else { Vec2::DOWN },
-                        theme::sub(),
-                    );
-                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        state.effort_open = !state.effort_open;
-                    }
-                    if let Some(value) =
-                        effort_list(ui, &thoughts, effective_thought, state.effort_open)
-                    {
+                if !is_current_group {
+                    out.model = Some(model_id.to_string());
+                }
+                out.thought = Some(value);
+            }
+            state.effort_open = false;
+        }
+
+        // Row 2: Fast Mode / Ultrafast pill switch
+        if let Some(fast) =
+            fast_opt.filter(|_| !external || (speeds.len() == 2 && speeds.iter().any(|s| s.value == "standard")))
+        {
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                let label = if external {
+                    fast.name.as_str()
+                } else if fast.value == "ultrafast" {
+                    "Ultrafast"
+                } else {
+                    "Fast Mode"
+                };
+                ui.label(RichText::new(label).size(13.5).color(theme::fg()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if toggle_switch(ui, "fast_mode_toggle", fast_on).clicked() {
                         if !is_current_group {
                             out.model = Some(model_id.to_string());
                         }
-                        out.thought = Some(value);
-                        state.effort_open = false;
-                    }
-                }
-
-                // Row 2: Fast Mode / Ultrafast pill switch
-                if let Some(fast) = fast_opt {
-                    ui.add_space(4.);
-                    ui.horizontal(|ui| {
-                        let label = if fast.value == "ultrafast" {
-                            "Ultrafast"
+                        out.speed = Some(if fast_on {
+                            speeds
+                                .iter()
+                                .find(|s| s.value != fast.value)
+                                .map(|s| s.value.clone())
+                                .unwrap_or_default()
                         } else {
-                            "Fast Mode"
-                        };
-                        ui.label(RichText::new(label).size(13.5).color(theme::fg()));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if toggle_switch(ui, "fast_mode_toggle", fast_on).clicked() {
-                                if !is_current_group {
-                                    out.model = Some(model_id.to_string());
-                                }
-                                out.speed = Some(if fast_on {
-                                    speeds
-                                        .iter()
-                                        .find(|s| s.value != fast.value)
-                                        .map(|s| s.value.clone())
-                                        .unwrap_or_default()
-                                } else {
-                                    fast.value.clone()
-                                });
-                            }
+                            fast.value.clone()
                         });
-                    });
-                }
-
-                if group.has_priority() {
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Priority").size(13.5).color(theme::fg()));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if toggle_switch(ui, "priority_toggle", active_var.priority).clicked() {
-                                out.model = Some(group.resolve(
-                                    effective_thought,
-                                    !active_var.priority,
-                                    active_var.thinking,
-                                    active_var.long_ctx,
-                                ));
-                            }
-                        });
-                    });
-                }
-                if group.has_thinking_variant() {
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Thinking").size(13.5).color(theme::fg()));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if toggle_switch(ui, "thinking_toggle", active_var.thinking).clicked() {
-                                out.model = Some(group.resolve(
-                                    effective_thought,
-                                    active_var.priority,
-                                    !active_var.thinking,
-                                    active_var.long_ctx,
-                                ));
-                            }
-                        });
-                    });
-                }
-                if group.has_long_ctx() {
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("1M context").size(13.5).color(theme::fg()));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if toggle_switch(ui, "long_ctx_toggle", active_var.long_ctx).clicked() {
-                                out.model = Some(group.resolve(
-                                    effective_thought,
-                                    active_var.priority,
-                                    active_var.thinking,
-                                    !active_var.long_ctx,
-                                ));
-                            }
-                        });
-                    });
-                }
-            }
-
-            // Cost section: rainbow gradient spectrum bar + Input / Cached input / Output pricing.
-            ui.add_space(10.);
-            ui.separator();
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Cost").font(semi(13.)).color(theme::fg()));
-                ui.add_space(4.);
-                ui.label(
-                    RichText::new("Higher effort consumes more tokens")
-                        .size(11.5)
-                        .color(theme::sub()),
-                );
+                    }
+                });
             });
+        }
+
+        if in_model && group.has_fast() {
             ui.add_space(6.);
+            ui.horizontal(|ui| {
+                let label = match group.variants.iter().find(|v| v.fast).map(fast_label) {
+                    Some("Ultrafast") => "Ultrafast",
+                    _ => "Fast Mode",
+                };
+                ui.label(RichText::new(label).size(13.5).color(theme::fg()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if toggle_switch(ui, "fast_variant_toggle", active_var.fast).clicked() {
+                        let fast = !active_var.fast;
+                        let want = ModelVariant {
+                            fast,
+                            priority: false,
+                            ..active_var.clone()
+                        };
+                        out.model = Some(group.resolve(&want, false));
+                    }
+                });
+            });
+        }
+        if group.has_priority() {
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Priority").size(13.5).color(theme::fg()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if toggle_switch(ui, "priority_toggle", active_var.priority).clicked() {
+                        out.model = Some(group.resolve(
+                            &ModelVariant {
+                                priority: !active_var.priority,
+                                fast: false,
+                                ..active_var.clone()
+                            },
+                            false,
+                        ));
+                    }
+                });
+            });
+        }
+        if group.has_thinking_variant() {
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Thinking").size(13.5).color(theme::fg()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if toggle_switch(ui, "thinking_toggle", active_var.thinking).clicked() {
+                        out.model = Some(group.resolve(
+                            &ModelVariant {
+                                thinking: !active_var.thinking,
+                                ..active_var.clone()
+                            },
+                            false,
+                        ));
+                    }
+                });
+            });
+        }
+        if group.has_long_ctx() {
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("1M context").size(13.5).color(theme::fg()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if toggle_switch(ui, "long_ctx_toggle", active_var.long_ctx).clicked() {
+                        out.model = Some(group.resolve(
+                            &ModelVariant {
+                                long_ctx: !active_var.long_ctx,
+                                ..active_var.clone()
+                            },
+                            false,
+                        ));
+                    }
+                });
+            });
+        }
+    }
 
-            let pos = cost_position(cat);
-            let (bar_area, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
-            let bar_r = Rect::from_min_max(
-                pos2(bar_area.left() + 4., bar_area.center().y - 4.),
-                pos2(bar_area.right() - 4., bar_area.center().y + 4.),
-            );
-            paint_spectrum_bar(ui.painter(), bar_r);
-
-            // Smoothly animated markers gliding along the cost spectrum when hovering models.
-            let anim_cur = ui.ctx().animate_value_with_time(
-                Id::unique("model_cost_cur_pos"),
-                current_cost_pos,
-                0.24,
-            );
-            let anim_pos = ui.ctx().animate_value_with_time(
-                Id::unique("model_cost_ins_pos"),
-                pos,
-                0.24,
-            );
-            let glide = (anim_pos - pos).abs().min(1.);
-
-            // Current model marker below the bar.
-            let cur_x = bar_r.left() + bar_r.width() * anim_cur;
-            ui.painter()
-                .circle_filled(pos2(cur_x, bar_r.center().y), 3.6, Color32::from_rgb(130, 235, 175));
-            ui.painter().text(
-                pos2(
-                    cur_x.clamp(bar_area.left() + 24., bar_area.right() - 24.),
-                    bar_r.bottom() + 10.,
-                ),
-                Align2::CENTER_CENTER,
-                "Current",
-                FontId::proportional(11.5),
-                theme::sub(),
-            );
-
-            // Inspected model sliding marker with soft halo glow + gliding label above the bar.
-            let ins_x = bar_r.left() + bar_r.width() * anim_pos;
-            let dot_c = pos2(ins_x, bar_r.center().y);
-            if glide > 0.005 {
-                ui.painter().circle_filled(
-                    dot_c,
-                    7.5 + glide * 4.5,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, (70. + glide * 90.) as u8),
+    ui.add_space(10.);
+    ui.separator();
+    ui.add_space(6.);
+    if let Some(entry) = cat.filter(|e| e.is_free || !e.input_label.is_empty() || !e.output_label.is_empty()) {
+        ui.label(
+            RichText::new("Pricing per 1M tokens")
+                .font(semi(13.))
+                .color(theme::fg()),
+        );
+        if entry.is_free {
+            ui.label(RichText::new("Free").color(theme::green()));
+        } else {
+            for (label, value) in [
+                ("Input", &entry.input_label),
+                ("Cached input", &entry.cached_label),
+                ("Output", &entry.output_label),
+            ] {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::hover());
+                ui.painter().text(
+                    r.left_center(),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(13.),
+                    theme::fg2(),
+                );
+                ui.painter().text(
+                    r.right_center(),
+                    Align2::RIGHT_CENTER,
+                    if value.is_empty() { "-" } else { value },
+                    FontId::monospace(13.),
+                    theme::fg(),
                 );
             }
-            ui.painter()
-                .circle_filled(dot_c, 4.8 + glide * 1.0, Color32::WHITE);
-            ui.painter().circle_stroke(
-                dot_c,
-                4.8 + glide * 1.0,
-                Stroke::new(1.1, Color32::from_black_alpha(if theme::is_light() { 70 } else { 40 })),
-            );
-            let lbl_w = text_width(ui, &group.base_name, semi(11.5)).min(bar_area.width() - 8.);
-            let lbl_x = ins_x.clamp(bar_area.left() + lbl_w * 0.5, bar_area.right() - lbl_w * 0.5);
-            ui.painter().text(
-                pos2(lbl_x, bar_r.top() - 9.),
-                Align2::CENTER_CENTER,
-                &group.base_name,
-                semi(11.5),
-                theme::fg(),
-            );
-
-            ui.add_space(6.);
-            if let Some(entry) = cat {
-                // One shape for both, so that the card keeps its height when a switch makes it free.
-                let price = |title, value: &str| {
-                    let value = if value.is_empty() { "—" } else { value };
-                    (title, value.to_owned(), "/ 1M")
-                };
-                let cols = if entry.is_free {
-                    vec![("Input and output", "Free".to_owned(), "·  $0 / 1M tokens")]
-                } else if entry.input_label.is_empty() {
-                    vec![]
-                } else {
-                    vec![
-                        price("Input", &entry.input_label),
-                        price("Cached input", &entry.cached_label),
-                        price("Output", &entry.output_label),
-                    ]
-                };
-                if !cols.is_empty() {
-                    let count = cols.len() as f32;
-                    let col_w = (ui.available_width() - 6. * (count - 1.)) / count;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.;
-                        for (i, (title, val, unit)) in cols.into_iter().enumerate() {
-                            let highlight = i == 0;
-                            let ink = if entry.is_free { theme::primary() } else { theme::fg() };
-                            let frame = if highlight {
-                                Frame::new()
-                                    .fill(theme::surface_alt())
-                                    .stroke(Stroke::new(1., theme::border_subtle()))
-                                    .corner_radius(7)
-                                    .inner_margin(Margin::symmetric(8, 6))
-                            } else {
-                                Frame::new().inner_margin(Margin::symmetric(6, 6))
-                            };
-                            frame.show(ui, |ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_width((col_w - if highlight { 16. } else { 12. }).max(50.));
-                                    ui.label(RichText::new(title).size(11.).color(theme::sub()));
-                                    ui.add_space(2.);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.;
-                                        ui.label(RichText::new(val).font(semi(13.5)).color(ink));
-                                        ui.label(RichText::new(unit).size(11.).color(theme::sub()));
-                                    });
-                                });
-                            });
-                        }
-                    });
-                }
-            }
-        });
+        }
+    } else {
+        ui.label(
+            RichText::new(if external {
+                "Pricing is managed by the connected account."
+            } else {
+                "No token rates published for this model."
+            })
+            .size(12.)
+            .color(theme::sub()),
+        );
+    }
+    ui.add_space(10.);
+    if !is_current_group {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
+        if ui
+            .place(
+                r,
+                Button::new(RichText::new("Use this model").color(theme::on_primary())).fill(theme::primary()),
+            )
+            .clicked()
+        {
+            out.model = Some(model_id.to_owned());
+            ui.close();
+        }
+    } else {
+        ui.label(RichText::new("Current model").color(theme::primary()).font(semi(13.)));
+    }
 }
 
 /// Shared two-pane model picker popup used by both the home and chat composers.
@@ -2209,8 +2256,13 @@ pub fn show_menu(
     live_speeds: &[ConfigChoice],
     current_speed: &str,
     custom: bool,
+    source: &str,
+    external: bool,
 ) -> PickerOutcome {
     let mut out = PickerOutcome::default();
+    // Values saved for an agent with these settings mean nothing to one without them.
+    let current_thought = if live_thoughts.is_empty() { "" } else { current_thought };
+    let current_speed = if live_speeds.is_empty() { "" } else { current_speed };
     let shown = motion::menu_frameless(anchor, |ui| {
         let just_opened = !state.was_open;
         if just_opened {
@@ -2224,314 +2276,282 @@ pub fn show_menu(
             return;
         }
 
-        let all_groups = group_models(models, current_model, &state.query);
-        let current_group = all_groups.iter().find(|g| g.contains(current_model));
-        let current_cat = current_group.and_then(|g| {
-            catalog_entry(catalog, g, current_model, current_thought, current_speed)
-        });
-        let current_cost_pos = cost_position(current_cat);
-
-        if !all_groups.is_empty()
-            && state
-                .inspected
-                .as_ref()
-                .is_none_or(|name| !all_groups.iter().any(|g| g.base_name == *name))
-        {
-            state.inspected = current_group
-                .or_else(|| all_groups.first())
-                .map(|g| g.base_name.clone());
+        if state.source != source {
+            state.source = source.to_owned();
+            state.free_only = false;
+            state.provider = None;
+            state.inspected = None;
         }
-
-        let free_only = state.free_only;
-        let filter_free = |g: &&ModelGroup| {
-            if !free_only {
-                return true;
-            }
-            let var = g.active_variant(current_model);
-            catalog_entry(catalog, g, &var.value, &var.default_effort, "standard")
-                .is_some_and(|e| e.is_free)
-        };
-
-        let mut close_now = false;
-        let mut list = Rect::NOTHING;
-        ui.horizontal_top(|ui| {
-            // LEFT CARD: Search + Adaptive/Fusion + Pinned + Recently Used + Recommended + All Models.
-            let card = card_style()
-                .inner_margin(Margin::symmetric(8, 8))
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                    ui.set_width(296.);
-                    let (search_r, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
-                    let resp = search_with_trailing_space(
-                        ui,
-                        search_r,
-                        &mut state.query,
-                        "Search all models",
-                        if custom { 12. } else { 34. },
-                    );
-                    if just_opened {
-                        resp.request_focus();
-                    }
-                    if !custom {
-                        let flt_r = Rect::from_center_size(
-                            pos2(search_r.right() - 16., search_r.center().y),
-                            vec2(24., 24.),
-                        );
-                        let flt = hit(ui, flt_r, "model_free_filter").on_hover_text(
-                            if state.free_only {
-                                "Showing free models only (click to show all)"
-                            } else {
-                                "Filter free models"
-                            },
-                        );
-                        snapicon::paint_resp(
-                            ui,
-                            flt_r.center(),
-                            snapicon::Icon::Sliders,
-                            13.,
-                            if state.free_only { theme::primary() } else { theme::sub() },
-                            &flt,
-                        );
-                        if flt.clicked() {
-                            state.free_only = !state.free_only;
-                        }
-                    }
-                    ui.add_space(2.);
-                    ui.separator();
-                    ui.add_space(2.);
-
-                    let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
-                    let mut render_group_row = |ui: &mut Ui, g: &ModelGroup| {
-                        let is_cur = g.contains(current_model);
-                        let is_ins = state.inspected.as_deref() == Some(g.base_name.as_str());
-                        let var = g.active_variant(current_model);
-                        let eff = if is_cur && !current_thought.is_empty() {
-                            title_case_effort(current_thought)
+        if just_opened {
+            state.narrow_detail = false;
+        }
+        let exact = custom || external;
+        let catalog = if exact { &[][..] } else { catalog };
+        let live_thoughts = if custom { &[][..] } else { live_thoughts };
+        let live_speeds = if custom { &[][..] } else { live_speeds };
+        let current_thought = if custom { "" } else { current_thought };
+        let current_speed = if custom { "" } else { current_speed };
+        let groups = if exact {
+            models
+                .iter()
+                .map(|m| {
+                    let mut variant = parse_variant(m).1;
+                    variant.default_effort.clear();
+                    ModelGroup {
+                        base_name: if m.name.is_empty() {
+                            m.value.clone()
                         } else {
-                            title_case_effort(&var.default_effort)
-                        };
-                        let spd = if is_cur { current_speed } else { "standard" };
-                        let cat = catalog_entry(
-                            catalog,
-                            g,
-                            &var.value,
-                            if is_cur {
-                                current_thought
-                            } else {
-                                &var.default_effort
-                            },
-                            spd,
-                        );
-                        let resp = paint_left_model_row(ui, g, is_cur, is_ins, eff, cat);
-                        if resp.hovered()
-                            && pointer_moved
-                            && state.inspected.as_deref() != Some(g.base_name.as_str())
-                        {
-                            state.inspected = Some(g.base_name.clone());
-                            state.effort_open = false;
-                        }
-                        if resp.clicked() {
-                            out.model = Some(g.active_variant(current_model).value.clone());
-                            close_now = true;
-                        }
+                            m.name.clone()
+                        },
+                        is_fusion: false,
+                        variants: vec![variant],
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else {
+            group_models(models, current_model, "")
+        };
+        let screen = ui.ctx().content_rect();
+        let wide = screen.width() >= 768.;
+        let width = (screen.width() - 22.).min(if wide { 684. } else { 378. });
+        let height = (screen.height() - 36.).min(510.);
+        let mut close = false;
+        card_style().inner_margin(0).show(ui, |ui| {
+            let (panel, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            let split = panel.left() + 354.;
+            let list = Rect::from_min_max(
+                panel.min,
+                pos2(if wide { split } else { panel.right() }, panel.bottom()),
+            );
+            let detail = Rect::from_min_max(pos2(if wide { split } else { panel.left() }, panel.top()), panel.max);
+            if wide {
+                ui.painter().rect_filled(detail.shrink(1.), 11, theme::tint(5));
+                ui.painter()
+                    .vline(split, panel.y_range(), Stroke::new(1., theme::border()));
+            }
+            let show_list = wide || !state.narrow_detail;
+            let mut left = child(ui, list.shrink(10.), "model_browser");
+            left.shrink_clip_rect(list);
+            if show_list {
+                let ui = &mut left;
+                let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
+                paint_brand(ui, top.left_center() + vec2(12., 0.), 18., source);
+                centered_label(
+                    ui,
+                    top.left_center() + vec2(29., 0.),
+                    source,
+                    semi(14.),
+                    theme::fg(),
+                    top.width() - 124.,
+                );
+                if !exact && catalog.iter().any(|e| e.is_free) {
+                    let r = Rect::from_center_size(top.right_center() - vec2(39., 0.), vec2(78., 26.));
+                    let resp = hit(ui, r, "model_free_filter");
+                    if resp.clicked() {
+                        state.free_only = !state.free_only;
+                    }
+                    let ink = if state.free_only {
+                        theme::primary()
+                    } else {
+                        theme::sub()
                     };
-
-                    ScrollArea::vertical()
-                        .min_scrolled_height(350.)
-                        .max_height(400.)
-                        .id_salt("model_picker_scroll")
-                        .show(ui, |ui| {
-                            let visible: Vec<&ModelGroup> =
-                                all_groups.iter().filter(filter_free).collect();
-                            if visible.is_empty() {
-                                ui.add_space(8.);
-                                ui.label(
-                                    RichText::new(if models.is_empty() && cloud_groups.is_some() {
-                                        "Loading models. Until they arrive Devin picks one."
-                                    } else if models.is_empty() {
-                                        "Loading models..."
-                                    } else {
-                                        "No matching models"
-                                    })
-                                    .color(theme::sub())
-                                    .size(13.),
-                                );
-                                return;
-                            }
-
-                            if custom || !state.query.trim().is_empty() || state.free_only {
-                                for g in visible {
-                                    render_group_row(ui, g);
-                                }
-                                return;
-                            }
-
-                            // Cloud groups and their order come from the active agent.
-                            if let Some(groups) = cloud_groups.filter(|groups| !groups.is_empty()) {
-                                let mut previous = None;
-                                for model in visible {
-                                    let label = groups
-                                        .get(&model.variants[0].value)
-                                        .map(String::as_str)
-                                        .unwrap_or("Models");
-                                    if previous != Some(label) {
-                                        section_header(ui, label);
-                                        previous = Some(label);
-                                    }
-                                    render_group_row(ui, model);
-                                }
-                                return;
-                            }
-
-                            let mut placed: Vec<&str> = Vec::new();
-                            for special in ["Adaptive", "Fusion"] {
-                                if let Some(g) = visible
-                                    .iter()
-                                    .copied()
-                                    .find(|g| g.base_name.eq_ignore_ascii_case(special))
-                                {
-                                    render_group_row(ui, g);
-                                    placed.push(g.base_name.as_str());
-                                }
-                            }
-
-                            let pinned: Vec<&ModelGroup> = visible
-                                .iter()
-                                .copied()
-                                .filter(|g| {
-                                    !placed.contains(&g.base_name.as_str())
-                                        && pinned_models
-                                            .iter()
-                                            .any(|p| p.eq_ignore_ascii_case(&g.base_name))
-                                })
-                                .collect();
-                            if !pinned.is_empty() {
-                                section_header(ui, "Pinned");
-                                for g in pinned {
-                                    render_group_row(ui, g);
-                                    placed.push(g.base_name.as_str());
-                                }
-                            }
-
-                            let mut recent: Vec<&ModelGroup> = Vec::new();
-                            for id in std::iter::once(current_model)
-                                .chain(recent_models.iter().map(String::as_str))
-                            {
-                                if id.is_empty() || recent.len() >= 3 {
-                                    continue;
-                                }
-                                if let Some(g) = visible.iter().copied().find(|g| {
-                                    g.contains(id)
-                                        && !placed.contains(&g.base_name.as_str())
-                                        && !recent.iter().any(|r| r.base_name == g.base_name)
-                                }) {
-                                    recent.push(g);
-                                }
-                            }
-                            if !recent.is_empty() {
-                                section_header(ui, "Recently Used");
-                                for g in recent {
-                                    render_group_row(ui, g);
-                                    placed.push(g.base_name.as_str());
-                                }
-                            }
-
-                            let mut rec: Vec<&ModelGroup> = Vec::new();
-                            for &name in RECOMMENDED {
-                                if let Some(g) = visible.iter().copied().find(|g| {
-                                    g.base_name.eq_ignore_ascii_case(name)
-                                        && !placed.contains(&g.base_name.as_str())
-                                }) {
-                                    rec.push(g);
-                                }
-                            }
-                            if !rec.is_empty() {
-                                section_header(ui, "Recommended");
-                                for g in rec {
-                                    render_group_row(ui, g);
-                                    placed.push(g.base_name.as_str());
-                                }
-                            }
-
-                            let rest: Vec<&ModelGroup> = visible
-                                .iter()
-                                .copied()
-                                .filter(|g| !placed.contains(&g.base_name.as_str()))
-                                .collect();
-                            if !rest.is_empty() {
-                                section_header(ui, "All Models");
-                                for g in rest {
-                                    render_group_row(ui, g);
-                                }
-                            }
+                    ui.painter().rect_filled(r, 7, ink.gamma_multiply(0.11));
+                    ui.painter()
+                        .text(r.center(), Align2::CENTER_CENTER, "Free only", semi(12.), ink);
+                } else {
+                    state.free_only = false;
+                    if custom
+                        && ui
+                            .place(
+                                Rect::from_center_size(top.right_center() - vec2(40., 0.), vec2(80., 26.)),
+                                Button::new("Settings").frame(false),
+                            )
+                            .clicked()
+                    {
+                        out.manage = true;
+                        close = true;
+                    }
+                }
+                let (search, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+                let field = search_with_trailing_space(ui, search, &mut state.query, "Search models or providers", 8.);
+                if just_opened {
+                    field.request_focus();
+                }
+                provider_bar(ui, groups.iter().map(maker), &mut state.provider);
+                let query = state.query.trim().to_ascii_lowercase();
+                let quote = |g: &ModelGroup| {
+                    let var = g.active_variant(current_model);
+                    let active = g.contains(current_model);
+                    catalog_entry(
+                        catalog,
+                        g,
+                        &var.value,
+                        if active && !current_thought.is_empty() {
+                            current_thought
+                        } else {
+                            &var.default_effort
+                        },
+                        if active { current_speed } else { "standard" },
+                    )
+                };
+                let mut visible: Vec<_> = groups
+                    .iter()
+                    .filter(|g| {
+                        state.provider.is_none_or(|name| name == maker_name(g))
+                            && (!state.free_only || quote(g).is_some_and(|entry| entry.is_free))
+                            && (query.is_empty()
+                                || maker_name(g).to_ascii_lowercase().contains(&query)
+                                || g.base_name.to_ascii_lowercase().contains(&query)
+                                || g.variants.iter().any(|v| v.value.to_ascii_lowercase().contains(&query)))
+                    })
+                    .collect();
+                let rank = |g: &ModelGroup| {
+                    if pinned_models.iter().any(|p| p.eq_ignore_ascii_case(&g.base_name)) {
+                        0
+                    } else if g.contains(current_model) {
+                        1
+                    } else if !exact && cloud_groups.is_none() {
+                        recent_models
+                            .iter()
+                            .take(3)
+                            .position(|id| g.contains(id))
+                            .map_or(5, |n| n + 2)
+                    } else {
+                        5
+                    }
+                };
+                visible.sort_by_key(|g| rank(g));
+                let key = |g: &ModelGroup| g.variants[0].value.clone();
+                let selected = visible
+                    .iter()
+                    .copied()
+                    .find(|g| state.inspected.as_deref() == Some(&g.variants[0].value))
+                    .or_else(|| visible.iter().copied().find(|g| g.contains(current_model)))
+                    .or_else(|| visible.first().copied());
+                if state.inspected != selected.map(key) {
+                    state.effort_open = false;
+                }
+                state.inspected = selected.map(key);
+                let (meta, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+                let title = format!("{}  ({})", state.provider.unwrap_or("All models"), visible.len());
+                centered_label(
+                    ui,
+                    meta.left_center() + vec2(6., 0.),
+                    &title,
+                    semi(12.),
+                    theme::fg2(),
+                    meta.width() - 116.,
+                );
+                if !catalog.is_empty() {
+                    ui.painter().text(
+                        meta.right_center() - vec2(6., 0.),
+                        Align2::RIGHT_CENTER,
+                        "Output / 1M",
+                        FontId::proportional(11.5),
+                        theme::sub(),
+                    );
+                }
+                let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+                let inner = ui.available_rect_before_wrap();
+                let mut rows = child(ui, inner, "model_rows");
+                rows.shrink_clip_rect(inner);
+                rows.spacing_mut().item_spacing.y = 2.;
+                let mut scroll = ScrollArea::vertical()
+                    .id_salt(("picker_rows", source, state.provider, state.free_only))
+                    .auto_shrink([false, false]);
+                if field.changed() || just_opened {
+                    scroll = scroll.vertical_scroll_offset(0.);
+                }
+                scroll.show(&mut rows, |ui| {
+                    if visible.is_empty() {
+                        ui.add_space(12.);
+                        ui.label(if models.is_empty() {
+                            "Waiting for models from this source..."
+                        } else {
+                            "No matches. Try another name or clear filters."
                         });
-
-                    if custom {
-                        ui.add_space(2.);
-                        ui.separator();
-                        let (r, resp) = hover_row(ui, 28.);
-                        ui.painter().text(
-                            pos2(r.left() + 8., r.center().y),
-                            Align2::LEFT_CENTER,
-                            "aicore model settings...",
-                            FontId::proportional(12.5),
-                            theme::sub(),
-                        );
-                        if resp.clicked() {
-                            out.manage = true;
-                            close_now = true;
+                        if !models.is_empty() && ui.button("Clear filters").clicked() {
+                            state.provider = None;
+                            state.query.clear();
+                            state.free_only = false;
                         }
                     }
-                    });
+                    let mut previous = "";
+                    for g in visible {
+                        let label = match rank(g) {
+                            0 => "Pinned",
+                            1..=4 => "Recent",
+                            _ => cloud_groups
+                                .and_then(|m| m.get(&g.variants[0].value))
+                                .map_or("Models", String::as_str),
+                        };
+                        if label != previous {
+                            if label != "Models" || !previous.is_empty() {
+                                section_header(ui, label);
+                            }
+                            previous = label;
+                        }
+                        let var = g.active_variant(current_model);
+                        let active = g.contains(current_model);
+                        let inspected = state.inspected.as_deref() == Some(&g.variants[0].value);
+                        let effort = if active && !current_thought.is_empty() {
+                            current_thought
+                        } else {
+                            &var.default_effort
+                        };
+                        let (resp, tune) = model_row(ui, g, active, inspected, title_case_effort(effort), quote(g));
+                        if tune || (wide && moved && resp.hovered()) {
+                            if !inspected {
+                                state.effort_open = false;
+                            }
+                            state.inspected = Some(key(g));
+                            if tune {
+                                state.narrow_detail = true;
+                            }
+                        }
+                        if resp.clicked() {
+                            out.model = Some(var.value.clone());
+                            close = true;
+                        }
+                    }
                 });
-
-            list = card.response.rect;
-        });
-
-            // RIGHT FLYOUT CARD: Live detail card for the hovered/selected model.
-            if !custom
-                && let Some(inspected_name) = state.inspected.clone()
-                && let Some(group) = all_groups.iter().find(|g| g.base_name == inspected_name)
-            {
-                // It lines up with the list, and grows upwards when the list hangs above its button.
-                let screen = ui.ctx().content_rect().shrink(5.);
-                let limit = if list.top() < anchor.rect.top() { list.bottom() } else { screen.bottom() };
-                let key = (inspected_name, state.effort_open);
-                let height = state.heights.get(&key).copied();
-                let top = (list.top() + 28.).min(limit - height.unwrap_or(0.)).max(screen.top());
-                let place = Rect::from_min_max(pos2(list.right() + 8., top), pos2(screen.right(), screen.bottom()));
-                let mut side = ui.new_child(UiBuilder::new().id_salt("model_detail").max_rect(place));
-                if height.is_none() {
-                    // Its place is only known after this frame.
-                    side.set_opacity(0.);
-                }
-                side.vertical(|ui| {
-                    paint_detail_card(
-                        ui,
-                        state,
-                        group,
-                        current_model,
-                        live_model,
-                        live_thoughts,
-                        current_thought,
-                        live_speeds,
-                        current_speed,
-                        pinned_models,
-                        catalog,
-                        current_cost_pos,
-                        &mut out,
-                    );
-                });
-                let card = side.min_rect();
-                if height != Some(card.height()) {
-                    state.heights.insert(key, card.height());
-                    ui.ctx().request_repaint();
-                }
-                Popup::beside(ui, card);
             }
-
-        if close_now {
+            if wide || !show_list {
+                let preview = groups
+                    .iter()
+                    .find(|g| state.inspected.as_deref() == Some(&g.variants[0].value));
+                let mut side = child(ui, detail.shrink(14.), "tuning");
+                side.shrink_clip_rect(detail);
+                if !wide && side.button("Back to models").clicked() {
+                    state.narrow_detail = false;
+                }
+                if let Some(group) = preview {
+                    ScrollArea::vertical()
+                        .id_salt(("settings", &group.variants[0].value))
+                        .auto_shrink([false, false])
+                        .show(&mut side, |ui| {
+                            paint_detail_card(
+                                ui,
+                                state,
+                                group,
+                                current_model,
+                                live_model,
+                                live_thoughts,
+                                current_thought,
+                                live_speeds,
+                                current_speed,
+                                pinned_models,
+                                catalog,
+                                exact,
+                                &mut out,
+                            );
+                        });
+                } else {
+                    side.label("Select a model to see its settings.");
+                }
+            }
+        });
+        if close {
             ui.close();
         }
     });
@@ -2561,17 +2581,6 @@ mod tests {
     }
 
     #[test]
-    fn white_logos_turn_dark_and_colored_ones_stay() {
-        let load = |logo: Logo| image::load_from_memory(logo.bytes).unwrap().to_rgba8();
-        for (logo, changes) in [(logo!("openai"), true), (logo!("kimi"), true), (logo!("claude"), false), (logo!("gemini"), false)] {
-            let before = load(logo);
-            let mut after = before.clone();
-            darken_white(&mut after);
-            assert_eq!(before != after, changes, "{}", logo.key);
-        }
-    }
-
-    #[test]
     fn recognizes_models_and_decodes_both_marks() {
         for (id, provider) in [
             ("anthropic/claude-sonnet-4", "Anthropic"),
@@ -2586,6 +2595,18 @@ mod tests {
             ("kimi-k2", "Moonshot AI"),
             ("glm-5", "Z.ai"),
             ("codestral", "Mistral AI"),
+            ("minimax-m2", "MiniMax"),
+            ("sonar-pro", "Perplexity"),
+            ("cohere/command-r", "Cohere"),
+            ("codebuddy-code", "Tencent"),
+            ("ollama", "Ollama"),
+            ("openrouter", "OpenRouter"),
+            ("cursor", "Cursor"),
+            ("adaptive", "Cognition"),
+            ("muse-wonder", "Meta"),
+            ("ergo-1-0", "Amazon"),
+            ("nemotron-3-ultra", "NVIDIA"),
+            ("fusion-gpt-5-claude", "Cognition"),
         ] {
             let brand = identify(id, "", "").unwrap();
             assert_eq!(brand.provider, provider);
@@ -2630,9 +2651,58 @@ mod tests {
             ("Low", false, "swe-2-1-low"),
             ("medium", true, "swe-2-1-medium-priority"),
         ] {
-            assert_eq!(groups[0].resolve(effort, priority, false, false), id);
+            assert_eq!(groups[0].resolve(&want(effort, priority, false, false), false), id);
         }
-        assert!(groups[0].resolve("max", true, false, false).ends_with("-priority"));
+        assert!(groups[0].resolve(&want("max", true, false, false), false).ends_with("-priority"));
+    }
+
+    fn want(effort: &str, priority: bool, thinking: bool, long_ctx: bool) -> ModelVariant {
+        let (value, name) = (String::new(), String::new());
+        ModelVariant { value, name, default_effort: effort.into(), fast: false, priority, thinking, long_ctx }
+    }
+
+    #[test]
+    fn effort_and_speed_in_the_model_id_can_be_changed() {
+        let models = [
+            choice("claude-opus-5-5-medium", "Claude Opus 5.5 Medium"),
+            choice("claude-opus-5-5-low", "Claude Opus 5.5 Low"),
+            choice("claude-opus-5-5-max", "Claude Opus 5.5 Max"),
+            choice("claude-opus-5-5-low-fast", "Claude Opus 5.5 Low Fast"),
+            choice("gpt-6-sol-none", "GPT-6 Sol No Thinking"),
+            choice("gpt-6-sol-high", "GPT-6 Sol High Thinking"),
+            choice("gpt-6-sol-high-priority", "GPT-6 Sol High Thinking Fast"),
+            choice("swe-2-1", "SWE-2.1"),
+            choice("swe-2-1-low", "SWE-2.1 Low"),
+            choice("swe-2-1-low-lightning", "SWE-2.1 Ultrafast Low"),
+        ];
+        let groups = group_models(&models, "", "");
+        assert_eq!(groups.len(), 3);
+        let efforts = |i: usize| groups[i].efforts().into_iter().map(|e| e.value).collect::<Vec<_>>();
+        assert_eq!(efforts(0), ["low", "medium", "max"]);
+        assert_eq!(efforts(1), ["none", "high"]);
+        assert_eq!(efforts(2), ["", "low"]);
+
+        let pick = |i: usize, from: &str, effort: &str| {
+            let now = groups[i].active_variant(from).clone();
+            groups[i].resolve(&ModelVariant { default_effort: effort.into(), ..now }, true)
+        };
+        assert_eq!(pick(0, "claude-opus-5-5-medium", "max"), "claude-opus-5-5-max");
+        assert_eq!(pick(0, "claude-opus-5-5-low-fast", "max"), "claude-opus-5-5-max");
+        assert_eq!(pick(1, "gpt-6-sol-high", "none"), "gpt-6-sol-none");
+        let fast = |i: usize, from: &str| {
+            let now = groups[i].active_variant(from).clone();
+            groups[i].resolve(&ModelVariant { fast: !now.fast, ..now }, false)
+        };
+        assert_eq!(fast(1, "gpt-6-sol-high"), "gpt-6-sol-high-priority");
+        assert_eq!(fast(1, "gpt-6-sol-high-priority"), "gpt-6-sol-high");
+        assert_eq!(fast(2, "swe-2-1-low"), "swe-2-1-low-lightning");
+
+        let label = |id| button_label(&models, id, "", "", false);
+        assert_eq!(label("claude-opus-5-5-medium"), "Claude Opus 5.5 Medium");
+        assert_eq!(label("gpt-6-sol-high-priority"), "GPT-6 Sol High Fast");
+        assert_eq!(label("swe-2-1-low-lightning"), "SWE-2.1 Low Ultrafast");
+        // No made-up settings for an agent that has none.
+        assert_eq!(model_controls("claude-opus-5-5-medium", "", &[], &[]), (vec![], vec![]));
     }
 
     #[test]
@@ -2663,15 +2733,15 @@ mod tests {
             vec!["Adaptive", "SWE-2.1", "SWE-2", "Claude Opus 4.6", "Fusion"]
         );
         assert_eq!(groups[4].variants.len(), 2);
-        assert_eq!(groups[2].resolve("medium", true, false, false), "swe-2-medium-priority");
+        assert_eq!(groups[2].resolve(&want("medium", true, false, false), false), "swe-2-medium-priority");
         assert_eq!(
-            groups[3].resolve("", false, true, true),
+            groups[3].resolve(&want("", false, true, true), false),
             "claude-opus-4-6-thinking-1m"
         );
     }
 
     #[test]
-    fn parses_catalog_pricing_and_orders_cost_spectrum() {
+    fn parses_catalog_pricing() {
         let raw = concat!(
             "Available models (3 families)\n",
             "SWE-2 (swe-2)\n",
@@ -2684,8 +2754,6 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert!(entries[0].is_free && entries[0].context == "262K context");
         assert!(entries[1].is_new && entries[1].input_label == "$8" && entries[1].cached_label == "$0.4" && entries[1].output_label == "$40");
-        assert!(cost_position(Some(&entries[0])) < cost_position(Some(&entries[1])));
-        assert!(cost_position(Some(&entries[1])) < cost_position(Some(&entries[2])));
     }
 
     #[test]
@@ -2713,21 +2781,12 @@ mod tests {
     }
 
     #[test]
-    fn folder_picker_stays_clear_of_mode_and_model_across_widths() {
+    fn mode_and_model_stay_in_the_composer_across_widths() {
         for width in [300., 366., 539., 540., 685., 780.] {
             let composer = rect(pos2(50., 80.), width, 120. + extra_height(width));
             let mode = mode_rect(composer, 70., 160.);
             let model = model_rect(composer, mode, composer.right() - 120., 150.);
-            let right_limit = if extra_height(width) > 0. {
-                composer.right() - 120.
-            } else {
-                model.left() - 18.
-            };
-            let (folder, _) = folder_rect(composer, mode, right_limit, 110.);
-            assert!(composer.contains_rect(folder));
-            if extra_height(width) == 0. {
-                assert!(folder.left() >= mode.right());
-            }
+            assert!(composer.contains_rect(mode) && composer.contains_rect(model));
         }
         let home_child = platform::home().join("projects").join("demo");
         let abbr = short_path(&home_child);

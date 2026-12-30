@@ -123,7 +123,8 @@ pub fn run(cfg: AgentConfig, incoming: Receiver<Value>, out: Outbox) {
                     "agentCapabilities": {
                         "loadSession": true,
                         "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
-                        "mcpCapabilities": {"http": false, "sse": false}
+                        "mcpCapabilities": {"http": false, "sse": false},
+                        "sessionCapabilities": {"additionalDirectories": {}}
                     },
                     "authMethods": [],
                     "agentInfo": {"name": "aicore", "title": "aicore", "version": env!("CARGO_PKG_VERSION")}
@@ -132,7 +133,7 @@ pub fn run(cfg: AgentConfig, incoming: Receiver<Value>, out: Outbox) {
             ("authenticate", Some(id)) => shared.respond(&id, json!({})),
             ("session/new", Some(id)) => {
                 let cwd = workspace_from(&params);
-                let (session, warnings) = build_session(&cfg, cwd, &params["mcpServers"]);
+                let (session, warnings) = build_session(&cfg, cwd, more_from(&params), &params["mcpServers"]);
                 let sid = session.id.clone();
                 let slot = Arc::new(slot_for(session, &cfg));
                 let mut state = session_state(&slot, &cfg);
@@ -152,7 +153,7 @@ pub fn run(cfg: AgentConfig, incoming: Receiver<Value>, out: Outbox) {
                     Ok(t) => {
                         let cwd = workspace_from(&params);
                         let cwd = if params["cwd"].as_str().is_some() { cwd } else { PathBuf::from(&t.workspace) };
-                        let (mut session, warnings) = build_session(&cfg, cwd, &params["mcpServers"]);
+                        let (mut session, warnings) = build_session(&cfg, cwd, more_from(&params), &params["mcpServers"]);
                         let model = if t.model.is_empty() { cfg.model.clone() } else { t.model.clone() };
                         session.resume(t);
                         session.cfg.model = model.clone();
@@ -191,6 +192,7 @@ pub fn run(cfg: AgentConfig, incoming: Receiver<Value>, out: Outbox) {
                         sid: &sid,
                         cancel: slot.cancel.clone(),
                         workspace: session.cfg.workspace.clone(),
+                        more: session.cfg.more.clone(),
                         calls: HashMap::new(),
                     };
                     let result = session.send(&text, &mut host);
@@ -251,6 +253,11 @@ pub fn run(cfg: AgentConfig, incoming: Receiver<Value>, out: Outbox) {
     }
 }
 
+fn more_from(params: &Value) -> Vec<PathBuf> {
+    let list = params["additionalDirectories"].as_array().into_iter().flatten();
+    list.filter_map(|dir| dir.as_str().map(PathBuf::from)).filter(|dir| dir.is_absolute() && dir.is_dir()).collect()
+}
+
 fn workspace_from(params: &Value) -> PathBuf {
     params["cwd"]
         .as_str()
@@ -266,7 +273,7 @@ fn slot_for(session: Session, cfg: &AgentConfig) -> Slot {
     Slot { session: Mutex::new(session), settings: Mutex::new(settings), cancel, busy: AtomicBool::new(false) }
 }
 
-fn build_session(cfg: &AgentConfig, cwd: PathBuf, acp_servers: &Value) -> (Session, Vec<String>) {
+fn build_session(cfg: &AgentConfig, cwd: PathBuf, more: Vec<PathBuf>, acp_servers: &Value) -> (Session, Vec<String>) {
     let mut warnings = Vec::new();
     let mut tools = if cfg.tools { ToolRegistry::with_builtins() } else { ToolRegistry::default() };
     let mut live = Vec::new();
@@ -302,12 +309,18 @@ fn build_session(cfg: &AgentConfig, cwd: PathBuf, acp_servers: &Value) -> (Sessi
             live = servers_live;
         }
     }
+    let mut system = cfg.system.clone().unwrap_or_else(|| default_system_prompt(&cwd));
+    if !more.is_empty() {
+        let list: Vec<String> = more.iter().map(|dir| dir.display().to_string()).collect();
+        system.push_str(&format!("\nThe workspace has more folders. Use whole paths for them: {}", list.join(", ")));
+    }
     let scfg = SessionConfig {
         model: cfg.model.clone(),
-        system: cfg.system.clone().unwrap_or_else(|| default_system_prompt(&cwd)),
+        system,
         max_tokens: cfg.max_tokens,
         max_iterations: cfg.max_iterations.max(1),
         workspace: cwd,
+        more,
     };
     let mut session = Session::new((cfg.make_provider)(), scfg, tools, cfg.mode);
     session.attach_mcp(live);
@@ -413,6 +426,7 @@ struct AcpHost<'a> {
     sid: &'a str,
     cancel: Arc<AtomicBool>,
     workspace: PathBuf,
+    more: Vec<PathBuf>,
     calls: HashMap<String, PendingCall>,
 }
 
@@ -444,7 +458,7 @@ impl Host for AcpHost<'_> {
                 let before = (name == "write_file")
                     .then(|| input["path"].as_str())
                     .flatten()
-                    .and_then(|p| crate::tools::resolve_in(&self.workspace, p).ok())
+                    .and_then(|p| crate::tools::resolve_among(&self.workspace, &self.more, p).ok())
                     .filter(|p| std::fs::metadata(p).map(|m| m.len() < 200_000).unwrap_or(false))
                     .and_then(|p| std::fs::read_to_string(p).ok());
                 self.shared.update(
