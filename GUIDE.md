@@ -234,7 +234,7 @@ Program logos come from [Simple Icons](https://simpleicons.org) (CC0) and flags 
 Controls and tool calls use the Tonal 24px Collection, derived from Hugeicons Stroke Rounded
 ([MIT](assets/TONAL-LICENSE)), with layered animations drawn by Revin.
 
-The feature tour uses recorded upright piano, pizzicato cello and shaker samples from [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0).
+Feature tour music: [Funkorama](https://incompetech.com/music/royalty-free/mp3-royaltyfree/Funkorama.mp3) by Kevin MacLeod (incompetech.com), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Excerpt edited, mixed and synchronized. Sound effects: [Kenney](https://kenney.nl/assets/interface-sounds), [Mouse Click](https://opengameart.org/content/mouse-click), [100 CC0 SFX](https://opengameart.org/content/100-cc0-sfx) and [VSCO 2 CE](https://github.com/sgossner/VSCO-2-CE).
 
 Diagrams are drawn with [mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer) (MIT).
 
